@@ -216,6 +216,10 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
     if stage == "summarize":
         if cfg["expected_folds"] < 1 or cfg["top_n"] < 1:
             raise ConfigError("expected_folds and top_n must be >= 1")
+        if cfg["paper_n_boot"] < 100:
+            raise ConfigError("paper_n_boot must be >= 100 (2000 recommended for the manuscript)")
+        if (cfg["paper_primary_comparison"] or cfg["paper_labels"]) and not cfg["paper_reference"]:
+            raise ConfigError("paper_primary_comparison / paper_labels need paper_reference")
         return
 
     def bad(msg: str) -> None:

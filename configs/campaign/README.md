@@ -54,10 +54,13 @@ Cohort `general` / `explicit` / `phase_count=4` (257 studies, 159/98). 3D `dense
   (copy the run file, change only the seed; a new seed is a new `train_id`).
 * Compare a variation with B1 at the same `fusion_alpha`; alpha 1 isolates the image model.
 * Do not judge D2 by AUC alone: class 2 has 22 studies.
-* Manuscript tables and figures: `python -m mribreast paper --validation_root runs/campaign/validation
-  --checkpoint_root <checkpoint_root> --reference <B1 run>/ev-a0.5 --primary_comparison <B1 run>/ev-a0.5:fusion
-  <A1 xgboost run>/ev-a0.5:tabular --out runs/campaign/paper` (`docs/article/figures-and-tables.md`).
+* Manuscript tables and figures are written by the summarize job to `runs/campaign/summary/paper`
+  (`tables/`, `figures/`, `source_data/`, `paper_report.md`, `numbers.json`;
+  `docs/article/figures-and-tables.md`). `base.conf` `SUMMARIZE[paper_*]` selects B1 and A1 by
+  `experiment_id` (= run file name, set in `base.conf`) and settings, so no train ids are copied by hand.
   Reference, α, primary comparison and unit are fixed in `docs/article/analysis-plan.md` (2026-12-07).
+  Regenerate: `bash run_experiment.sh --summarize --config configs/campaign/B01_models.conf`.
+  `source_data/cohort*.csv` are copies of B1's cohort files (checkpoints on scratch get purged).
 * `report_unit=patient` is set in `base.conf` `VALIDATE`: it changes eval ids only, not train ids.
 
 ## Rules

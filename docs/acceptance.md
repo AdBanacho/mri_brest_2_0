@@ -174,6 +174,13 @@ torchvision wheel that matches the module torch on aarch64, CUDA.
   curve were rendered and inspected; the Figure 4 legend was moved to one centred row block,
   because with 4 models the old panel-b legend covered the curves.
 * Full non-slow suite (`pytest -m "not slow"`): 2026-12-01 **444 passed**, 12 deselected (8 min 26 s); 2026-12-07 after these changes **444 passed, 2 skipped**, 12 deselected (5 min 50 s). The 2 skips are `test_data_legacy_parity.py` asking for `MRI_BREAST_LEGACY_REPO`; they are unrelated to `paper`.
+* 2026-12-07 (Helios login node): `paper` inside the summarize stage (`paper_*` summarize fields), run
+  selectors (`k=v,k=v`), `experiment_id` labels set by `configs/campaign/base.conf`, and `source_data/`
+  (Figure 3–4 numbers, cohort copies). Verified: `submit.sh --dry-run` and `run_experiment.sh --summarize
+  --dry-run` on the campaign (argv carries the selectors; `experiment_id` reaches train/validate argv) and a
+  Python syntax parse; all 6 `tests/slurm/test_*.sh` suites pass (run with a clean `env -i` environment:
+  on Helios the login shell's Lmod `module` function shadows the test fake). **Not run:** the 3 new tests in `test_reporting_paper.py` and the rest of the suite.
+  The login node only has Python 3.6, so they still need a run in a Python ≥ 3.10 environment.
 * **Not verified:** any real Duke result, and the per-fold rule-out thresholds with realistic
   threshold-set sizes. The 3-class evaluations are skipped by design. The numbers above come from
   synthetic data and say nothing about the research question.

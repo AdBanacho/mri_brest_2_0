@@ -106,3 +106,7 @@ validate_num_workers	validate	int	4		0	renamed:num_workers	Validation DataLoader
 expected_folds	summarize	int	5		0	legacy	Expected folds for completeness
 top_n	summarize	int	20		0	legacy	Rows shown in the report
 include_incomplete	summarize	bool	false		0	legacy	Rank incomplete runs too
+paper_reference	summarize	str			0	new	Selector of the pre-specified reference evaluation (run id, prefix or k=v,k=v); set = also write manuscript tables/figures to <summary_root>/paper
+paper_primary_comparison	summarize	str			0	new	Pre-specified primary comparison: two RUN[:BRANCH] selectors separated by ;
+paper_labels	summarize	str			0	new	Display labels SELECTOR=TEXT separated by ; (default: experiment_id + varying keys)
+paper_n_boot	summarize	int	2000		0	new	Bootstrap resamples for the manuscript statistics (>= 100)

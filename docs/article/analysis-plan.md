@@ -107,4 +107,11 @@ As implemented in `python -m mribreast paper` (`figures-and-tables.md`, "Statist
 
 ## Amendments
 
-*None yet.* Format: date, what changed, why, and whether results had been seen.
+Format: date, what changed, why, and whether results had been seen.
+
+* **2026-12-07 — how the analysis is run; the analysis itself is unchanged.** The campaign now runs `paper`
+  in its summarize job. `configs/campaign/base.conf` names B1 at α = 0.5 and A1 (xgboost) by selectors
+  (`experiment_id=B01_models,mri_model=densenet121,fusion_alpha=0.5`;
+  `experiment_id=A01_tabular_clinical,feature_model=xgboost,fusion_alpha=0.5`) instead of train ids pasted in
+  later. Same reference, α, comparison, test, bootstrap (2000, seed 20261201) and unit. Reason: remove a manual
+  step where the wrong run could be pasted. No campaign result had been seen (no Duke run had started).

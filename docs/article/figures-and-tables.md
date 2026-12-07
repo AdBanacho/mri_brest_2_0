@@ -8,6 +8,24 @@ is evaluated exactly once. Code: `src/mribreast/reporting/{stats,paper,paper_fig
 
 ## Running it
 
+**On Helios (campaign):** nothing to run by hand. The campaign's summarize job (`configs/campaign/submit.sh`)
+also runs `paper`, because `configs/campaign/base.conf` sets `SUMMARIZE[paper_reference]` and
+`SUMMARIZE[paper_primary_comparison]` to the pre-specified B1 and A1 (`analysis-plan.md`). Output:
+`runs/campaign/summary/paper/`. To regenerate it (e.g. after the phase-2 seeds or a label change), resubmit only
+`bash run_experiment.sh --summarize --config configs/campaign/B01_models.conf`. The login node has no
+suitable Python, so a by-hand `python -m mribreast paper` belongs in a compute job.
+
+**Selecting runs.** `--reference`, `--runs`, `--label` and `--primary_comparison` take a run id
+(`tr-x/ev-a0.5`), a unique prefix, or a selector `key=value,key=value` matched against the evaluation's
+`validation_config.json`, e.g. `experiment_id=B01_models,mri_model=densenet121,fusion_alpha=0.5`. List values
+are written with `+` (`feature_groups=clinical+kinetic`). A selector must match exactly one evaluation, so name
+`fusion_alpha` whenever a training was scored at several α. A selector's label goes after the last `=`
+(`--label "experiment_id=A01_tabular_clinical,feature_model=xgboost=A1 clinical"`). The campaign sets
+`experiment_id` to the run file name; when every evaluation has one, default labels are that name plus the keys
+that vary within it (`B01_models; mri_model=resnet10`).
+
+**By hand:**
+
 ```bash
 # after train + validate (e.g. the screening campaign, configs/campaign/README.md)
 python -m mribreast paper \
@@ -55,6 +73,7 @@ forest plots. Picking it as "the best of the grid" makes its outer-fold AUC opti
 | ESM Table S2 / Fig. S1 | `tables/tableS2_fusion_weight.*`, `figures/figS1_fusion_weight.*` | AUC across α = 0…1: where the signal comes from (the analogue of Janse 2025's ensemble weights) |
 | ESM Fig. S2 / S3 | `figures/figS2_forest_image.*`, `figS3_forest_tabular.*` | Forest plots of all MRI and all clinical configurations, with the reference as a diamond |
 | ESM Table S3 | `tables/tableS3_folds.*` | Rows per role and fold, events, per-fold AUC and thresholds (CLAIM: data partitions) |
+| Source data | `source_data/fig3_roc_<run>.csv`, `fig4a_calibration_bins_<run>.csv`, `fig4a_recalibration_<run>.csv`, `fig4b_decision_curve_<run>.csv`, `cohort.csv`, `cohort_audit.csv` | The numbers behind Figures 3–4 (ROC with bootstrap band and operating points; calibration bins with Wilson CIs; recalibration curve; net benefit incl. treat all / none), for redrawing or the journal's source-data request. The cohort files are copies of the reference training's, so `--cohort_dir <out>/source_data` rebuilds Table 1 and Figure 1 after scratch is purged. Figure 1, S1 and S2–S3 data are in `flowchart_counts`, Table S2 and Table S1 |
 | Text | `paper_report.md`, `numbers.json` | Draft statistics paragraph (with software versions taken from the manifest), draft result sentences in journal style, draft captions, warnings |
 
 Tables are CSV (raw numbers + formatted columns) and Markdown (formatted columns only, no colour,

@@ -197,7 +197,7 @@ declare -A RANGE=(
   [num_folds]='[2,' [threshold_calibration_folds]='[2,' [epoch]='[1,' [batch_size]='[1,' [num_workers]='[0,'
   [positive_boost]='(0,' [sensitivity_lambda]='[0,' [lr]='(0,' [weight_decay]='[0,'
   [early_stopping_patience]='[0,' [early_stopping_min_delta]='[0,' [fusion_alpha]='[0,1]'
-  [validate_num_workers]='[0,' [expected_folds]='[1,' [top_n]='[1,'
+  [validate_num_workers]='[0,' [expected_folds]='[1,' [top_n]='[1,' [paper_n_boot]='[100,'
 )
 for key in "${!RANGE[@]}"; do
   [[ -n "${F_SECTION[$key]:-}" ]] || fail "Controller range table names a key missing from fields.tsv: $key"

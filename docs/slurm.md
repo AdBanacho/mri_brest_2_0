@@ -236,6 +236,11 @@ V=$(bash run_experiment.sh --validate --dependency afterok:$T | sed -n 's/.*Slur
 bash run_experiment.sh --summarize --dependency afterok:$V
 ```
 
+`summarize` also writes the manuscript tables and figures (`<summary_root>/paper`) when
+`SUMMARIZE[paper_reference]` is set, as the campaign does (`configs/campaign/base.conf`). It runs in the same
+job and Python environment as the summary, so `paper` needs no login-node Python. To regenerate them later
+(another selector, more bootstrap draws) resubmit only `--summarize`.
+
 Use `afterany` instead of `afterok` if a single failed array task should not
 block validation of the others. Three alphas: `VALIDATE_GRID[fusion_alpha]='0.25|0.5|0.75'`
 → 72 validation tasks, no retraining.

@@ -188,20 +188,61 @@ def cmd_summarize(argv: Sequence[str]) -> int:
     result = summarize(Path(cfg["validation_root"]), Path(cfg["summary_root"]), expected_folds=cfg["expected_folds"],
                        top_n=cfg["top_n"], include_incomplete=cfg["include_incomplete"])
     print(f"summarize: {json.dumps(result, default=str)[:2000]}")
+    if cfg.get("paper_reference"):
+        # Manuscript tables/figures in the same job (docs/article/figures-and-tables.md), written after the summary
+        # so a selector that matches nothing (e.g. a failed run) still leaves the summary in place.
+        from mribreast.reporting.paper import DEFAULT_TARGETS
+
+        comparison = [s.strip() for s in cfg["paper_primary_comparison"].split(";") if s.strip()]
+        if comparison and len(comparison) != 2:
+            raise schema.ConfigError("paper_primary_comparison takes two RUN[:BRANCH] selectors separated by ';'")
+        labels = [s.strip() for s in cfg["paper_labels"].split(";") if s.strip()]
+        _run_paper(Path(cfg["validation_root"]), Path(cfg["summary_root"]) / "paper", reference=cfg["paper_reference"],
+                   runs=[], label_items=labels, checkpoint_root=cfg.get("checkpoint_root") or None, cohort_dir=None,
+                   n_boot=cfg["paper_n_boot"], seed=20261201, targets=list(DEFAULT_TARGETS), formats=["pdf", "png"],
+                   include_incomplete=cfg["include_incomplete"], primary_comparison=comparison or None)
     return 0
 
 
+def _run_paper(validation_root: Path, out: Path, *, reference: str | None, runs: Sequence[str],
+               label_items: Sequence[str], checkpoint_root: str | None, cohort_dir: str | None, n_boot: int,
+               seed: int, targets: Sequence[float], formats: Sequence[str], include_incomplete: bool,
+               primary_comparison: Sequence[str] | None) -> None:
+    from mribreast.reporting.paper import load_runs, match_run, model_spec, paper, split_label
+
+    if any(not 0 < t <= 1 for t in targets):
+        raise schema.ConfigError("--targets must be within (0, 1]")
+    try:  # input errors (no runs, ambiguous run prefix or selector) -> clean message, not a traceback
+        labels = dict(split_label(item) for item in label_items)
+        loaded, _ = load_runs(validation_root, include_incomplete)
+        for key in ([reference] if reference else []) + list(runs) + list(labels):
+            match_run(loaded, key)
+        for spec in primary_comparison or []:
+            model_spec(loaded, spec)
+    except (ValueError, FileNotFoundError) as exc:
+        raise schema.ConfigError(f"paper: {exc}") from exc
+    result = paper(validation_root, out, reference=reference, runs=runs, labels=labels or None,
+                   checkpoint_root=Path(checkpoint_root) if checkpoint_root else None,
+                   cohort_dir=Path(cohort_dir) if cohort_dir else None, n_boot=n_boot, seed=seed,
+                   targets=targets, formats=formats, include_incomplete=include_incomplete,
+                   primary_comparison=primary_comparison)
+    print(f"paper: {json.dumps(result, default=str)[:2000]}")
+
+
 def cmd_paper(argv: Sequence[str]) -> int:
-    """Manuscript tables/figures from finished evaluations (offline; not a controller stage)."""
-    from mribreast.reporting.paper import DEFAULT_TARGETS, paper
+    """Manuscript tables/figures from finished evaluations (offline; the summarize stage runs it when
+    ``paper_reference`` is set)."""
+    from mribreast.reporting.paper import DEFAULT_TARGETS
 
     p = argparse.ArgumentParser(prog="mribreast paper",
                                 description="Tables, figures and numbers for the manuscript (docs/article/).")
     p.add_argument("--validation_root", required=True)
     p.add_argument("--out", required=True, help="output directory (tables/, figures/, paper_report.md)")
-    p.add_argument("--reference", help="pre-specified reference evaluation: run id or unique prefix (tr-x/ev-a0.5)")
+    p.add_argument("--reference", help="pre-specified reference evaluation: run id, unique prefix (tr-x/ev-a0.5) or "
+                        "config selector (experiment_id=B01_models,mri_model=densenet121,fusion_alpha=0.5)")
     p.add_argument("--runs", nargs="*", default=[], help="evaluations for the main tables/figures (default: reference)")
-    p.add_argument("--label", nargs="*", default=[], metavar="RUN=TEXT", help="display labels for configurations")
+    p.add_argument("--label", nargs="*", default=[], metavar="RUN=TEXT",
+                   help="display labels; RUN as in --reference (a selector label must not contain '=')")
     p.add_argument("--checkpoint_root", help="training root holding <train_id>/cohort.csv (Table 1, Figure 1)")
     p.add_argument("--cohort_dir", help="directory with cohort.csv and cohort_audit.csv (overrides checkpoint_root)")
     p.add_argument("--n_boot", type=int, default=2000)
@@ -214,30 +255,10 @@ def cmd_paper(argv: Sequence[str]) -> int:
                    help="pre-specified primary hypothesis, model A vs model B as RUN[:BRANCH] "
                         "(e.g. tr-<B1>/ev-a0.5:fusion tr-<A1>/ev-a0.5:tabular); heads Table 4 unadjusted")
     a = p.parse_args(list(argv))
-    labels = {}
-    for item in a.label:
-        key, sep, text = item.partition("=")
-        if not sep:
-            raise schema.ConfigError(f"--label expects RUN=TEXT, got {item!r}")
-        labels[key] = text
-    if any(not 0 < t <= 1 for t in a.targets):
-        raise schema.ConfigError("--targets must be within (0, 1]")
-    from mribreast.reporting.paper import load_runs, match_run, model_spec
-
-    try:  # input errors (no runs, ambiguous run prefix) -> clean message, not a traceback
-        runs, _ = load_runs(Path(a.validation_root), a.include_incomplete)
-        for key in ([a.reference] if a.reference else []) + list(a.runs):
-            match_run(runs, key)
-        for spec in a.primary_comparison or []:
-            model_spec(runs, spec)
-    except (ValueError, FileNotFoundError) as exc:
-        raise schema.ConfigError(f"paper: {exc}") from exc
-    result = paper(Path(a.validation_root), Path(a.out), reference=a.reference, runs=a.runs, labels=labels or None,
-                   checkpoint_root=Path(a.checkpoint_root) if a.checkpoint_root else None,
-                   cohort_dir=Path(a.cohort_dir) if a.cohort_dir else None, n_boot=a.n_boot, seed=a.seed,
-                   targets=a.targets, formats=a.formats, include_incomplete=a.include_incomplete,
-                   primary_comparison=a.primary_comparison)
-    print(f"paper: {json.dumps(result, default=str)[:2000]}")
+    _run_paper(Path(a.validation_root), Path(a.out), reference=a.reference, runs=a.runs, label_items=a.label,
+               checkpoint_root=a.checkpoint_root, cohort_dir=a.cohort_dir, n_boot=a.n_boot, seed=a.seed,
+               targets=a.targets, formats=a.formats, include_incomplete=a.include_incomplete,
+               primary_comparison=a.primary_comparison)
     return 0
 
 

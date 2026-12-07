@@ -173,8 +173,43 @@ def load_runs(validation_root: Path, include_incomplete: bool = False) -> tuple[
     return runs, warnings
 
 
+def _config_matches(actual: Any, wanted: str) -> bool:
+    """``key=value`` selector test: lists as ``a+b`` (or ``a,b``), numbers by value, booleans as true/false."""
+    if isinstance(actual, (list, tuple)):
+        items = [str(v) for v in actual]
+        return wanted in ("+".join(items), ",".join(items))
+    if isinstance(actual, bool):
+        return wanted.lower() == str(actual).lower()
+    if isinstance(actual, (int, float)):
+        try:
+            return math.isclose(float(actual), float(wanted), rel_tol=0, abs_tol=1e-12)
+        except ValueError:
+            return False
+    return str(actual if actual is not None else "") == wanted
+
+
+def is_selector(key: str) -> bool:
+    """A config filter (``experiment_id=B01_models,mri_model=densenet121,fusion_alpha=0.5``), not a run id."""
+    return "=" in key and not key.startswith("tr-")
+
+
 def match_run(runs: Sequence[Run], key: str) -> Run:
-    """Exact run id, else a unique prefix (``tr-abc/ev-a0.5``)."""
+    """Exact run id, else a unique prefix (``tr-abc/ev-a0.5``), else a config filter ``k=v,k=v``.
+
+    A filter compares each ``k`` with the evaluation's ``validation_config.json`` (train and validate settings,
+    e.g. ``experiment_id``, ``mri_model``, ``fusion_alpha``); list values are written ``a+b``. It must match
+    exactly one evaluation, so name ``fusion_alpha`` when a training was evaluated at several α."""
+    if is_selector(key):
+        filters = []
+        for part in key.split(","):
+            k, sep, v = part.partition("=")
+            if not sep or not k.strip():
+                raise ValueError(f"selector {key!r}: expected key=value items separated by ',', got {part!r}")
+            filters.append((k.strip(), v.strip()))
+        hits = [r for r in runs if all(k in r.config and _config_matches(r.config[k], v) for k, v in filters)]
+        if len(hits) != 1:
+            raise ValueError(f"selector {key!r} matches {len(hits)} evaluations: {[r.run_id for r in hits][:10]}")
+        return hits[0]
     exact = [r for r in runs if r.run_id == key]
     if exact:
         return exact[0]
@@ -182,6 +217,19 @@ def match_run(runs: Sequence[Run], key: str) -> Run:
     if len(hits) != 1:
         raise ValueError(f"run {key!r} matches {len(hits)} evaluations: {[r.run_id for r in hits][:10]}")
     return hits[0]
+
+
+def split_label(item: str) -> tuple[str, str]:
+    """``RUN=TEXT`` -> (RUN, TEXT). RUN may be a selector (which contains ``=``): then TEXT follows the last ``=``."""
+    key, sep, text = item.rpartition("=") if is_selector(item.rpartition("=")[0]) else item.partition("=")
+    if not sep or not key:
+        raise ValueError(f"label expects RUN=TEXT, got {item!r}")
+    return key, text
+
+
+def resolve_labels(runs: Sequence[Run], labels: Mapping[str, str] | None) -> dict[str, str]:
+    """Label keys (run id, prefix or selector) -> run ids."""
+    return {match_run(runs, key).run_id: text for key, text in (labels or {}).items()}
 
 
 def model_spec(runs: Sequence[Run], spec: str) -> tuple[Run, str]:
@@ -207,18 +255,30 @@ def _value_text(value: Any) -> str:
 
 
 def auto_labels(runs: Sequence[Run], reference: Run | None = None) -> dict[str, str]:
-    """Short labels from the config keys that differ (vs the reference, else vs the most common value)."""
-    varying = [k for k in DESCRIBE_KEYS if len({_value_text(r.config.get(k)) for r in runs}) > 1]
-    base = {}
-    for key in varying:
-        if reference is not None:
-            base[key] = _value_text(reference.config.get(key))
-        else:
-            base[key] = pd.Series([_value_text(r.config.get(k)) for r in runs for k in [key]]).mode().iloc[0]
+    """Short labels from the config keys that differ (vs the reference, else vs the most common value).
+
+    When every evaluation carries an ``experiment_id`` (the campaign sets it to the run file name), the label is
+    that id plus the keys that vary within it, e.g. ``B01_models; mri_model=resnet10``."""
     labels = {}
-    for r in runs:
-        parts = [f"{k}={_value_text(r.config.get(k))}" for k in varying if _value_text(r.config.get(k)) != base[k]]
-        labels[r.run_id] = "; ".join(parts) if parts else ("reference" if reference is not None else "baseline")
+    experiment = {r.run_id: str(r.config.get("experiment_id") or "") for r in runs}
+    if runs and all(experiment.values()):
+        for exp in sorted(set(experiment.values())):
+            group = [r for r in runs if experiment[r.run_id] == exp]
+            varying = [k for k in DESCRIBE_KEYS if len({_value_text(r.config.get(k)) for r in group}) > 1]
+            for r in group:
+                parts = [f"{k}={_value_text(r.config.get(k))}" for k in varying]
+                labels[r.run_id] = "; ".join([exp, *parts])
+    else:
+        varying = [k for k in DESCRIBE_KEYS if len({_value_text(r.config.get(k)) for r in runs}) > 1]
+        base = {}
+        for key in varying:
+            if reference is not None:
+                base[key] = _value_text(reference.config.get(key))
+            else:
+                base[key] = pd.Series([_value_text(r.config.get(k)) for r in runs for k in [key]]).mode().iloc[0]
+        for r in runs:
+            parts = [f"{k}={_value_text(r.config.get(k))}" for k in varying if _value_text(r.config.get(k)) != base[k]]
+            labels[r.run_id] = "; ".join(parts) if parts else ("reference" if reference is not None else "baseline")
     counts = pd.Series(list(labels.values())).value_counts()
     for r in runs:  # same description from different trainings (e.g. seeds outside DESCRIBE_KEYS)
         if counts[labels[r.run_id]] > 1 and len({x.train_id for x in runs if labels[x.run_id] == labels[r.run_id]}) > 1:
@@ -505,9 +565,9 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
     if n_boot < 100:
         raise ValueError("n_boot must be at least 100 (2000 recommended for the manuscript)")
     out_dir = Path(out_dir)
-    tables_dir, figures_dir = out_dir / "tables", out_dir / "figures"
-    tables_dir.mkdir(parents=True, exist_ok=True)
-    figures_dir.mkdir(parents=True, exist_ok=True)
+    tables_dir, figures_dir, source_dir = out_dir / "tables", out_dir / "figures", out_dir / "source_data"
+    for d in (tables_dir, figures_dir, source_dir):
+        d.mkdir(parents=True, exist_ok=True)
     all_runs, warnings = load_runs(Path(validation_root), include_incomplete)
     if not all_runs:
         raise FileNotFoundError(f"no binary evaluations with predictions below {validation_root}\n" + "\n".join(warnings))
@@ -518,7 +578,7 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
         warnings.append(f"{len(all_runs)} evaluations and no --reference/--runs: per-model tables and figures "
                         "(Tables 2-4, Figures 3-4) were skipped; pass the pre-specified configuration")
     names = auto_labels(all_runs, ref)
-    names.update(labels or {})
+    names.update(resolve_labels(all_runs, labels))
     for r in all_runs:
         r.label = names[r.run_id]
     primary: tuple[Run, str, Run, str] | None = None
@@ -549,6 +609,10 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
     label_def = cohort_run.manifest.get("label_definition", {"cutoffs": [18.0]})
     if cdir is not None and (cdir / "cohort.csv").is_file():
         cohort = pd.read_csv(cdir / "cohort.csv", dtype={"patient_id": str, "study_id": str})
+        # Copies: the training root usually sits on purged scratch; --cohort_dir <out>/source_data reruns Table 1/Fig. 1.
+        for name in ("cohort.csv", "cohort_audit.csv"):
+            if (cdir / name).is_file() and (cdir / name).resolve() != (source_dir / name).resolve():
+                write_text_atomic(source_dir / name, (cdir / name).read_text(encoding="utf-8"))
         t1 = patient_characteristics(cohort, label_def)
         report.append(_write_table(
             tables_dir, "table1_patient_characteristics", t1,
@@ -855,6 +919,7 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
                         "curve_x": curve_x, "curve_y": stats.recalibration_curve(y, p, curve_x), "prob": p,
                         "net_benefit": stats.net_benefit(y, p, dca_grid)})
         y_ref = r.frame(shown[0])["y"].to_numpy()
+        _write_figure_source(source_dir, slug, series, curves, cal, dca_grid, stats.net_benefit_treat_all(y_ref, dca_grid))
         written[f"fig3_roc_{slug}"] = figs.roc(figures_dir / f"fig3_roc_{slug}", curves, formats)
         written[f"fig4_calibration_dca_{slug}"] = figs.calibration_and_dca(
             figures_dir / f"fig4_calibration_dca_{slug}", cal, dca_grid, stats.net_benefit_treat_all(y_ref, dca_grid),
@@ -887,6 +952,31 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
                                                            warnings, n_boot, seed, targets, numbers))
     return {"out_dir": str(out_dir), "runs": len(all_runs), "models": len(models), "main_runs": [r.run_id for r in main],
             "figures": written, "warnings": warnings}
+
+
+def _write_figure_source(source_dir: Path, slug: str, series: Sequence[tuple[Run, str, str, str]],
+                         curves: Sequence[Mapping[str, Any]], cal: Sequence[Mapping[str, Any]],
+                         dca_grid: np.ndarray, treat_all: np.ndarray) -> None:
+    """The numbers behind Figures 3-4 (journal source data; redraw without recomputing the bootstrap)."""
+    roc, bins, recal, dca = [], [], [], []
+    for (src, branch, _, name), c, k in zip(series, curves, cal):
+        ident = {"model": name, "run_id": src.run_id, "branch": branch}
+        roc.append(pd.DataFrame({**ident, "fpr": c["grid"], "tpr": c["tpr"], "tpr_lo": c["lo"], "tpr_hi": c["hi"]}))
+        roc.append(pd.DataFrame([{**ident, "fpr": c["op_fpr"], "tpr": c["op_tpr"], "operating_point": True}]))
+        b = k["bins"].copy()
+        for col, value in reversed(list(ident.items())):
+            b.insert(0, col, value)
+        bins.append(b)
+        recal.append(pd.DataFrame({**ident, "predicted": k["curve_x"], "observed_recalibrated": k["curve_y"]}))
+        dca.append(pd.DataFrame({**ident, "threshold": dca_grid, "net_benefit": k["net_benefit"]}))
+    dca.append(pd.DataFrame({"model": "Treat all", "threshold": dca_grid, "net_benefit": treat_all}))
+    dca.append(pd.DataFrame({"model": "Treat none", "threshold": dca_grid, "net_benefit": np.zeros(len(dca_grid))}))
+    for name, parts in ((f"fig3_roc_{slug}", roc), (f"fig4a_calibration_bins_{slug}", bins),
+                        (f"fig4a_recalibration_{slug}", recal), (f"fig4b_decision_curve_{slug}", dca)):
+        frame = pd.concat(parts, ignore_index=True)
+        if "operating_point" in frame:
+            frame["operating_point"] = frame["operating_point"].eq(True)
+        write_text_atomic(source_dir / f"{name}.csv", frame.to_csv(index=False, lineterminator="\n"))
 
 
 def _json_clean(value: Any) -> Any:

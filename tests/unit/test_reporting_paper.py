@@ -274,3 +274,84 @@ def test_primary_comparison_across_configurations(two_trainings, tmp_path):
     # a branch the evaluation does not have is an input error, not a traceback
     assert cli.main(["paper", "--validation_root", str(two_trainings / "val"), "--out", str(tmp_path / "q"),
                      "--primary_comparison", f"{a1}:image", b1, "--n_boot", "100"]) != 0
+
+
+# ----------------------------------------------------------------------------- campaign selectors + summarize stage
+@pytest.fixture(scope="module")
+def campaign(tmp_path_factory):
+    """Campaign-like trainings labelled by run file (experiment_id): B01 (fused, two alphas) and A01 (clinical)."""
+    root = tmp_path_factory.mktemp("paper_campaign")
+    cohort = make_fake_cohort(60, multi_study=True, separation=1.0)
+    fps = {"clinical_features_file": "sha256:c"}
+    full, clin = make_trainers(), {"tabular": make_trainers(("tabular",), noise=0.8)["tabular"]}
+    runs = ((dict(experiment_id="B01_models", feature_groups="clinical,kinetic"), full, (0.5, 1.0)),
+            (dict(experiment_id="A01_tabular_clinical", branches="tabular"), clin, (0.5,)))
+    for cfg, trainers, alphas in runs:
+        run_training(make_cfg("train", **cfg), cohort, trainers, checkpoint_root=root / "ck", input_fingerprints=fps)
+        for alpha in alphas:
+            run_validation(make_cfg("validate", fusion_alpha=alpha, report_unit="patient", **cfg), cohort, trainers,
+                           checkpoint_root=root / "ck", validation_root=root / "val", input_fingerprints=fps)
+    return root
+
+
+B1 = "experiment_id=B01_models,feature_groups=clinical+kinetic,fusion_alpha=0.5"
+A1 = "experiment_id=A01_tabular_clinical,fusion_alpha=0.5"
+
+
+def test_selectors_match_one_evaluation(campaign):
+    from mribreast.reporting.paper import load_runs, match_run, model_spec, split_label
+
+    runs, _ = load_runs(campaign / "val")
+    b1 = match_run(runs, B1)
+    assert b1.config["experiment_id"] == "B01_models" and b1.alpha == 0.5
+    with pytest.raises(ValueError, match="expected key=value"):  # list values are written a+b, not a,b
+        match_run(runs, "experiment_id=B01_models,feature_groups=clinical,kinetic,fusion_alpha=0.5")
+    assert match_run(runs, "experiment_id=B01_models,fusion_alpha=1") is not b1
+    with pytest.raises(ValueError, match="matches 2 evaluations"):
+        match_run(runs, "experiment_id=B01_models")
+    with pytest.raises(ValueError, match="matches 0 evaluations"):
+        match_run(runs, "experiment_id=B99")
+    run, branch = model_spec(runs, f"{A1}:tabular")
+    assert run.config["experiment_id"] == "A01_tabular_clinical" and branch == "tabular"
+    assert split_label(f"{B1}=B1 reference") == (B1, "B1 reference")
+    assert split_label("tr-abc/ev-a0.5=a=b") == ("tr-abc/ev-a0.5", "a=b")
+
+
+def test_summarize_writes_the_paper_with_source_data(campaign, tmp_path, capsys):
+    summary = tmp_path / "summary"
+    rc = cli.main(["summarize", "--validation_root", str(campaign / "val"), "--summary_root", str(summary),
+                   "--checkpoint_root", str(campaign / "ck"), "--expected_folds", "3",
+                   "--paper_reference", B1, "--paper_primary_comparison", f"{B1}:fusion;{A1}:tabular",
+                   "--paper_labels", f"{A1}=A1 clinical", "--paper_n_boot", "100"])
+    assert rc == 0 and "paper:" in capsys.readouterr().out
+    ranked = pd.read_csv(summary / "ranked_configurations.csv")
+    assert "experiment_id" in ranked.columns
+    out = summary / "paper"
+    t4 = pd.read_csv(out / "tables" / "table4_model_comparisons.csv")
+    assert t4.iloc[0].family == "primary (pre-specified)" and "A1 clinical" in t4.iloc[0].comparison
+    s1 = pd.read_csv(out / "tables" / "tableS1_configurations.csv")
+    assert any(c.startswith("B01_models") for c in s1.configuration)  # labels from experiment_id
+    src = out / "source_data"
+    assert (src / "cohort.csv").is_file() and (src / "cohort_audit.csv").is_file()
+    slug = next(p.name[len("fig3_roc_"):-4] for p in src.glob("fig3_roc_*.csv"))
+    roc = pd.read_csv(src / f"fig3_roc_{slug}.csv")
+    assert {"model", "branch", "fpr", "tpr", "tpr_lo", "tpr_hi", "operating_point"} <= set(roc.columns)
+    assert roc.operating_point.sum() == roc.model.nunique() == 4  # MRI, tabular, fused + A1 comparator
+    dca = pd.read_csv(src / f"fig4b_decision_curve_{slug}.csv")
+    assert {"Treat all", "Treat none"} <= set(dca.model)
+    assert len(pd.read_csv(src / f"fig4a_calibration_bins_{slug}.csv")) > 0
+    assert len(pd.read_csv(src / f"fig4a_recalibration_{slug}.csv")) == 4 * 99
+    # Table 1 reruns from the copied cohort once scratch is purged
+    assert cli.main(["paper", "--validation_root", str(campaign / "val"), "--out", str(tmp_path / "again"),
+                     "--reference", B1, "--cohort_dir", str(src), "--n_boot", "100", "--formats", "png"]) == 0
+    assert (tmp_path / "again" / "tables" / "table1_patient_characteristics.csv").is_file()
+
+
+def test_summarize_paper_errors(campaign, tmp_path):
+    base = ["summarize", "--validation_root", str(campaign / "val"), "--summary_root", str(tmp_path / "s"),
+            "--expected_folds", "3"]
+    assert cli.main(base) == 0 and not (tmp_path / "s" / "paper").exists()  # no paper_reference: summary only
+    assert cli.main(base + ["--paper_reference", "experiment_id=B01_models"]) != 0  # ambiguous: two alphas
+    assert (tmp_path / "s" / "ranked_configurations.csv").is_file()  # the summary was still written
+    assert cli.main(base + ["--paper_primary_comparison", f"{B1};{A1}"]) != 0  # needs paper_reference
+    assert cli.main(base + ["--paper_reference", B1, "--paper_n_boot", "10"]) != 0

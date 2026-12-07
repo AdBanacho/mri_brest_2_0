@@ -36,12 +36,17 @@ experiment.conf ──(controller: grid row i)──► python -m mribreast <sta
  validate: same train args + validate args → load train_manifest & verify → per fold: predict selection/threshold/
            outer_eval, thresholds per branch on threshold split, fusion(alpha) → metrics → publish eval dir
  summarize: scan <validation_root>/*/*/COMPLETE → aggregate, rank, report
+           [+ paper → <summary_root>/paper when SUMMARIZE[paper_reference] is set]
 ```
 
-`paper` is not a controller stage: it is run by hand after `validate`, has its own argparse (no `fields.tsv`
-rows, no identity) and only reads finished evaluation directories plus the training directory's
-`cohort.csv`/`cohort_audit.csv`. It writes manuscript tables, figures and numbers to `--out`; see
-`docs/article/figures-and-tables.md`.
+`paper` is not a separate controller stage. It runs by hand (`python -m mribreast paper`, own argparse) or at the
+end of `summarize` when the `summarize` field `paper_reference` is set (`paper_primary_comparison`,
+`paper_labels`, `paper_n_boot` complete it; none is part of any identity). Either way it only reads finished
+evaluation directories plus the training directory's `cohort.csv`/`cohort_audit.csv`, and writes manuscript
+tables, figures, their source data and numbers; see `docs/article/figures-and-tables.md`. Runs are named by id,
+unique prefix, or a config selector `k=v,k=v` matched against `validation_config.json` (e.g.
+`experiment_id=B01_models,mri_model=densenet121,fusion_alpha=0.5`). `experiment_id` (train field, identity 0)
+is the human run label; the campaign sets it to the run file name.
 
 * **Resume:** `train` skips folds whose `fold_k/COMPLETE` exists *and* whose
   `fold_manifest.json` matches the current `train_id` and split hash; an
@@ -109,6 +114,7 @@ branch, split, prob_0..prob_{C-1}, decision`.
   confusion_matrices.json  roc_<branch>.png  confusion_<branch>.png  validation_report.md  COMPLETE
 <summary_root>/ all_validation_metrics.csv configuration_summary.csv ranked_configurations.csv
                 best_configuration.json validation_report.md
+                [paper/ tables/ figures/ source_data/ paper_report.md numbers.json]   (paper_reference set)
 ```
 
 Every manifest carries `schema_version` (`MANIFEST_SCHEMA_VERSION`) and
