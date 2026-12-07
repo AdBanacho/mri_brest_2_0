@@ -191,6 +191,56 @@ def cmd_summarize(argv: Sequence[str]) -> int:
     return 0
 
 
+def cmd_paper(argv: Sequence[str]) -> int:
+    """Manuscript tables/figures from finished evaluations (offline; not a controller stage)."""
+    from mribreast.reporting.paper import DEFAULT_TARGETS, paper
+
+    p = argparse.ArgumentParser(prog="mribreast paper",
+                                description="Tables, figures and numbers for the manuscript (docs/article/).")
+    p.add_argument("--validation_root", required=True)
+    p.add_argument("--out", required=True, help="output directory (tables/, figures/, paper_report.md)")
+    p.add_argument("--reference", help="pre-specified reference evaluation: run id or unique prefix (tr-x/ev-a0.5)")
+    p.add_argument("--runs", nargs="*", default=[], help="evaluations for the main tables/figures (default: reference)")
+    p.add_argument("--label", nargs="*", default=[], metavar="RUN=TEXT", help="display labels for configurations")
+    p.add_argument("--checkpoint_root", help="training root holding <train_id>/cohort.csv (Table 1, Figure 1)")
+    p.add_argument("--cohort_dir", help="directory with cohort.csv and cohort_audit.csv (overrides checkpoint_root)")
+    p.add_argument("--n_boot", type=int, default=2000)
+    p.add_argument("--seed", type=int, default=20261201)
+    p.add_argument("--targets", type=float, nargs="+", default=list(DEFAULT_TARGETS),
+                   help="target sensitivities for rule-out operating points")
+    p.add_argument("--formats", nargs="+", default=["pdf", "png"], choices=["pdf", "png", "tiff", "eps", "svg"])
+    p.add_argument("--include_incomplete", action="store_true")
+    p.add_argument("--primary_comparison", nargs=2, metavar=("A", "B"),
+                   help="pre-specified primary hypothesis, model A vs model B as RUN[:BRANCH] "
+                        "(e.g. tr-<B1>/ev-a0.5:fusion tr-<A1>/ev-a0.5:tabular); heads Table 4 unadjusted")
+    a = p.parse_args(list(argv))
+    labels = {}
+    for item in a.label:
+        key, sep, text = item.partition("=")
+        if not sep:
+            raise schema.ConfigError(f"--label expects RUN=TEXT, got {item!r}")
+        labels[key] = text
+    if any(not 0 < t <= 1 for t in a.targets):
+        raise schema.ConfigError("--targets must be within (0, 1]")
+    from mribreast.reporting.paper import load_runs, match_run, model_spec
+
+    try:  # input errors (no runs, ambiguous run prefix) -> clean message, not a traceback
+        runs, _ = load_runs(Path(a.validation_root), a.include_incomplete)
+        for key in ([a.reference] if a.reference else []) + list(a.runs):
+            match_run(runs, key)
+        for spec in a.primary_comparison or []:
+            model_spec(runs, spec)
+    except (ValueError, FileNotFoundError) as exc:
+        raise schema.ConfigError(f"paper: {exc}") from exc
+    result = paper(Path(a.validation_root), Path(a.out), reference=a.reference, runs=a.runs, labels=labels or None,
+                   checkpoint_root=Path(a.checkpoint_root) if a.checkpoint_root else None,
+                   cohort_dir=Path(a.cohort_dir) if a.cohort_dir else None, n_boot=a.n_boot, seed=a.seed,
+                   targets=a.targets, formats=a.formats, include_incomplete=a.include_incomplete,
+                   primary_comparison=a.primary_comparison)
+    print(f"paper: {json.dumps(result, default=str)[:2000]}")
+    return 0
+
+
 def cmd_make_synthetic(argv: Sequence[str]) -> int:
     from mribreast.synthetic.dataset import make_synthetic_dataset
 
@@ -237,6 +287,7 @@ COMMANDS = {
     "train": cmd_train,
     "validate": cmd_validate,
     "summarize": cmd_summarize,
+    "paper": cmd_paper,
     "make-synthetic": cmd_make_synthetic,
     "import-legacy": cmd_import_legacy,
     "prepare-data": cmd_prepare_data,

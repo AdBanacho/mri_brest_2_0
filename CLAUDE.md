@@ -30,7 +30,7 @@ bash run_experiment.sh --train --dry-run --show-config                          
 python -m mribreast fields                                                          # list all config keys
 ```
 
-`python -m mribreast {prepare,train,validate,summarize,make-synthetic,import-legacy,prepare-data,fields}` takes `--<key> <value>` for every key in `fields.tsv`. With `--local`, the controller runs each task on this machine using exactly the argv a Slurm array task would receive.
+`python -m mribreast {prepare,train,validate,summarize,make-synthetic,import-legacy,prepare-data,fields}` takes `--<key> <value>` for every key in `fields.tsv`. `python -m mribreast paper` (manuscript tables and figures from finished evaluations) has its own options; see `docs/article/figures-and-tables.md`. With `--local`, the controller runs each task on this machine using exactly the argv a Slurm array task would receive.
 
 ## Architecture (see `docs/architecture.md`, which is a binding contract)
 

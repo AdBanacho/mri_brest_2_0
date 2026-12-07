@@ -17,10 +17,10 @@ coordinator (owner of `config/`, `contracts.py`, `artifacts/`, `reporting/metric
 | `mribreast.imaging.masks` | `MaskProvider` implementations (local files 2D/NIfTI, synthetic), mask policies (`none/roi_crop/mask_channel/foreground_only`), audits, preview | contracts |
 | `mribreast.models` | 3D/2D networks (`fcn`, `densenet121`, `resnet10`, `resnet18`), Lightning classifier (Adam/AdamW, weighted CE + soft sensitivity), `ImageBranch` (`BranchTrainer`) with study-level aggregation | imaging, contracts |
 | `mribreast.protocol` | Split plan (outer `StratifiedGroupKFold`, inner calibration split, roles), threshold tuning, fusion, training loop over folds (resume), validation (load artifacts, verify, predict, thresholds, metrics) | contracts, artifacts, reporting.metrics — **never** imports a concrete model |
-| `mribreast.reporting` | Metric definitions, validation tables/plots, summarize + ranking, `validation_report.md` | contracts |
+| `mribreast.reporting` | Metric definitions, validation tables/plots, summarize + ranking, `validation_report.md`; manuscript statistics (`stats.py`: cluster bootstrap, DeLong, calibration, decision curves) and tables/figures (`paper.py`, `paper_figures.py`) | contracts, artifacts |
 | `mribreast.legacy` | Importer/exporter for historical CSV/JSON, legacy checkpoint filename parsing, run-id mapping | reporting |
 | `mribreast.prepare` | Explicit data-preparation stage: NBIA/TCIA download, DICOM→NIfTI (UID + geometry verified), MAMA-MIA mapping import, box-prompted lesion segmentation with MRI-CORE/SAM → mask manifest (`prepare/segmentation`, `docs/segmentation-mri-core.md`; imports the read-only external `mri_foundation` checkout). Own optional deps (`.[prepare]`, `.[segment]`), local fakes in tests | contracts, imaging (geometry, annotations, masks) |
-| `mribreast.cli` | Composition root: builds sources, providers, branch trainers from the resolved config and calls protocol functions. `python -m mribreast {prepare,train,validate,summarize,import-legacy,make-synthetic,fields}` | everything |
+| `mribreast.cli` | Composition root: builds sources, providers, branch trainers from the resolved config and calls protocol functions. `python -m mribreast {prepare,train,validate,summarize,paper,import-legacy,make-synthetic,fields}` | everything |
 | `run_experiment.sh/.slurm` | Bash-only controller: reads `experiment.conf` + `fields.tsv`, expands grid, submits arrays, frozen snapshots, compute-node env | `fields.tsv` |
 
 No module performs network access or reads data at import time. Infrastructure
@@ -37,6 +37,11 @@ experiment.conf ──(controller: grid row i)──► python -m mribreast <sta
            outer_eval, thresholds per branch on threshold split, fusion(alpha) → metrics → publish eval dir
  summarize: scan <validation_root>/*/*/COMPLETE → aggregate, rank, report
 ```
+
+`paper` is not a controller stage: it is run by hand after `validate`, has its own argparse (no `fields.tsv`
+rows, no identity) and only reads finished evaluation directories plus the training directory's
+`cohort.csv`/`cohort_audit.csv`. It writes manuscript tables, figures and numbers to `--out`; see
+`docs/article/figures-and-tables.md`.
 
 * **Resume:** `train` skips folds whose `fold_k/COMPLETE` exists *and* whose
   `fold_manifest.json` matches the current `train_id` and split hash; an

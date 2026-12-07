@@ -152,6 +152,32 @@ CPU (2/2 segmented). The real-weight tests also passed in the main environment a
 `einops 0.8.2` + `torchvision 0.24.1` (3 passed). Not run on Helios: sbatch, `module load ML-bundle`, a
 torchvision wheel that matches the module torch on aarch64, CUDA.
 
+## 4c. Manuscript tables and figures (`python -m mribreast paper`, executed 2026-12-01)
+
+`docs/article/figures-and-tables.md`. Same laptop environment as §1, plus matplotlib 3.10.7.
+
+* `tests/unit/test_reporting_paper.py`: **17 passed** (15 on 2026-12-01, 2 added 2026-12-07). It covers AUC and DeLong against scikit-learn
+  (with ties), paired DeLong symmetry, Benjamini–Hochberg, the cluster bootstrap keeping a patient's
+  studies together, rule-out thresholds reaching their target, calibration slope (1 for a calibrated
+  model, 1/3 for tripled logits), net benefit, *p*/CI formatting, flowchart counts, and Table 1. It
+  also runs end to end on a real `train` → `validate` (α 0/0.5/1, patient unit), where the pooled
+  Table 2 AUC equals `pooled_metrics` in `evaluation_manifest.json` to 1e-9. Other checks: identical
+  output for the same seed, CLI errors, and deduplication of α variants.
+* `paper` on the synthetic 3D acceptance evaluations (§2, 6 evaluations, reference
+  `tr-887ae1982218/ev-a0.5`, 500 bootstrap resamples, about 10 s) and the synthetic 2D evaluations
+  (4 evaluations, no reference): all tables and figures were written and inspected by eye.
+* 2026-12-07: `--primary_comparison` across trainings and tabular names derived from `feature_groups`.
+  The test trains a B1-like model (image + clinical/kinetic tabular, fused) and an A1-like
+  clinical-only tabular model, each with 60 synthetic patients. Table 4 leads with the unadjusted
+  primary row (n_common = 60), q is computed over the 3 secondary rows only, and Table 2 holds 4
+  models with the right names. A missing branch is a CLI error. Figures 3–4 with the comparator
+  curve were rendered and inspected; the Figure 4 legend was moved to one centred row block,
+  because with 4 models the old panel-b legend covered the curves.
+* Full non-slow suite (`pytest -m "not slow"`): 2026-12-01 **444 passed**, 12 deselected (8 min 26 s); 2026-12-07 after these changes **444 passed, 2 skipped**, 12 deselected (5 min 50 s). The 2 skips are `test_data_legacy_parity.py` asking for `MRI_BREAST_LEGACY_REPO`; they are unrelated to `paper`.
+* **Not verified:** any real Duke result, and the per-fold rule-out thresholds with realistic
+  threshold-set sizes. The 3-class evaluations are skipped by design. The numbers above come from
+  synthetic data and say nothing about the research question.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA
