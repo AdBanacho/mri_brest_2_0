@@ -73,8 +73,10 @@ and NPV at the pre-specified threshold (Table 2), calibration intercept, slope a
 
 **Rule-out (Table 3)**, the clinical reading of the title: the share of patients classified low risk,
 with NPV and missed high-RS patients, at a target sensitivity whose threshold is tuned per fold on
-threshold patients. Targets 90% and 95% are both reported. **Open:** the clinically primary target
-is to be fixed with a clinical co-author *before* results (see §7).
+threshold patients. Targets 90% and 95% are both reported. **Primary: 95% target sensitivity**
+(fixed 2026-12-07, before results; §7). 90% is secondary. The headline rule-out sentence (share classified
+low risk, NPV, missed high-RS patients) uses the per-fold 95% thresholds. If the achieved sensitivity falls below
+95%, it is reported as achieved, not re-tuned.
 
 ## 5. Sensitivity and exploratory analyses
 
@@ -101,7 +103,7 @@ As implemented in `python -m mribreast paper` (`figures-and-tables.md`, "Statist
 
 | Item | Status |
 |---|---|
-| Primary rule-out target sensitivity (90% or 95%) | open, decided with the clinical co-author |
+| Primary rule-out target sensitivity (90% or 95%) | **decided 2026-12-07: 95% primary, 90% secondary** (before any result) |
 | External or temporal validation cohort | open (`writing-guide.md` §1); without one it is limitation #1 |
 | Table 1 variables and code translation | open (needs the Duke workbook legend) |
 
@@ -115,3 +117,6 @@ Format: date, what changed, why, and whether results had been seen.
   `experiment_id=A01_tabular_clinical,feature_model=xgboost,fusion_alpha=0.5`) instead of train ids pasted in
   later. Same reference, α, comparison, test, bootstrap (2000, seed 20261201) and unit. Reason: remove a manual
   step where the wrong run could be pasted. No campaign result had been seen (no Duke run had started).
+* **2026-12-07 — primary rule-out target fixed at 95% sensitivity** (§4, §7; was open). 90% stays as a
+  secondary operating point. Reason: a rule-out test is judged first on how few high-RS patients it misses.
+  No campaign result had been seen (no Duke run had started).
