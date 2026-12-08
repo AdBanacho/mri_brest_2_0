@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/bash -l
 # MRI-CORE frozen-encoder embeddings for the Duke cohort (feature group `mricore`).
 #
 #   cd <project root>
