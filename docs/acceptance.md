@@ -185,6 +185,30 @@ torchvision wheel that matches the module torch on aarch64, CUDA.
   threshold-set sizes. The 3-class evaluations are skipped by design. The numbers above come from
   synthetic data and say nothing about the research question.
 
+## 4d. Helios GH200 smoke run (real Duke data, executed 2026-12-08)
+
+`configs/smoke/` (campaign B1 = 3D DenseNet121 and A1 = clinical xgboost, 1 epoch, 2 folds, alpha 0.5; separate
+output roots under scratch, shared image cache). Jobs 27542513-27542518 and 27552612.
+
+* Runtime environment: built on GH200 with ML-bundle (Python 3.11). The first attempt failed `pip check` on gaps
+  in the module itself (botocore needs urllib3, torchvision needs requests) and on python-dateutil 4.0 pulled
+  in by pandas. Fixed by adding `python-dateutil<3`, `urllib3`, `requests` to `PYTHON_PACKAGES` in every config.
+* Cohort: 922 patients in the source, 661 without an Oncotype score, 2 with too few phases, 2 without a
+  post-contrast phase; **257 included (159 RS ≤ 18, 98 RS > 18)**, all 257 with out-of-fold predictions.
+* Train: A1 27 min (mostly environment build), B1 32 min incl. image cache (3.6 GB); B1 is ~2 min per epoch
+  per fold.
+* Validate: B1 first took 55 min because image inference ran on the CPU (`FittedImagePredictor` never moved
+  the network to the GPU). Fixed in `models/image_branch.py`; re-validation (27552612) took 1 min 12 s. GPU
+  and CPU predictions agree: max |Δp| 9.1e-5 (image), 4.6e-5 (fused), 0 (tabular); no decision changed;
+  thresholds differ by ~1e-5.
+* Summarize + `paper` (selectors, 200 bootstrap draws): 13 s; Tables 1-4, S1, S3, Figures 1, 3, 4, S3 and
+  `source_data/` written, no warnings.
+* pytest `-m "not slow"` in the runtime environment on a GH200 node: 383 passed, 54 skipped (legacy repo not
+  set), 5 failed, all `test_controller_bash.py` suites: inside a Slurm job the real Lmod `module` and Slurm
+  variables replace the test fakes. The same suites pass on the login node in a clean `env -i` shell.
+* The smoke metrics were deliberately not read (2-fold, 1-epoch numbers say nothing, and the analysis plan
+  is fixed before results).
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA
@@ -193,8 +217,8 @@ torchvision wheel that matches the module torch on aarch64, CUDA.
 * **Annotation-box convention vs overlays.** The 0-based inclusive convention and the
   (column, row, slice) → array-axis mapping are reproduced from legacy code and tests only. They
   have not been checked against DICOM overlays.
-* **Helios GH200.** Not exercised: no `sbatch`, `module load ML-bundle`, real `flock`, or ARM venv
-  bootstrap. Commands for a short Helios smoke run and a Duke run are in `docs/slurm.md`.
+* **Helios GH200.** Smoke-tested 2026-12-08 (§4d). Not yet run: a full-length training (30 epochs, 5 folds)
+  and the MRI-CORE embedding and segmentation jobs.
 * **DICOM→NIfTI on real series.** Tested only on synthetic series. Enhanced or multi-frame MR,
   if present in Duke, has not been tried.
 * **TCIA / Synapse downloads.** Exercised only against local fakes.

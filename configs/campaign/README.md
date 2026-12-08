@@ -68,4 +68,6 @@ Cohort `general` / `explicit` / `phase_count=4` (257 studies, 159/98). 3D `dense
   must be `unset` from `TRAIN` first. Never define the same row in two files.
 * `CLEAN_BEFORE_*` stays `false` (all runs share the roots).
 * Checkpoints and logs are on scratch (purged periodically); validation/summary in `runs/campaign/`.
-* Not verified on GPU: runtime per run is unknown; the 24 h train limit is a guess. Check B1 first.
+* GH200 smoke run 2026-12-08 (`configs/smoke/`, 1 epoch, 2 folds): B1 trains at ~2 min per epoch per fold, so a
+  full 3D run (30 epochs x 5 folds) is an estimated 8-10 h, inside the 24 h limit. Validation with GPU inference
+  takes about 1 min for 2 folds. Not yet measured: the full 30-epoch, 5-fold runs.

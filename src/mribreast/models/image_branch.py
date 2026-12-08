@@ -150,12 +150,17 @@ class ImagePredictor:
             return table, np.zeros((0, self.num_classes))
         dataset = ImageDataset(table.items, self.settings, channels=self.channels, provider=self.provider,
                                fold=self.fold, training=False, manifest=manifest)
-        loader = DataLoader(dataset, batch_size=self.batch_size, shuffle=False, num_workers=self.num_workers)
+        # Inference on the GPU when there is one (training already uses it through Lightning); the CPU path is
+        # unchanged. A 3D DenseNet on 256x256x64 took ~28 min per fold on 16 GH200 CPU cores (2026-12-08 smoke run).
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.network.to(device)
+        loader = DataLoader(dataset, batch_size=self.batch_size, shuffle=False, num_workers=self.num_workers,
+                            pin_memory=device.type == "cuda")
         outputs = []
         with torch.no_grad():
             for x, _, _ in loader:
                 # float64 softmax: float32 saturates to exactly 1.0 and creates artificial ROC ties
-                logits = self.network(map_inputs(x, lambda t: t.float()))
+                logits = self.network(map_inputs(x, lambda t: t.float().to(device, non_blocking=True)))
                 outputs.append(torch.softmax(logits.double(), dim=1).cpu().numpy())
         return table, np.concatenate(outputs, axis=0)
 
