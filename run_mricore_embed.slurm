@@ -44,7 +44,7 @@ export PYTHONNOUSERSITE=1
 # Own small venv on top of the module (torch/numpy from the module are pip constraints). On scratch:
 # the home quota is 10 GB. Built once under an exclusive lock so concurrent jobs never race.
 VENV_ROOT=${VENV_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/.venvs}
-ENV_DIR=$VENV_ROOT/$(uname -m)/mricore-embed
+ENV_DIR=$VENV_ROOT/$(uname -m)/mricore-embed-v2   # v2: + requests/urllib3/dateutil<3 (ML-bundle gaps)
 mkdir -p "$(dirname "$ENV_DIR")"
 exec {LOCK_FD}>"$ENV_DIR.lock"
 flock -x "$LOCK_FD"
@@ -52,7 +52,7 @@ if [[ ! -f "$ENV_DIR/.ready" ]]; then
   python3 -m venv --system-site-packages --clear "$ENV_DIR"
   python3 -m pip show numpy torch | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
   PIP_CONFIG_FILE=/dev/null PIP_USER=false PIP_NO_CACHE_DIR=1 "$ENV_DIR/bin/python" -m pip install --constraint "$ENV_DIR/constraints.txt" \
-    einops 'pandas>=2.0,<2.3' 'scikit-learn>=1.3,<1.8' 'nibabel>=5.0' 'openpyxl>=3.1' 'filelock>=3.12'
+    einops 'requests>=2.31' 'urllib3>=1.25.4,<3' 'python-dateutil>=2.8.2,<3' 'pandas>=2.0,<2.3' 'scikit-learn>=1.3,<1.8' 'nibabel>=5.0' 'openpyxl>=3.1' 'filelock>=3.12'
   touch "$ENV_DIR/.ready"
 fi
 exec {LOCK_FD}>&-
