@@ -61,14 +61,14 @@ forest plots. Picking it as "the best of the grid" makes its outer-fold AUC opti
 | Manuscript slot | File | Content |
 |---|---|---|
 | **Figure 1** (mandatory flowchart) | `figures/fig1_flowchart.{pdf,png}`, `tables/flowchart_counts.csv` | Source → exclusions by reason → cohort → analysed. Patients and studies, plus the **RS class of excluded patients** where the score was known (writing guide: report the class balance of exclusions) |
-| Figure 2 | – (by hand) | Pipeline overview with an example case |
+| Figure 2 | `docs/article/figures/fig2_pipeline.{pdf,png}` (by hand: `python docs/article/figures/make_fig2.py`) | **a** pipeline overview, **b** example case (4 DCE phases + post 1 − pre, lesion box, out-of-fold predictions). Panel b is a **synthetic phantom** until the script is run with a Duke case (`--phases --box --patient --predictions`) where the images are |
 | **Figure 3** | `figures/fig3_roc_<run>.*` | ROC for the clinical, MRI and fused models, with pointwise 95% bootstrap bands and a marker at the pre-specified operating point |
 | **Figure 4** | `figures/fig4_calibration_dca_<run>.*` | **a** calibration (quantile bins + Wilson CIs, logistic recalibration curve, prediction histogram), **b** decision curve against treat all / treat none |
 | **Table 1** | `tables/table1_patient_characteristics.*` | One row per patient, by RS group: median (IQR) + Mann–Whitney, or n (%) + χ²/Fisher. Duke workbook codes are kept as codes: **translate them before submission** |
 | **Table 2** | `tables/table2_discrimination.*` | Per model: AUC (bootstrap CI), sensitivity/specificity/PPV/NPV as % (n/N; Wilson CI) at the per-fold pre-specified threshold, Brier (CI), calibration intercept and slope |
 | **Table 3** | `tables/table3_rule_out.*` | "Who could skip the assay" (Nguyen 2026 framing): specificity, NPV, % classified low risk and missed high-risk patients at 90/95% target sensitivity. Thresholds come per fold from threshold patients; the pooled out-of-fold variant sits next to them and is labelled optimistic |
 | **Table 4** | `tables/table4_model_comparisons.*` | The pre-specified primary comparison (unadjusted, possibly across configurations, e.g. B1 fused vs A1 clinical-only: "does MRI add to clinicopathology?"), then the secondary within-configuration comparisons with BH-FDR *q*: fused vs tabular, MRI vs tabular, fused vs MRI |
-| Table 5 | – (by hand) | Comparison with prior MRI–Oncotype studies (`related-work.md`) |
+| Table 5 | `docs/article/tables/table5_prior_studies.{md,csv}` (by hand) | Comparison with prior MRI–Oncotype studies (`related-work.md`); † rows come from abstracts/search summaries and must be checked against the full text |
 | ESM Table S1 | `tables/tableS1_configurations.*` | Every distinct model (sensitivity analyses: lesion modes, 2D/3D, architectures, feature groups), ΔAUC vs the reference with FDR over the whole table |
 | ESM Table S2 / Fig. S1 | `tables/tableS2_fusion_weight.*`, `figures/figS1_fusion_weight.*` | AUC across α = 0…1: where the signal comes from (the analogue of Janse 2025's ensemble weights) |
 | ESM Fig. S2 / S3 | `figures/figS2_forest_image.*`, `figS3_forest_tabular.*` | Forest plots of all MRI and all clinical configurations, with the reference as a diamond |
