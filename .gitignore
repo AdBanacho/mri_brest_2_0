@@ -17,3 +17,5 @@ validation_charts/
 /prepared/
 *.xlsx
 !tests/fixtures/**/*.xlsx
+# Results tab data: generated from runs/campaign by workflow-viewer/results_data.py (outcome metrics, not committed).
+/workflow-viewer/results-data.js

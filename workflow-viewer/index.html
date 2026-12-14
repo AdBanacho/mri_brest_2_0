@@ -17,6 +17,7 @@
     <nav class="views" role="tablist" aria-label="Views">
       <button type="button" role="tab" id="tab-pipeline" aria-controls="pipeline-view" aria-selected="true" class="view-tab">Pipeline</button>
       <button type="button" role="tab" id="tab-configs" aria-controls="config-view" aria-selected="false" class="view-tab" tabindex="-1">Configurations</button>
+      <button type="button" role="tab" id="tab-results" aria-controls="results-view" aria-selected="false" class="view-tab" tabindex="-1">Results</button>
     </nav>
     <div class="top-actions">
       <button type="button" id="btn-overview" class="btn ghost" title="Show the overview in the side panel (O)">Overview</button>
@@ -87,6 +88,20 @@
     <section id="sub-shipped" class="sub" aria-label="Shipped config files" hidden></section>
   </main>
 
+  <main id="results-view" class="config-view results-view" role="tabpanel" aria-labelledby="tab-results" hidden>
+    <div class="subtabs" role="tablist" aria-label="Results views">
+      <button type="button" role="tab" class="subtab" data-sub="all" aria-selected="true">All campaign results</button>
+      <button type="button" role="tab" class="subtab" data-sub="paper" aria-selected="false" tabindex="-1">Paper tables &amp; figures</button>
+    </div>
+    <section id="sub-results-all" class="sub" aria-label="All campaign results"></section>
+    <section id="sub-results-paper" class="sub" aria-label="Paper tables and figures" hidden></section>
+  </main>
+
+  <dialog id="rs-lightbox" class="rs-lightbox" aria-label="Enlarged figure">
+    <figure><img alt=""><figcaption></figcaption></figure>
+    <button type="button" class="btn primary">Close</button>
+  </dialog>
+
   <footer class="foot">
     <span id="foot-meta"></span>
     <span>Sources: <code>workflow.json</code> + project code &rarr; <code>workflow-data.js</code>, <code>config-data.js</code> via <code>python sync_data.py</code>.</span>
@@ -107,7 +122,7 @@
         <tr><td><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>Zoom in / out / fit</td></tr>
         <tr><td><kbd>D</kbd></td><td>Expand / collapse technical details</td></tr>
         <tr><td><kbd>O</kbd></td><td>Overview</td></tr>
-        <tr><td><kbd>V</kbd></td><td>Switch Pipeline / Configurations view</td></tr>
+        <tr><td><kbd>V</kbd></td><td>Switch view: Pipeline → Configurations → Results</td></tr>
         <tr><td><kbd>T</kbd></td><td>Light / dark theme</td></tr>
         <tr><td><kbd>Esc</kbd></td><td>Close this dialog / clear selection</td></tr>
       </tbody>
@@ -119,5 +134,7 @@
   <script src="config-data.js"></script>
   <script src="app.js"></script>
   <script src="configs.js"></script>
+  <script src="results-data.js" onerror="window.CAMPAIGN_RESULTS = null"></script>
+  <script src="results.js"></script>
 </body>
 </html>
