@@ -202,7 +202,7 @@ committed; `runs/campaign` and `runs/archive` frozen; all cluster paths in root 
 
 ## 10. Decisions for the user
 
-1. Primary endpoints: TN (B) and pCR ypT0/is (A), as proposed?
+1. ~~Primary endpoints: TN (B) and pCR ypT0/is (A), as proposed?~~ **Decided 2026-12-22 (user): yes** — `tn_hr` for B, `pcr_pooled` (ypT0/is ypN0) for A.
 2. Primary image model R1 (frozen MRI-CORE embeddings + LR), with R2/R3 as secondary comparisons?
 3. TCGA held out entirely (never trained on)?
 4. Approve the Helios budget (≈ 100–200 GPU-h, up to 350 with R3; ≈ 250 GB scratch).
