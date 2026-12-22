@@ -81,4 +81,4 @@ done
 if [[ $dry == true ]]; then echo "would submit: summarize after all validations"; exit 0; fi
 s=$(bash run_experiment.sh --summarize --config "$CAMPAIGN/B01_models.conf" \
       --dependency "afterany:$(IFS=:; echo "${validations[*]}")" | slurm_id)
-echo "summarize (whole campaign, runs/campaign/summary): Slurm ID $s"
+echo "summarize (whole campaign, runs/campaign_v2/summary): Slurm ID $s"

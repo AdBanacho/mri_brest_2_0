@@ -209,6 +209,13 @@ output roots under scratch, shared image cache). Jobs 27542513-27542518 and 2755
 * The smoke metrics were deliberately not read (2-fold, 1-epoch numbers say nothing, and the analysis plan
   is fixed before results).
 
+## 4e. Frozen v1 Oncotype results (executed 2026-12-22, local PC)
+`runs/campaign` (2,064 files, 56.6 MB: validation, summary, paper) archived to `runs/archive/oncotype_v1` and
+`E:/mribreast_archive/oncotype_v1`; both verify intact (manifest SHA-256 `0fba1297…`); `runs/campaign/FROZEN`
+written. Tests: `tests/unit/test_archive_frozen.py` (6), `tests/slurm/test_submit.sh` check 8. Campaign write roots
+moved to `campaign_v2`. **Not done:** the same freeze on Helios and an archive of the v1 checkpoints on scratch
+(`configs/campaign/README.md`, "Freezing v1 on Helios").
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

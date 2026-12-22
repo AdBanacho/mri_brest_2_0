@@ -120,6 +120,12 @@ branch, split, prob_0..prob_{C-1}, decision`.
 Every manifest carries `schema_version` (`MANIFEST_SCHEMA_VERSION`) and
 `config_schema_version`. Readers reject unknown major versions.
 
+**Frozen results (2026-12-22).** `python -m mribreast archive --source DIR --dest NEW [--freeze_source]` copies a
+results tree, writes `ARCHIVE_MANIFEST.csv` (path, bytes, SHA-256) and `ARCHIVE.json` (label, source, code
+version), checks the copy and writes `FROZEN`; `--verify NEW` re-hashes it. A `FROZEN` file in a directory or
+any ancestor makes `prepare/train/validate/summarize/paper` refuse to write there (`FrozenArtifactError` →
+config error) and the controller refuse `CLEAN_BEFORE_*` on it. Reading frozen trees is unaffected.
+
 Metric column names keep the legacy pattern `<branch>_<metric>` with branch ∈
 `image, tabular, fusion` and metric ∈ `accuracy, balanced_accuracy,
 sensitivity, specificity, auc_roc, decision_threshold` (legacy additionally

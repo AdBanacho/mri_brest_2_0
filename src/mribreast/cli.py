@@ -47,6 +47,16 @@ def _require_paths(cfg: Mapping[str, Any], keys: Sequence[str], stage: str) -> N
         raise schema.ConfigError(f"{stage}: input not found: {'; '.join(absent)}")
 
 
+def _assert_writable(path: str | Path, purpose: str) -> None:
+    """Archived (frozen) results are never written into; FrozenArtifactError becomes a clean config error."""
+    from mribreast.artifacts import FrozenArtifactError, assert_writable
+
+    try:
+        assert_writable(path, purpose)
+    except FrozenArtifactError as exc:
+        raise schema.ConfigError(str(exc)) from exc
+
+
 def required_inputs(cfg: Mapping[str, Any]) -> list[str]:
     """Inputs needed for this configuration (diagnostics per mode)."""
     keys: list[str] = []
@@ -133,6 +143,7 @@ def cmd_prepare(argv: Sequence[str]) -> int:
     fingerprints = _input_fingerprints(cfg)
     tid = schema.train_id(cfg, fingerprints)
     out = Path(cfg["checkpoint_root"]) / "_prepare" / tid
+    _assert_writable(out, "prepare")
     out.mkdir(parents=True, exist_ok=True)
     cohort.frame.drop(columns=["oncotype_score"], errors="ignore").to_csv(out / "cohort.csv", index=False)
     cohort.audit.to_csv(out / "cohort_audit.csv", index=False)
@@ -153,6 +164,9 @@ def cmd_train(argv: Sequence[str]) -> int:
 
     cfg = _resolve_cfg("train", argv)
     _require_paths(cfg, required_inputs(cfg), "train")
+    _assert_writable(cfg["checkpoint_root"], "train (checkpoint_root)")
+    if cfg.get("logs_root"):
+        _assert_writable(cfg["logs_root"], "train (logs_root)")
     import pytorch_lightning as pl
 
     pl.seed_everything(cfg["seed"], workers=True)
@@ -170,6 +184,7 @@ def cmd_validate(argv: Sequence[str]) -> int:
 
     cfg = _resolve_cfg("validate", argv)
     _require_paths(cfg, required_inputs(cfg), "validate")
+    _assert_writable(cfg["validation_root"], "validate (validation_root)")
     cohort = build_cohort(cfg)
     trainers = build_trainers(cfg, cohort)
     out = run_validation(cfg, cohort, trainers, checkpoint_root=Path(cfg["checkpoint_root"]),
@@ -185,6 +200,7 @@ def cmd_summarize(argv: Sequence[str]) -> int:
     cfg = _resolve_cfg("summarize", argv)
     if not cfg.get("validation_root") or not cfg.get("summary_root"):
         raise schema.ConfigError("summarize needs --validation_root and --summary_root")
+    _assert_writable(cfg["summary_root"], "summarize (summary_root)")
     result = summarize(Path(cfg["validation_root"]), Path(cfg["summary_root"]), expected_folds=cfg["expected_folds"],
                        top_n=cfg["top_n"], include_incomplete=cfg["include_incomplete"])
     print(f"summarize: {json.dumps(result, default=str)[:2000]}")
@@ -212,6 +228,7 @@ def _run_paper(validation_root: Path, out: Path, *, reference: str | None, runs:
 
     if any(not 0 < t <= 1 for t in targets):
         raise schema.ConfigError("--targets must be within (0, 1]")
+    _assert_writable(out, "paper (out)")
     try:  # input errors (no runs, ambiguous run prefix or selector) -> clean message, not a traceback
         labels = dict(split_label(item) for item in label_items)
         loaded, _ = load_runs(validation_root, include_incomplete)
@@ -303,7 +320,31 @@ def cmd_fields(argv: Sequence[str]) -> int:
     return 0
 
 
+def cmd_archive(argv: Sequence[str]) -> int:
+    """Copy a results tree (validation/summary/paper or checkpoints) to a checksummed, frozen archive."""
+    from mribreast.artifacts import archive_tree, verify_archive
+
+    p = argparse.ArgumentParser(prog="python -m mribreast archive", description=cmd_archive.__doc__)
+    p.add_argument("--source", help="results tree to archive, e.g. runs/campaign")
+    p.add_argument("--dest", help="new archive directory (must not exist)")
+    p.add_argument("--label", default="", help="short label stored in ARCHIVE.json")
+    p.add_argument("--freeze_source", action="store_true",
+                   help="also write FROZEN into the source tree so no later run writes there")
+    p.add_argument("--verify", metavar="ARCHIVE", help="only re-hash an existing archive against its manifest")
+    a = p.parse_args(list(argv))
+    if a.verify:
+        problems = verify_archive(a.verify)
+        print("archive: intact" if not problems else "archive: " + "; ".join(problems[:50]))
+        return 1 if problems else 0
+    if not a.source or not a.dest:
+        p.error("--source and --dest are required (or --verify ARCHIVE)")
+    info = archive_tree(a.source, a.dest, label=a.label, freeze_source=a.freeze_source)
+    print(f"archive: {info['files']} files, {info['bytes']} bytes -> {a.dest} (manifest sha256 {info['manifest_sha256']})")
+    return 0
+
+
 COMMANDS = {
+    "archive": cmd_archive,
     "prepare": cmd_prepare,
     "train": cmd_train,
     "validate": cmd_validate,

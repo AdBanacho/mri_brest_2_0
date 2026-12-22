@@ -17,7 +17,13 @@ Layout (see docs/architecture.md, "Artifacts")::
 
 from mribreast.artifacts.core import (  # noqa: F401
     COMPLETE_FLAG,
+    FROZEN_FLAG,
     ArtifactMismatch,
+    FrozenArtifactError,
+    archive_tree,
+    assert_writable,
+    frozen_marker,
+    verify_archive,
     atomic_dir,
     environment_versions,
     file_fingerprint,

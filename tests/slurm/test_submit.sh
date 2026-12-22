@@ -140,3 +140,13 @@ touch "$TMP/plainfile"
 file=$(with_settings badclean 'CLEAN_BEFORE_TRAIN=true' "PATHS[checkpoint_root]='$TMP/plainfile'")
 expect_fail_msg 'not a directory' bash "$CONTROLLER" --train --config "$file" --dry-run
 pass 'cleanup only with explicit flag, once before submission, with broad/overlap/input safety checks'
+
+# Frozen (archived) results: a FROZEN file in the target, below it or in an ancestor blocks cleanup.
+mkdir -p "$TMP/work/checkpoints/tr-x"; touch "$TMP/work/checkpoints/tr-x/FROZEN" "$TMP/work/checkpoints/keep"
+expect_fail_msg 'frozen results' bash "$LAUNCHER" --train --config "$CLEAN"
+[[ -f "$TMP/work/checkpoints/keep" ]] || die 'frozen tree was cleaned'
+rm "$TMP/work/checkpoints/tr-x/FROZEN"; touch "$TMP/work/checkpoints/FROZEN"
+expect_fail_msg 'frozen results' bash "$LAUNCHER" --train --config "$CLEAN"
+[[ -f "$TMP/work/checkpoints/keep" ]] || die 'frozen root was cleaned'
+rm "$TMP/work/checkpoints/FROZEN"
+pass 'cleanup refuses frozen result trees'

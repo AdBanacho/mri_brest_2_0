@@ -26,6 +26,98 @@ class ArtifactMismatch(RuntimeError):
     """Saved artifacts do not belong to the requested configuration/data."""
 
 
+# ----------------------------------------------------------------------------- frozen (archived) results
+FROZEN_FLAG = "FROZEN"
+ARCHIVE_MANIFEST = "ARCHIVE_MANIFEST.csv"
+ARCHIVE_INFO = "ARCHIVE.json"
+
+
+class FrozenArtifactError(RuntimeError):
+    """A stage tried to write into (or delete) a results tree that was frozen with ``python -m mribreast archive``."""
+
+
+def frozen_marker(path: str | os.PathLike) -> Path | None:
+    """The ``FROZEN`` file guarding ``path`` (in ``path`` itself or any ancestor), or ``None``."""
+    current = Path(path).resolve()
+    for candidate in (current, *current.parents):
+        marker = candidate / FROZEN_FLAG
+        if marker.is_file():
+            return marker
+    return None
+
+
+def assert_writable(path: str | os.PathLike, purpose: str) -> None:
+    """Refuse to write ``purpose`` output below a frozen tree (archived results are never overwritten)."""
+    marker = frozen_marker(path)
+    if marker is not None:
+        raise FrozenArtifactError(f"{purpose}: {path} is inside the frozen results tree {marker.parent} "
+                                  f"({marker}); write to a new root instead (e.g. runs/campaign_v2)")
+
+
+def _sha256(path: Path, chunk: int = 1 << 20) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(chunk), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def archive_tree(source: str | os.PathLike, dest: str | os.PathLike, *, label: str = "",
+                 freeze_source: bool = False) -> dict[str, Any]:
+    """Copy ``source`` to a new ``dest``, write a SHA-256 manifest + provenance, and freeze ``dest``.
+
+    ``dest`` must not exist (an archive is written once). The copy is checked against the manifest before
+    ``FROZEN`` is written. ``freeze_source`` also freezes the original tree so no later run overwrites it.
+    """
+    source, dest = Path(source).resolve(), Path(dest).resolve()
+    if not source.is_dir():
+        raise FileNotFoundError(f"archive source {source} is not a directory")
+    if dest.exists():
+        raise FileExistsError(f"archive destination {dest} already exists (archives are written once)")
+    if dest == source or source in dest.parents:
+        raise ValueError("archive destination must be outside the source tree")
+    tmp = dest.with_name(f".{dest.name}.tmp-{os.getpid()}")
+    shutil.copytree(source, tmp, ignore=shutil.ignore_patterns(FROZEN_FLAG, ARCHIVE_MANIFEST, ARCHIVE_INFO))
+    rows = []
+    for file in sorted(p for p in tmp.rglob("*") if p.is_file()):
+        rel = file.relative_to(tmp).as_posix()
+        original = source / rel
+        digest = _sha256(file)
+        if digest != _sha256(original):
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise RuntimeError(f"archive copy of {rel} differs from the source")
+        rows.append((rel, file.stat().st_size, digest))
+    manifest = "relative_path,bytes,sha256\n" + "".join(f"{r},{b},{h}\n" for r, b, h in rows)
+    (tmp / ARCHIVE_MANIFEST).write_text(manifest, encoding="utf-8")
+    info = {"label": label, "source": str(source), "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "files": len(rows), "bytes": sum(b for _, b, _ in rows),
+            "manifest_sha256": hashlib.sha256(manifest.encode("utf-8")).hexdigest(), "code_version": code_version()}
+    (tmp / ARCHIVE_INFO).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (tmp / FROZEN_FLAG).write_text(f"frozen archive {label or dest.name}; see {ARCHIVE_INFO}\n", encoding="utf-8")
+    os.replace(tmp, dest)
+    if freeze_source:
+        (source / FROZEN_FLAG).write_text(f"frozen: archived to {dest} ({info['created_utc']})\n", encoding="utf-8")
+    return info
+
+
+def verify_archive(dest: str | os.PathLike) -> list[str]:
+    """Problems found when re-hashing an archive against its manifest (empty list = intact)."""
+    dest = Path(dest)
+    problems = []
+    listed = set()
+    for line in (dest / ARCHIVE_MANIFEST).read_text(encoding="utf-8").splitlines()[1:]:
+        rel, size, digest = line.rsplit(",", 2)
+        listed.add(rel)
+        file = dest / rel
+        if not file.is_file():
+            problems.append(f"missing {rel}")
+        elif file.stat().st_size != int(size) or _sha256(file) != digest:
+            problems.append(f"changed {rel}")
+    extra = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()} - listed
+    problems += [f"unlisted {rel}" for rel in sorted(extra - {ARCHIVE_MANIFEST, ARCHIVE_INFO, FROZEN_FLAG})]
+    return problems
+
+
 def file_fingerprint(path: str | os.PathLike, chunk: int = 1 << 20) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:

@@ -742,6 +742,13 @@ if ((${#cleanup_targets[@]})); then
     # At least three path components; no overlap with inputs, caches, Slurm
     # logs/snapshots, or other output roots.
     [[ "$target" == /*/*/* ]] || fail "Refusing broad cleanup: ${PATHS[$target_key]}"
+    # Archived results (python -m mribreast archive) carry a FROZEN file in the tree or an ancestor: never delete.
+    probe=$target
+    while [[ -n "$probe" && "$probe" != / ]]; do
+      [[ ! -e "$probe/FROZEN" ]] || fail "Refusing cleanup of frozen results: ${PATHS[$target_key]} ($probe/FROZEN)"
+      probe=${probe%/*}
+    done
+    find "$target" -name FROZEN -print -quit 2>/dev/null | grep -q . && fail "Refusing cleanup: ${PATHS[$target_key]} contains frozen results"
     for key in "${check_keys_list[@]}"; do
       [[ "$key" != "$target_key" ]] || continue
       protected=${POSIX[$key]}

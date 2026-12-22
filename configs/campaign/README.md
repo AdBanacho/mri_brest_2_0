@@ -13,7 +13,13 @@ bash configs/campaign/submit.sh B01 A01      # a subset (prefix match)
 
 `submit.sh` first submits the MRI-CORE embedding job (needed by A03) and the MRI-CORE
 segmentation (needed by C02/C03) unless their outputs exist, then train → validate per run file,
-then one `summarize` over the whole campaign (`runs/campaign/summary`).
+then one `summarize` over the whole campaign (`runs/campaign_v2/summary`).
+
+**v1 results are frozen (2026-12-22).** The first screening campaign (Oncotype, 257 Duke patients, before the
+annotation-box fix) is archived read-only in `runs/archive/oncotype_v1/` (+ a copy on the external disk), with a
+SHA-256 manifest; `runs/campaign/` carries a `FROZEN` file. Every stage refuses to write below a `FROZEN` file and
+the controller refuses to clean one, so new runs write to `runs/campaign_v2/` and `$SCRATCH/campaign_v2/`.
+On Helios do the same once (see "Freezing v1 on Helios" below).
 
 ## Baseline B0 (`base.conf`)
 Cohort `general` / `explicit` / `phase_count=4` (257 studies, 159/98). 3D `densenet121`,
@@ -54,7 +60,7 @@ Cohort `general` / `explicit` / `phase_count=4` (257 studies, 159/98). 3D `dense
   (copy the run file, change only the seed; a new seed is a new `train_id`).
 * Compare a variation with B1 at the same `fusion_alpha`; alpha 1 isolates the image model.
 * Do not judge D2 by AUC alone: class 2 has 22 studies.
-* Manuscript tables and figures are written by the summarize job to `runs/campaign/summary/paper`
+* Manuscript tables and figures are written by the summarize job to `runs/campaign_v2/summary/paper`
   (`tables/`, `figures/`, `source_data/`, `paper_report.md`, `numbers.json`;
   `docs/article/figures-and-tables.md`). `base.conf` `SUMMARIZE[paper_*]` selects B1 and A1 by
   `experiment_id` (= run file name, set in `base.conf`) and settings, so no train ids are copied by hand.
@@ -67,7 +73,19 @@ Cohort `general` / `explicit` / `phase_count=4` (257 studies, 159/98). 3D `dense
 * Adding a run: new file, `source` the base, override keys. A key moved into `TRAIN_GRID`
   must be `unset` from `TRAIN` first. Never define the same row in two files.
 * `CLEAN_BEFORE_*` stays `false` (all runs share the roots).
-* Checkpoints and logs are on scratch (purged periodically); validation/summary in `runs/campaign/`.
+* Checkpoints and logs are on scratch (purged periodically); validation/summary in `runs/campaign_v2/`
+  (v1: `runs/archive/oncotype_v1/`, frozen).
 * GH200 smoke run 2026-12-08 (`configs/smoke/`, 1 epoch, 2 folds): B1 trains at ~2 min per epoch per fold, so a
   full 3D run (30 epochs x 5 folds) is an estimated 8-10 h, inside the 24 h limit. Validation with GPU inference
   takes about 1 min for 2 folds. Not yet measured: the full 30-epoch, 5-fold runs.
+
+## Freezing v1 on Helios
+Run once on the login node, before submitting anything new (reading frozen trees stays allowed):
+
+```bash
+python -m mribreast archive --source runs/campaign --dest runs/archive/oncotype_v1   --label "oncotype_v1 (Duke, 257 patients, pre box-fix)" --freeze_source
+python -m mribreast archive --verify runs/archive/oncotype_v1
+# checkpoints are on scratch (purged): keep the ones the paper needs, e.g. in group storage
+python -m mribreast archive --source "$SCRATCH/campaign/checkpoints" --dest <group storage>/oncotype_v1_checkpoints   --freeze_source
+```
+
