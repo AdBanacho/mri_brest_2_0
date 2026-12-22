@@ -11,13 +11,13 @@ coordinator (owner of `config/`, `contracts.py`, `artifacts/`, `reporting/metric
 | `mribreast.config` | `fields.tsv` (single field registry shared with Bash), typed parsing, combination rules, `train_id`/`eval_id` | — |
 | `mribreast.contracts` | Typed columns, `LabelDefinition`, `Geometry`, `ImageKey`, `MaskRecord`, Protocols: `CohortSource`, `MaskProvider`, `BranchTrainer`, `FittedPredictor` | numpy, pandas |
 | `mribreast.artifacts` | Fingerprints, code/env versions, atomic files/directories, `COMPLETE` flags | stdlib |
-| `mribreast.data` | Duke sources (clinical workbook, NBIA metadata digest, imaging features, density), cohort building (`duke_legacy_3d`, `general`), label encoding, allowed-predictor policy, 2D image manifest reader | contracts |
+| `mribreast.data` | Duke sources (clinical workbook, NBIA metadata digest, imaging features, density), cohort building (`duke_legacy_3d`, `general`), label encoding, allowed-predictor policy, 2D image manifest reader; `ExternalCohortSource` for harmonised external `cohort.csv` files (`data/external.py`) | contracts |
 | `mribreast.tabular` | Preprocessor (median+standardise / mode+one-hot ignore-unknown), LASSO selector, XGBoost / sklearn MLP factories, `TabularBranch` (`BranchTrainer`) | data, contracts |
-| `mribreast.imaging` | Geometry, NIfTI loading, resize/pad, intensity normalisation, subtraction, deterministic cache (locks + atomic publish), annotation boxes, 2D slicing, joint image–mask transforms, datasets | contracts, artifacts |
+| `mribreast.imaging` | Geometry, NIfTI loading, resize/pad, intensity normalisation, subtraction, deterministic cache (locks + atomic publish), annotation boxes, 2D slicing, joint image–mask transforms, datasets, header geometry/orientation audit of external cohorts (`imaging/external_audit.py`) | contracts, artifacts |
 | `mribreast.imaging.masks` | `MaskProvider` implementations (local files 2D/NIfTI, synthetic), mask policies (`none/roi_crop/mask_channel/foreground_only`), audits, preview | contracts |
 | `mribreast.models` | 3D/2D networks (`fcn`, `densenet121`, `resnet10`, `resnet18`), Lightning classifier (Adam/AdamW, weighted CE + soft sensitivity), `ImageBranch` (`BranchTrainer`) with study-level aggregation | imaging, contracts |
-| `mribreast.protocol` | Split plan (outer `StratifiedGroupKFold`, inner calibration split, roles), threshold tuning, fusion, training loop over folds (resume), validation (load artifacts, verify, predict, thresholds, metrics) | contracts, artifacts, reporting.metrics — **never** imports a concrete model |
-| `mribreast.reporting` | Metric definitions, validation tables/plots, summarize + ranking, `validation_report.md`; manuscript statistics (`stats.py`: cluster bootstrap, DeLong, calibration, decision curves) and tables/figures (`paper.py`, `paper_figures.py`) | contracts, artifacts |
+| `mribreast.protocol` | Split plan (outer `StratifiedGroupKFold`, inner calibration split, roles), threshold tuning, fusion, training loop over folds (resume), validation (load artifacts, verify, predict, thresholds, metrics), external check of a complete training on an external cohort (`protocol/external.py`) | contracts, artifacts, reporting — **never** imports a concrete model |
+| `mribreast.reporting` | Metric definitions, validation tables/plots, summarize + ranking, `validation_report.md`; external-check surrogate analyses and their summary/paper tables (`reporting/external.py`); manuscript statistics (`stats.py`: cluster bootstrap, DeLong, calibration, decision curves) and tables/figures (`paper.py`, `paper_figures.py`) | contracts, artifacts |
 | `mribreast.legacy` | Importer/exporter for historical CSV/JSON, legacy checkpoint filename parsing, run-id mapping | reporting |
 | `mribreast.prepare` | Explicit data-preparation stage: NBIA/TCIA download, DICOM→NIfTI (UID + geometry verified), MAMA-MIA mapping import, box-prompted lesion segmentation with MRI-CORE/SAM → mask manifest (`prepare/segmentation`, `docs/segmentation-mri-core.md`; imports the read-only external `mri_foundation` checkout). Own optional deps (`.[prepare]`, `.[segment]`), local fakes in tests | contracts, imaging (geometry, annotations, masks) |
 | `mribreast.cli` | Composition root: builds sources, providers, branch trainers from the resolved config and calls protocol functions. `python -m mribreast {prepare,train,validate,summarize,paper,import-legacy,make-synthetic,fields}` | everything |
@@ -35,6 +35,8 @@ experiment.conf ──(controller: grid row i)──► python -m mribreast <sta
  train   : resolve cfg → train_id → cohort → split plan (frozen) → per fold: fit branches → publish fold_k/COMPLETE
  validate: same train args + validate args → load train_manifest & verify → per fold: predict selection/threshold/
            outer_eval, thresholds per branch on threshold split, fusion(alpha) → metrics → publish eval dir
+           [external_cohort_file set → external check: same verification, image branch of every fold + fold
+            ensemble on the external cohort, Duke thresholds, surrogate analyses → publish ext-* dir (protocol.md §9)]
  summarize: scan <validation_root>/*/*/COMPLETE → aggregate, rank, report
            [+ paper → <summary_root>/paper when SUMMARIZE[paper_reference] is set]
 ```
@@ -67,6 +69,15 @@ is the human run label; the campaign sets it to the run file name.
 * `run_id` used in summaries = `<train_id>/<eval_id>` (legacy:
   `<experiment_name>/fusion_alpha_<a>`; mapping in `docs/migration.md`).
 * The Slurm controller does **not** compute ids; Python is authoritative.
+
+**External check (2026-12-22).** The validate fields `external_cohort_file`, `external_rs_cutoff` and
+`external_orientation_policy` (`schema.EXTERNAL_IDENTITY_FIELDS`) never enter `eval_identity`, so every existing
+`eval_id` (and every `train_id`; they are validate fields) is unchanged (`tests/unit/test_external_config.py` pins
+ids computed before the change). An external check is named `ext-<dataset>-` + sha256(external identity)[:8]:
+config schema version, `evaluation_kind=external`, content fingerprints of the external `cohort.csv`, of the used
+image files (uid + size) and of `masks_manifest.csv` when masks are used, the two external settings, and
+`threshold_strategy` + `report_unit` (they select the Duke thresholds). `fusion_alpha`/`primary_branch` are not in
+it (image branch only). `<dataset>` = the cohort directory name, lower-case `[a-z0-9_]`.
 
 **Box convention (2026-12-22).** `box_convention` (default `tcia`) enters the train identity only when boxes are
 used (`use_annotation_boxes` or `box_mode != none`) and the value is not `legacy`, so runs without boxes keep their
@@ -116,9 +127,14 @@ branch, split, prob_0..prob_{C-1}, decision`.
   decision_thresholds.json  threshold_calibration_metrics.csv
   predictions_calibration.csv  predictions_validation.csv  branch_comparison.csv
   confusion_matrices.json  roc_<branch>.png  confusion_<branch>.png  validation_report.md  COMPLETE
+<validation_root>/<train_id>/ext-<dataset>-<hash8>/          (external check, docs/protocol.md §9)
+  evaluation_manifest.json (evaluation_kind=external)  validation_config.json  external_predictions.csv
+  external_metrics.csv  external_cohort_audit.csv  external_geometry_audit.csv  external_report.md  COMPLETE
 <summary_root>/ all_validation_metrics.csv configuration_summary.csv ranked_configurations.csv
                 best_configuration.json validation_report.md
-                [paper/ tables/ figures/ source_data/ paper_report.md numbers.json]   (paper_reference set)
+                [external_evaluations.csv]   (external checks: listed apart, never ranked)
+                [paper/ tables/ figures/ source_data/ paper_report.md numbers.json]   (paper_reference set;
+                 tables/tableS_external_check.{csv,md} when external checks exist)
 ```
 
 Every manifest carries `schema_version` (`MANIFEST_SCHEMA_VERSION`) and

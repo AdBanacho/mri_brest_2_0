@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Fake sbatch for prepare_external.slurm: like fakes/sbatch (argv one per line, increasing job ids) and also
+# appends whether $SYNAPSE reached the sbatch environment (it must never: the token stays on the login node).
+set -euo pipefail
+printf '%s\n' "$@" > "${FAKE_SBATCH_LOG:?}"
+printf '%s\n' "$@" >> "$FAKE_SBATCH_LOG.all"
+printf 'SYNAPSE=%s\n' "${SYNAPSE:-unset}" >> "$FAKE_SBATCH_LOG.env"
+n_file=${FAKE_SBATCH_LOG}.count
+n=$(( $(cat "$n_file" 2>/dev/null || echo 0) + 1 ))
+printf '%s\n' "$n" > "$n_file"
+printf '%s\n' "$((12344 + n))"

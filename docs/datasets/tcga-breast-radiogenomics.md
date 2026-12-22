@@ -464,3 +464,25 @@ Report results on all studies and on the compatible subset.
   instruction; those steps run on Helios. The phase rules in §5.2 are derived from series descriptions and image
   counts only and must be confirmed by TC-D-TCGA-09. In particular, E2's sagittal series are assumed to be
   bilateral slabs, and at MSKCC the unnamed per-phase series are assumed to carry acquisition times.
+
+## 8. Acquisition on Helios with the common flow (2026-12-22)
+
+Run with `prepare_external.slurm` (`docs/slurm.md` "External cohorts"; contract
+`docs/datasets/external-contract.md`). Fake-Slurm and unit tested only; not yet run on Helios.
+
+* **Non-image files** (`configs/datasets/tcga_breast.files.csv`, all sha256-checked, so nothing has to be copied
+  from the workstation any more): the six analysis-result files read by `tcga-breast-manifest`/`-tables` (digest,
+  reads, `.les` zip, CEIP features, PAM50/RS assays, TCIA clinical extract) from TCIA `wp-content`, and the GDC
+  open-access `clinical_patient_brca.txt` from the GDC data API by file UUID (immutable; `auth=gdc`, no token).
+  Not fetched (unused): the `.tcia` manifest, follow-up/NTE files, the GDC listing and the full-collection NBIA
+  listing.
+* **Selection** (`configs/datasets/tcga_breast.selection.csv`): the 91 digest patients, the annotated study, DCE
+  roles `pre|post|multiphase|unnamed` = 287 series, 16.1 GB (re-derived 2026-12-22). The 43 other TCGA-BRCA MR
+  patients (`FULL_COLLECTION=1` of the old script) are not selected. Note: at UPMC both the axial multiphase and the
+  sagittal pre/+C series are downloaded, because which geometry wins is decided only after reading the headers
+  (`order_study_phases`); `external-check` then lists the sagittal NIfTI as used (same series).
+* **`cohort.csv` coding:** `er`, `pr`, `her2`, `hr_pos` from `tcga_labels.csv` (GDC IHC, FISH for HER2);
+  `subtype` from receptors; `rs_research` = `GHI_RS Score` (research RNA score, **not** Oncotype, §4.3); `pcr` and
+  `grade` empty (not available); `phase_count`/`series_uids` from `tcga_study_table.csv`; studies with
+  `study_status != ok` are excluded with that reason in `cohort_audit.csv`. **No `masks_manifest.csv` yet:** the
+  `.les` coordinate base and series are unverified (TC-D-TCGA-07), so `mask_available = 0`.

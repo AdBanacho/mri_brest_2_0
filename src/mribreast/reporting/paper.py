@@ -42,6 +42,7 @@ import pandas as pd
 from mribreast.artifacts import is_complete, write_json_atomic, write_text_atomic
 from mribreast.reporting import paper_figures as figs
 from mribreast.reporting import stats
+from mribreast.reporting.external import SURROGATE_NOTE, collect_external, external_check_table
 from mribreast.reporting.report import GENERALISATION_NOTE
 from mribreast.reporting.summarize import discover_runs
 
@@ -945,6 +946,24 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
                                    footnotes=["Rows are units (patients or studies) per role in each outer fold. "
                                               "Per-fold AUCs vary with few events per fold; the pooled estimates in "
                                               "Table 2 are primary."]))
+
+    # ------------------------------------------------------------------ external checks (own table, never pooled)
+    external = collect_external(Path(validation_root), include_incomplete)
+    if not external.empty:
+        train_labels: dict[str, str] = {}
+        for r in all_runs:
+            train_labels.setdefault(r.train_id, r.label)
+        ext_table = external_check_table(external, train_labels, sorted({r.train_id for r in main}) if main else None)
+        if not ext_table.empty:
+            report.append(_write_table(
+                tables_dir, "tableS_external_check", ext_table,
+                md_columns=[c for c in ext_table.columns if c != "run_id"],
+                title="Table S External check of Duke-trained MRI models (surrogate analyses)",
+                footnotes=[SURROGATE_NOTE,
+                           "Fold ensemble (mean probability of the outer-fold models, no refitting) of the MRI branch; "
+                           "AUC with DeLong 95% CI, Spearman rho with Fisher-z CI, per-fold rows in the "
+                           "evaluation's external_metrics.csv. Not part of the Duke cross-validated estimates."]))
+            numbers["external_check"] = ext_table.to_dict("records")
 
     # ------------------------------------------------------------------ report + numbers
     write_json_atomic(out_dir / "numbers.json", _json_clean(numbers))

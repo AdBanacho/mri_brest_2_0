@@ -104,6 +104,9 @@ primary_branch	validate	choice	auto	auto|fusion|image|tabular	1	new	Branch used 
 report_unit	validate	choice	study	study|patient	1	new	Unit of metrics and aggregation
 threshold_strategy	validate	choice	balanced_accuracy	balanced_accuracy|fixed_0.5	1	new	Binary threshold strategy on the threshold split
 validate_num_workers	validate	int	4		0	renamed:num_workers	Validation DataLoader workers
+external_cohort_file	validate	path			1	new	External check (docs/protocol.md section 9): absolute path of <external_root>/<dataset>/cohort.csv (docs/datasets/external-contract.md). Set = validate applies the complete Duke training (image branch, every fold + fold ensemble, no refitting) to that cohort, images from nifti/ and masks from masks_manifest.csv next to it, and writes <validation_root>/<train_id>/ext-<dataset>-<hash>/ instead of the Duke evaluation. Empty = Duke evaluation
+external_rs_cutoff	validate	str	median		1	new	External check: rs_research (TCGA research recurrence score, not the clinical Oncotype test) is dichotomised at this value for the AUC (positive = above): median of the evaluated studies or a number
+external_orientation_policy	validate	choice	exclude	exclude|keep	1	new	External check: studies whose first series has other NIfTI axis codes than the Duke training series (the loader does not reorient): exclude (audited) or keep (flagged in external_geometry_audit.csv)
 expected_folds	summarize	int	5		0	legacy	Expected folds for completeness
 top_n	summarize	int	20		0	legacy	Rows shown in the report
 include_incomplete	summarize	bool	false		0	legacy	Rank incomplete runs too

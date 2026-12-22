@@ -139,3 +139,47 @@ warned about, ranked only with `include_incomplete`. Outputs: `all_validation_me
 
 Preprocessing inside selector CV (`selector_preprocessing`) and grouped MLP early stopping (`mlp_early_stopping`)
 are tabular-branch options and are documented/tested by that branch.
+
+## 9. External check (`validate` with `external_cohort_file`; `protocol.external.run_external_evaluation`)
+
+Added 2026-12-22. Applies a **complete Duke training** to an external cohort written to the external contract
+(`docs/datasets/external-contract.md`: `<external_root>/<dataset>/cohort.csv`, `nifti/`, `masks_manifest.csv`).
+Nothing is refitted, selected or tuned on the external cohort.
+
+* **Same arguments as the Duke `validate`, plus `--external_cohort_file`.** The Duke `train_id` is recomputed and
+  the training verified exactly as in §6 (manifest, cohort fingerprint, split hash, every fold's files), so the
+  Duke inputs must be present. In the controller: a validate config whose `VALIDATE[external_cohort_file]` (absolute
+  path; a `VALIDATE_GRID` over several cohorts works) is set; run it after the Duke validation, into the same
+  `validation_root`, with `CLEAN_BEFORE_VALIDATE=false` (cleaning would delete the Duke evaluation it needs).
+* **Image branch only.** The tabular branch and fusion are never applied: the Duke clinical/imaging features do not
+  exist in external cohorts, and mapping them (e.g. age, receptor status) would be a different model. A tabular-only
+  training is rejected (`ConfigError`); for image+tabular trainings `branches_not_transferred` records
+  `tabular, fusion`. `box_mode` models are rejected (they need a Duke box at inference). Mask models
+  (`mask_provider=local_files`) use the cohort's `masks_manifest.csv`; it must exist, and its masks must have the
+  `source` the model was trained with (`mask_kind`; MAMA-MIA expert masks are `manual`).
+* **Thresholds from Duke.** Binary decisions use the image-branch thresholds of a complete Duke evaluation of the
+  same training with the same `threshold_strategy` and `report_unit` (any `fusion_alpha`); without one the check
+  stops and asks for the Duke validation first. Fold ensemble = mean of the fold probabilities, threshold = mean of
+  the fold thresholds. 3-class trainings use argmax.
+* **Exclusions (audited in `external_cohort_audit.csv`, counted in the manifest):** `insufficient_phases` (fewer than
+  `phase_count` phases; the first `phase_count` are used otherwise), `overlaps_duke_training:<patient_id|study_id|
+  series_uid>` (e.g. Duke cases inside MAMA-MIA), the header geometry audit (`missing_series_file`,
+  `orientation_mismatch` under `external_orientation_policy=exclude`, `phase_grid_mismatch` with a subtraction mode;
+  `docs/imaging.md` §9), and `no_prediction_in_some_fold` (mask policy `drop`; one denominator for all models).
+* **Surrogate analyses (`reporting.external`), never called Oncotype validation.** Score = probability of the
+  positive class. Binary `er, pr, her2, hr_pos, pcr`: AUC for code 1 (DeLong CI, z-test vs 0.5; AUC < 0.5 = higher
+  score for code 0). `rs_research` (TCGA research score, not the clinical test): Spearman rho (Fisher-z CI) and AUC
+  for `rs_research > external_rs_cutoff` (`median` of the evaluated units or a number). `grade`: Spearman and AUC
+  grade 3 vs 1-2. `age`: Spearman. `subtype`, `collection`, `manufacturer`: score per level + Kruskal-Wallis. Plus
+  the score distribution and the share predicted positive at the Duke threshold (Wilson CI). Per fold and ensemble.
+
+Outputs (`<validation_root>/<train_id>/ext-<dataset>-<hash8>/`, atomic, `COMPLETE`): `evaluation_manifest.json`
+(`evaluation_kind: external`, ids, external fingerprints, thresholds and their source, exclusions by reason,
+surrogate note), `validation_config.json`, `external_predictions.csv` (`model` = `fold_k`/`ensemble`, `fold`,
+`patient_id, study_id, branch, prob_*, score, threshold, decision` + the harmonised surrogate and site columns),
+`external_metrics.csv` (`model, surrogate, analysis, definition, n, n_positive, estimate, ci_low, ci_high, p_value,
+cutoff, note`), `external_cohort_audit.csv`, `external_geometry_audit.csv`, `external_report.md`. There is no
+`validation_metrics.csv`, so external checks never enter §7's ranking; `summarize` writes them to
+`external_evaluations.csv` and a separate report section, and `paper` adds `tables/tableS_external_check.{csv,md}`
+(fold-ensemble rows of the main runs' trainings). Tests: `tests/unit/test_external_eval.py`,
+`tests/unit/test_external_config.py`, `tests/e2e/test_external_check.py`.

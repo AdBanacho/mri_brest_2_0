@@ -342,3 +342,32 @@ image_root=None, boxes=None, folds=None, nifti_studies=None)`. To make one mask
 manifest that covers both ready 2D images and NIfTI slices, call
 `write_masks(out/"masks", image_manifest, seed=seed, nifti_studies=studies,
 image_root=out/"nifti", boxes=boxes)`.
+
+## 9. External cohorts (TCGA, I-SPY2, MAMA-MIA; added 2026-12-22)
+
+The image path is unchanged; external NIfTI from our converter (`prepare/dicom_to_nifti.py`, same SimpleITK voxel
+order and LPS→RAS affine as Duke) or MAMA-MIA's reoriented files go through the same loader, cache (content-keyed,
+so external entries share `prepared_root` without collisions) and resize. What differs, and how it is handled
+(`imaging/external_audit.py`, `data/external.py`, `cli.build_external`):
+
+* **Orientation.** The loader does **not** reorient (§1). A Duke model therefore expects Duke axis semantics. Before
+  an external check every study's first-series header is compared with the axis codes (`nib.aff2axcodes`) of the
+  Duke training series: a different code (sagittal TCGA/I-SPY series, LAS/PSR MAMA-MIA files that were not
+  reoriented) is `orientation_mismatch` and is excluded (`external_orientation_policy=exclude`, default) or kept and
+  flagged (`keep`). Codes are compared exactly, so a flipped axis also counts. Reorienting to the Duke codes is not
+  done here (it belongs to preparation, as MAMA-MIA's converter does).
+* **Spacing, matrix and field of view.** Not harmonised: every volume is resized to `target_size` as for Duke. Shape
+  and spacing per study are written to `external_geometry_audit.csv` for stratified reporting (unilateral I-SPY2
+  crops and sagittal slabs are a domain shift; lesion-centred inputs — `mask_mode=roi_crop` — are the planned
+  remedy).
+* **Phases.** `series_uids` is pre first, then posts. The first `phase_count` phases are used; studies with fewer are
+  excluded (`insufficient_phases`), never zero-padded (the Duke legacy profile pads, which on external data would
+  look like no enhancement). Phase timing differs between cohorts (I-SPY2 ~90 s vs Duke); choosing phases by time is
+  the preparation side's job and is not checked here. Subtraction modes need identical phase grids:
+  `phase_grid_mismatch` excludes the study instead of failing the run.
+* **Missing files.** `missing_series_file` excludes the study (audited) instead of a loader error mid-run.
+* **Boxes.** External cohorts have no Duke annotation boxes: `box_mode` models are rejected for the external check.
+  `use_annotation_boxes` (training-only erasing) is fine: inference never uses boxes.
+* **Masks.** `mask_provider=local_files` reads `<dataset>/masks_manifest.csv` (LocalFileMaskProvider format, key
+  series = phase 0). The usual mask policies apply; a mask whose `source` differs from the model's `mask_kind` is an
+  invalid mask (`mask_invalid_policy`), so a model trained on MRI-CORE predictions is not silently fed expert masks.

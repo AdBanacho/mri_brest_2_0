@@ -286,3 +286,35 @@ Transformed leaks are **not** caught: `1 - label`, `score / 100`, or the label s
 model. Adding a new feature source therefore requires an explicit policy entry and a human review
 of its provenance. Demonstrated by `tests/review/test_review_splits_leakage.py::test_label_leakage_guard_only_catches_exact_copies`
 (independent review, 2026-11-18).
+
+## 8. External cohorts (`mribreast.data.external`, added 2026-12-22)
+
+`ExternalCohortSource(cohort_file).load(cfg) -> CohortTable` reads only `<external_root>/<dataset>/cohort.csv`
+(`docs/datasets/external-contract.md` §3; never a dataset's raw tables) and validates it: required columns
+`patient_id, study_id, collection, series_uids, phase_count`, non-empty ids, unique `study_id`, valid and
+non-repeated UIDs, `phase_count` = number of listed phases; codes `er, pr, her2, hr_pos, pcr, mask_available` ∈
+{0, 1, empty}, `grade` ∈ {1, 2, 3, empty}, `subtype` ∈ {`luminal_a, luminal_b, her2_enriched, triple_negative`},
+numeric `age, field_strength, rs_research`. `series_uids` entries are NIfTI names under `nifti/`: DICOM UIDs or
+phase keys of split multi-phase series (`<uid>_ph<k>`, `<uid>.p<j>`, `mamamia-<case>-<k>`). They pass the same
+file-name check as Duke UIDs (`imaging.geometry.validate_uid`: `[A-Za-z0-9._-]` only, no path separators, not
+`.`/`..`), which was not loosened. `patient_id` is the grouping key across collections (I-SPY2 `ISPY2_<id>` equals
+the MAMA-MIA id), so pooled cohorts and the Duke-overlap check group by it. All violations are listed in one `ExternalCohortError` (a configuration
+error in the CLI).
+
+Frame: `patient_id, study_id, label (= -1 placeholder), series_uids (first phase_count), phases_available`, the
+audit columns `collection, timepoint, manufacturer, field_strength, age` and the harmonised targets `er, pr, her2,
+hr_pos, subtype, grade, pcr, rs_research`, `mask_available`. `oncotype_score` is dropped if present. No column is a
+predictor (`continuous_columns = categorical_columns = []`). The target columns flow through unchanged to
+`external_predictions.csv`, so the later multi-target work (`docs/research/multi-target-design.md`, TargetSpec
+registry) can read them from the same frame. Audit: one row per cohort row, `included` or `insufficient_phases`
+(+ `truncated_<n>_to_<k>` notes); the external check adds its own exclusions (`docs/protocol.md` §9).
+
+**Tabular branch and external data.** A Duke-trained tabular model is never applied to an external cohort: the
+Duke clinical workbook variables and the 529 imaging features do not exist there, and a feature mapping (e.g. age
+and receptors only) would be a different, untrained model. The external check therefore evaluates the image branch
+only; `fusion_alpha` is irrelevant to it. Pooled multi-cohort tabular models need the target-aware predictor
+policy (`allowed_predictors_v2`) of the multi-target design and are not part of this change.
+
+Synthetic data: `mribreast.synthetic.external.write_external_cohort` writes a contract-shaped cohort (NIfTI, optional
+masks) whose lesion enhancement follows a latent class that also drives `rs_research` and `hr_pos`, with options for
+short studies, axis-swapped studies and Duke patient ids.

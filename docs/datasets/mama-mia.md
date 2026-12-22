@@ -338,3 +338,25 @@ every pCR result within collection and HR×HER2 strata.
 * `docs/slurm.md`: the line in section 6. `docs/imaging.md` §4: the measured result of section 4 (1-based on all axes, ~10 %
   reversed series, vendor-dependent in-plane storage confirmed). `docs/acceptance.md`: record that the box check ran
   on the fit grid only and the reference-grid run is pending on Helios.
+
+## 10. Acquisition on Helios with the common flow (2026-12-22)
+
+Run with `prepare_external.slurm` (`docs/slurm.md` "External cohorts"; contract
+`docs/datasets/external-contract.md`). Fake-Slurm and unit tested only; not yet run on Helios.
+
+* **Non-image files** (`configs/datasets/mama_mia.files.csv`): MOESM2 (`dataset_info`, sha256 from Springer; it is
+  the published copy of the Synapse `clinical_and_imaging_info.xlsx`, so the Synapse table is not needed), the
+  anonymous Synapse listing of `images/` (`synapse-list:syn64871114`, metadata only, not byte-stable: checked by
+  ≥ 7,926 rows) and the 1,506 expert masks (`synapse:syn64871175/`, ~79.5 MB, `files>=1506`; needs `$SYNAPSE`).
+* **Selection** (`configs/datasets/mama_mia.selection.csv`): images of **ISPY1 and NACT only** (235 cases, 768
+  files, ≈2.7 GB). DUKE images (44.1 GB) duplicate our own Duke NIfTI and ISPY2 images (47.3 GB) duplicate the TCIA
+  I-SPY2 dataset: one canonical image source per patient (§5.5). All expert masks are still fetched (box-convention
+  reference for Duke, second mask source for I-SPY2). Pooled pCR runs take Duke rows from the Duke cohort and I-SPY2
+  rows from `ispy2/cohort.csv` (patient id `ISPY2_<id>` = MAMA-MIA case id). To use MAMA-MIA's own ISPY2 images
+  instead, add `ISPY2` to `image_collections` (and do not also load `ispy2/`).
+* **Token:** `$SYNAPSE` is read only from the environment by `external-fetch`/`external-download`; the
+  Slurm script refuses to queue the download as a job and strips the variable from `sbatch`. Run select, check and
+  download on the login node, then `FROM_STAGE=convert submit`.
+* **`cohort.csv` coding:** `age, er, pr, her2, pcr` from `dataset_info`; `hr_pos` = `hr`; `subtype` from `hr` ×
+  `her2` (never `tumor_subtype`); `grade` = `nottingham_grade` low/intermediate/high → 1/2/3; `oncotype_score`
+  only for DUKE rows; `masks_manifest.csv` = `mama-mia-convert`'s manifest restricted to cohort studies.

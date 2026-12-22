@@ -13,7 +13,9 @@ Port of legacy ``summarize_configurable_imaging_features_fusion.py``:
   columns; here the ``primary_*`` columns (copies of the run's primary branch,
   ``fusion`` for fusion runs) are used, which is identical for fusion runs;
 * incomplete runs stay visible in the CSVs but are ranked only with
-  ``include_incomplete``.
+  ``include_incomplete``;
+* external checks (``<train_id>/ext-*``, docs/protocol.md section 9) are never ranked or mixed into the Duke
+  cross-validation tables: they go to ``external_evaluations.csv`` and their own report section.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import pandas as pd
 
 from mribreast.artifacts import is_complete, write_json_atomic, write_text_atomic
 from mribreast.reporting import plots
+from mribreast.reporting.external import EXTERNAL_PREFIX, SURROGATE_NOTE, collect_external
 from mribreast.reporting.report import summary_report
 
 CLASSIFICATION_METRICS = ("accuracy", "balanced_accuracy", "sensitivity", "specificity", "auc_roc", "decision_threshold")
@@ -77,6 +80,8 @@ def discover_runs(validation_root: Path, summary_root: Path | None = None) -> li
         run_dir = metrics_path.parent
         if run_dir.name.startswith(".") or run_dir.parent.name.startswith("."):
             continue  # atomic staging / trash directories
+        if run_dir.name.startswith(EXTERNAL_PREFIX):
+            continue  # external checks are reported separately (never ranked with the Duke CV)
         if summary_root is not None and Path(summary_root).resolve() in (run_dir.resolve(), *run_dir.resolve().parents):
             continue
         runs.append(run_dir)
@@ -230,9 +235,14 @@ def summarize(validation_root: Path, summary_root: Path, *, expected_folds: int,
         if len(branch_series) >= 2:
             plots.save_bars(summary_root / "branch_auc_comparison.png", "Branch ROC-AUC comparison", labels,
                             branch_series, "Mean outer-fold ROC-AUC")
-    write_text_atomic(summary_root / "validation_report.md", summary_report(
+    report = summary_report(
         configurations=configurations, ranked=ranked, warnings=warnings, ranking_columns=RANKING_COLUMNS,
-        include_incomplete=include_incomplete, top_n=top_n))
+        include_incomplete=include_incomplete, top_n=top_n)
+    external = collect_external(validation_root, include_incomplete)
+    if not external.empty:
+        write_text_atomic(summary_root / "external_evaluations.csv", _csv(external))
+        report = report.rstrip("\n") + "\n\n" + _external_section(external) + "\n"
+    write_text_atomic(summary_root / "validation_report.md", report)
     complete = int(configurations["is_complete"].sum())
     return {
         "summary_dir": str(summary_root),
@@ -242,5 +252,22 @@ def summarize(validation_root: Path, summary_root: Path, *, expected_folds: int,
         "ranked": int(len(ranked)),
         "ranked_run_ids": ranked["run_id"].tolist(),
         "best_run_id": best["run_id"] if best else None,
+        "external_evaluations": sorted(external["run_id"].unique().tolist()) if not external.empty else [],
         "warnings": warnings,
     }
+
+
+def _external_section(external: pd.DataFrame) -> str:
+    """Markdown section for external checks: fold-ensemble AUC / Spearman rows, not ranked."""
+    rows = external[(external["model"] == "ensemble") & external["analysis"].isin(["auc", "spearman"])]
+    lines = ["## External checks (not ranked; not part of the Duke cross-validation)", "", f"> {SURROGATE_NOTE}", "",
+             "| run_id | dataset | variable | analysis | n | estimate | 95% CI | p |", "|---|---|---|---|---|---|---|---|"]
+
+    def num(v: Any) -> str:
+        return "" if v is None or (isinstance(v, float) and not np.isfinite(v)) else f"{float(v):.3f}"
+
+    for r in rows.to_dict("records"):
+        lines.append(f"| {r['run_id']} | {r['dataset']} | {r['definition']} | {r['analysis']} | {r['n']} | "
+                     f"{num(r['estimate'])} | {num(r['ci_low'])}-{num(r['ci_high'])} | {num(r['p_value'])} |")
+    lines += ["", "All rows (per fold and ensemble): `external_evaluations.csv`."]
+    return "\n".join(lines)

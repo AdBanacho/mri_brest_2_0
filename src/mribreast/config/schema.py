@@ -320,6 +320,17 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
         if three_class and cfg["threshold_strategy"] != "fixed_0.5":
             # multiclass predictions use argmax; a binary threshold is meaningless
             raise ConfigError("threshold_strategy=balanced_accuracy is binary-only; use fixed_0.5 (argmax) for 3 classes")
+        external_cutoff(cfg)
+        if cfg["external_cohort_file"]:
+            # external check: only the image branch transfers (docs/protocol.md section 9)
+            if "image" not in branches:
+                bad("external_cohort_file applies the image branch of a Duke training; a tabular-only training cannot "
+                    "be applied (Duke clinical features do not exist in external cohorts)")
+            if cfg["image_source"] != "nifti":
+                bad("external_cohort_file needs image_source=nifti (external cohorts are NIfTI series)")
+            if cfg["box_mode"] != "none":
+                bad("box_mode models need a Duke annotation box at inference and external cohorts have none; apply a "
+                    "box_mode=none model (mask_mode models use the cohort's masks_manifest.csv)")
 
 
 def num_classes(cfg: Mapping[str, Any]) -> int:
@@ -365,12 +376,47 @@ def train_id(cfg: Mapping[str, Any], input_fingerprints: Mapping[str, str] | Non
     return "tr-" + _digest(train_identity(cfg, input_fingerprints))[:12]
 
 
+#: validate fields of the external check: never part of the Duke ``eval_id`` (existing ids stay unchanged), only of
+#: the external evaluation id (:func:`external_eval_id`).
+EXTERNAL_IDENTITY_FIELDS = ("external_cohort_file", "external_rs_cutoff", "external_orientation_policy")
+
+
+def external_cutoff(cfg: Mapping[str, Any]) -> float | None:
+    """``external_rs_cutoff`` as a number, ``None`` for ``median``."""
+    text = str(cfg.get("external_rs_cutoff", "median")).strip().lower()
+    if text == "median":
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        raise ConfigError(f"external_rs_cutoff must be 'median' or a number, got {text!r}") from None
+    if not math.isfinite(value):
+        raise ConfigError("external_rs_cutoff must be finite")
+    return value
+
+
 def eval_identity(cfg: Mapping[str, Any]) -> dict[str, Any]:
     return {
         f.key: format_value(f, cfg[f.key])
         for f in FIELDS.values()
-        if f.section == "validate" and f.identity
+        if f.section == "validate" and f.identity and f.key not in EXTERNAL_IDENTITY_FIELDS
     }
+
+
+def external_eval_identity(cfg: Mapping[str, Any], external_fingerprints: Mapping[str, str]) -> dict[str, Any]:
+    """Identity of an external check: the external data (cohort.csv, the used image files, masks manifest) by content,
+    the external settings, and the Duke evaluation settings whose thresholds it applies. ``fusion_alpha`` and
+    ``primary_branch`` are excluded: the external check evaluates the image branch only."""
+    ident: dict[str, Any] = {"config_schema_version": CONFIG_SCHEMA_VERSION, "evaluation_kind": "external",
+                             "external_data": dict(sorted(external_fingerprints.items()))}
+    for key in ("external_rs_cutoff", "external_orientation_policy", "threshold_strategy", "report_unit"):
+        ident[key] = format_value(FIELDS[key], cfg[key])
+    return ident
+
+
+def external_eval_id(cfg: Mapping[str, Any], external_fingerprints: Mapping[str, str], dataset: str) -> str:
+    """``ext-<dataset>-<hash8>``, e.g. ``ext-tcga_breast-1a2b3c4d`` (Python is authoritative for ids)."""
+    return f"ext-{dataset}-" + _digest(external_eval_identity(cfg, external_fingerprints))[:8]
 
 
 def eval_id(cfg: Mapping[str, Any]) -> str:

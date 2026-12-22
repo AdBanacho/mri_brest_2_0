@@ -1,0 +1,6 @@
+key,value,reason
+source,synapse,MAMA-MIA images (syn64871114) listed in meta/synapse_images_listing.csv; download needs $SYNAPSE
+image_collections,ISPY1|NACT,"only collections whose images we have from no other source. DUKE images (44.1 GB) duplicate our own Duke NIfTI and ISPY2 images (47.3 GB) duplicate the TCIA I-SPY2 dataset (dataset ispy2): one canonical image source per patient, so they are not downloaded"
+mask_collections,DUKE|ISPY1|ISPY2|NACT,"all expert masks are fetched as non-image meta (79.5 MB): DUKE masks are the box-convention reference, ISPY2 masks are a second mask source for dataset ispy2"
+phases,all,every published phase (ISPY1 3-6; NACT 3); pre first (file index 0000)
+expected,cases=235;files=768;gb=2.7,Synapse sizes 2026-12-22: ISPY1 171 cases/567 files/2.1 GB + NACT 64/201/0.6 (docs/datasets/mama-mia.md section 2)

@@ -294,23 +294,58 @@ MRI_BREAST_LEGACY_REPO=/path/to/mri_brest bash tests/slurm/test_grid.sh
 python -m pytest tests/unit/test_controller_bash.py tests/unit/test_controller_cli_parity.py
 ```
 
-## External cohorts: image download and conversion (added 2026-12-22; fake-Slurm tested, not yet run on Helios)
+## External cohorts: one acquisition flow (updated 2026-12-22; fake-Slurm tested, not yet run on Helios)
 
-Images of the external cohorts are fetched and converted **only on Helios**; the local PC holds only tables,
-series descriptions and masks (`data/external/<dataset>/MANIFEST.csv`). One CPU job script per dataset, same
-conventions as `run_mricore_embed.slurm` (scratch venv under a lock, `/net/...` paths only in the `.slurm` file):
+Images of the external cohorts are fetched and converted **only on Helios**; the local PC holds code, docs and
+the committed lists. Contract: `docs/datasets/external-contract.md` (layout `<EXTERNAL_ROOT>/<dataset>/{meta,
+download,nifti,masks}`, `cohort.csv`). One CPU job script for every dataset, `prepare_external.slurm`
+(`DATASET=ispy2|tcga_breast|mama_mia|duke`; default `EXTERNAL_ROOT=$SCRATCH/external`):
 
-| Script | Stages | Details |
+| Stage | Command (`python -m mribreast.prepare.external …` unless noted) | Where |
 |---|---|---|
-| `prepare_tcga_breast.slurm` | `submit`: manifest → download array → convert array → tables (91 patients, 16.1 GB) | `docs/datasets/tcga-breast-radiogenomics.md` §5.5 |
-| `prepare_ispy2.slurm` | `fetch` (login node), `submit [--dry-run]`: select → download array → convert array → tables; `SUBSET=pilot` (100 patients, 14.9 GB) or `full` (982 patients, 134.9 GB) | `docs/datasets/ispy2.md` §5 |
-| `prepare_mama_mia.slurm` | `STAGE=fetch` (login node, token in `$SYNAPSE`) → `convert` → `box-check` (Duke boxes vs expert masks) | `docs/datasets/mama-mia.md` §6 |
+| `fetch` | `external-fetch`: every file of `configs/datasets/<ds>.files.csv` -> `meta/` (resumable `.part` + `os.replace`, sha256 or row-count check, failures listed, exit 1) | login node (internet) |
+| `select` | `external-select`: `configs/datasets/<ds>.selection.csv` + `meta/` -> `download_list.csv` (+ `selected_series.csv` / `tcga_dce_manifest.csv`), `selection_summary.json` | job (`afterok`) |
+| `check` | `external-check`: fails if `download_list.csv` holds anything outside the selection; lists downloaded series / NIfTI no selection uses (`CHECK_ARGS=--strict` fails on them) | job (`afterok`) |
+| `download` | `external-download`: array over the checked list (`DOWNLOAD_TASKS`, `%DOWNLOAD_CONCURRENT`), NBIA per series or Synapse per file -> `download/` | job array (`afterok:check`) |
+| `convert` | `ispy2-convert` / `tcga-breast-convert` (arrays) / `mama-mia-convert` / `prepare dicom-to-nifti` (one task) -> `nifti/`, `masks/` | job (`afterany`) |
+| `cohort` | `ispy2-tables` / `tcga-breast-tables`, then `external-cohort` -> `cohort.csv`, `cohort_audit.csv`, `masks_manifest.csv` (not for Duke) | job (`afterany`) |
 
-* **Account/partition:** optional `ACCOUNT`/`PARTITION` (or `sbatch -A/-p`); empty = Slurm's default. Only the
-  GH200 grant is verified here and these jobs need no GPU, so pass the CPU grant Helios accepts.
-* **Internet:** run every fetch/manifest step on the login node. Outbound HTTPS from compute nodes is
-  unverified; if a download array fails with connection errors, run the (resumable) download on the login node.
-* Python commands behind the scripts: `python -m mribreast prepare-data {tcga-breast-*, ispy2-*, mama-mia-fetch|convert|box-check|summary}`.
+```bash
+DATASET=ispy2 bash prepare_external.slurm fetch                 # login node
+DATASET=ispy2 bash prepare_external.slurm submit --dry-run      # print the 5 sbatch commands
+DATASET=ispy2 bash prepare_external.slurm submit                # pilot (100 patients, 14.9 GB); SUBSET=full: 134.9 GB
+DATASET=tcga_breast bash prepare_external.slurm submit          # 91 patients, 287 series, 16.1 GB
+# MAMA-MIA: the Synapse token never goes into a job (submit strips $SYNAPSE from sbatch's environment)
+export SYNAPSE=<token>                                          # interactive shell only
+DATASET=mama_mia bash prepare_external.slurm fetch              # table, image listing, 1,506 expert masks (79.5 MB)
+for s in select check download; do DATASET=mama_mia STAGE=$s bash prepare_external.slurm run; done  # ISPY1+NACT, 2.7 GB
+DATASET=mama_mia FROM_STAGE=convert bash prepare_external.slurm submit
+# Duke audit: which existing downloads / NIfTI no experiment uses
+DATASET=duke bash prepare_external.slurm fetch
+DATASET=duke STAGE=check CHECK_ARGS="--audit_only --download_root <dicom dir> --image_root <nifti dir>"   bash prepare_external.slurm run
+```
+
+* **Settings** (environment or `--export`): `DATASET EXTERNAL_ROOT SUBSET LIMIT FROM_STAGE ACCOUNT PARTITION LOG_DIR
+  VENV_ROOT MODULES BASE_PYTHON DOWNLOAD_TASKS DOWNLOAD_CONCURRENT CONVERT_TASKS MAX_GB_PER_TASK CHECK_ARGS`. Venv
+  `$VENV_ROOT/<arch>/prepare-external-v1` (pandas, openpyxl, xlrd, pydicom, nibabel, filelock, scipy,
+  scikit-learn, synapseclient; ML-bundle NumPy/Torch as constraints), built once under `flock`.
+* **Account/partition:** optional `ACCOUNT`/`PARTITION`; empty = Slurm's default. Only the GH200 grant is
+  verified and these jobs need no GPU, so pass the CPU grant Helios accepts.
+* **Internet:** `fetch` runs on the login node. Outbound HTTPS from compute nodes is unverified; if the download
+  array fails with connection errors, run `STAGE=download … run` on the login node (tmux, resumable), then
+  `FROM_STAGE=convert … submit`.
+* **What is downloaded** is derived from the committed selection only (`docs/datasets/*.md`): I-SPY2 T0 VOLSER DCE
+  + FTV SEG; TCGA the 91 radiogenomics patients' DCE series; MAMA-MIA images of ISPY1 and NACT only (DUKE and
+  ISPY2 images duplicate our own sources); Duke the series of the 261 Oncotype studies that the campaign profiles
+  use.
+* **Duke audit (2026-12-22, local digest):** `nbia-download --cohort outcome` fetches whole studies: 1,458 series,
+  103.9 GB. The campaign profile (`general`, `phase_order=explicit`, `phase_count=4`) uses 1,028 series (85.0 GB);
+  D01 (`duke_legacy_3d`, metadata order, 5 series) uses 1,303, including 196 non-fat-sat `ax t1` series. Union:
+  1,380 series, 101.5 GB, so 78 series (2.4 GB) are downloaded and never used; without D01, 430 series (18.9 GB).
+  `--cohort all` (368 GB) is used by no experiment. Subtraction (B04/B14/B15) is computed from the selected phases.
+* The older per-dataset scripts `prepare_ispy2.slurm`, `prepare_tcga_breast.slurm` and `prepare_mama_mia.slurm`
+  (layout `dicom/`, `tables/`; non-image inputs copied by hand) are superseded by this flow; their Python commands
+  are reused unchanged.
 
 ## Differences from the reference controller
 

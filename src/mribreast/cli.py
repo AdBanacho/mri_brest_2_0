@@ -179,11 +179,58 @@ def cmd_train(argv: Sequence[str]) -> int:
     return 0
 
 
+def build_external(cfg: Mapping[str, Any], duke_cohort) -> dict[str, Any]:
+    """External check inputs (docs/protocol.md section 9): cohort, image trainer bound to the external images and
+    masks, header geometry audit and content fingerprints. Only cohort.csv, nifti/ and masks_manifest.csv are read."""
+    from mribreast.artifacts import file_fingerprint
+    from mribreast.data.external import ExternalCohortError, ExternalCohortSource, external_layout
+    from mribreast.imaging.external_audit import geometry_audit, reference_orientations
+    from mribreast.imaging.geometry import series_path
+    from mribreast.models.image_branch import build_image_branch
+    from mribreast.protocol.manifests import text_fingerprint
+
+    layout = external_layout(cfg["external_cohort_file"])
+    try:
+        external = ExternalCohortSource(layout.cohort_file).load(cfg)
+    except ExternalCohortError as exc:
+        raise schema.ConfigError(str(exc)) from exc
+    if not layout.image_root.is_dir():
+        raise schema.ConfigError(f"external cohort has no image directory {layout.image_root} (contract: nifti/)")
+    uses_masks = cfg["mask_provider"] == "local_files"
+    if uses_masks and not layout.masks_manifest.is_file():
+        raise schema.ConfigError(f"mask_provider=local_files: the external cohort has no {layout.masks_manifest}; "
+                                 "a mask-based model cannot be applied without masks")
+    ext_cfg = {**cfg, "image_root": str(layout.image_root), "annotation_boxes_file": "",
+               "mask_manifest_file": str(layout.masks_manifest) if uses_masks else ""}
+    trainer = build_image_branch(ext_cfg, num_classes=schema.num_classes(cfg), mask_provider=build_mask_provider(ext_cfg))
+    reference = reference_orientations((str(u).split("|")[0] if isinstance(u, str) else str(u[0])
+                                        for u in duke_cohort.frame["series_uids"]), cfg["image_root"])
+    geometry = geometry_audit(external.frame, layout.image_root, reference, subtraction_mode=cfg["subtraction_mode"],
+                              orientation_policy=cfg["external_orientation_policy"])
+    listing = []   # the used image files by name + size (the cache keys on content separately)
+    for value in external.frame["series_uids"]:
+        for uid in value:
+            try:
+                listing.append(f"{uid}:{series_path(layout.image_root, uid).stat().st_size}")
+            except (ValueError, FileNotFoundError):
+                listing.append(f"{uid}:absent")
+    fingerprints = {"cohort_file": file_fingerprint(layout.cohort_file),
+                    "images": text_fingerprint(";".join(sorted(listing)))}
+    if uses_masks:
+        fingerprints["masks_manifest"] = file_fingerprint(layout.masks_manifest)
+    log.info("external cohort %s: %d studies, Duke reference orientations %s", layout.dataset, len(external.frame),
+             dict(reference))
+    return {"layout": layout, "cohort": external, "trainer": trainer, "geometry": geometry,
+            "fingerprints": fingerprints}
+
+
 def cmd_validate(argv: Sequence[str]) -> int:
     from mribreast.protocol.validate import run_validation
 
     cfg = _resolve_cfg("validate", argv)
     _require_paths(cfg, required_inputs(cfg), "validate")
+    if cfg["external_cohort_file"]:
+        return _cmd_external(cfg)
     _assert_writable(cfg["validation_root"], "validate (validation_root)")
     cohort = build_cohort(cfg)
     trainers = build_trainers(cfg, cohort)
@@ -191,6 +238,24 @@ def cmd_validate(argv: Sequence[str]) -> int:
                          validation_root=Path(cfg["validation_root"]),
                          input_fingerprints=_input_fingerprints(cfg))
     print(f"validate: complete -> {out}")
+    return 0
+
+
+def _cmd_external(cfg: Mapping[str, Any]) -> int:
+    """``validate`` with ``external_cohort_file``: apply the complete Duke training to an external cohort."""
+    from mribreast.protocol.external import run_external_evaluation
+
+    _require_paths(cfg, ["external_cohort_file"], "validate (external check)")
+    _assert_writable(cfg["validation_root"], "validate (validation_root)")
+    cohort = build_cohort(cfg)   # the Duke cohort: recomputes and verifies the training identity
+    parts = build_external(cfg, cohort)
+    out = run_external_evaluation(cfg, cohort, parts["cohort"], parts["trainer"],
+                                  checkpoint_root=Path(cfg["checkpoint_root"]),
+                                  validation_root=Path(cfg["validation_root"]),
+                                  input_fingerprints=_input_fingerprints(cfg),
+                                  external_fingerprints=parts["fingerprints"], dataset=parts["layout"].dataset,
+                                  geometry=parts["geometry"])
+    print(f"validate (external check): complete -> {out}")
     return 0
 
 

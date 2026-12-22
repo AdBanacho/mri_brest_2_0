@@ -1,0 +1,11 @@
+key,value,reason
+source,nbia,TCIA collections ISPY2 + ACRIN-6698 (I-SPY2 Imaging Cohort 1); listings from meta/getSeries_*.json
+collections,ISPY2|ACRIN-6698,Cohort 1 is split across both collections (266 Cohort-1 patients are stored in ACRIN-6698)
+timepoints,T0,every target is predicted from the pre-treatment scan; T1-T3 encode treatment response (leakage for pCR)
+series_types,dce|seg,"VOLSER original DCE = one series with every phase (pre + 5-8 posts) on the FTV grid; SEG = FTV analysis mask (lesion location). Raw per-vendor DCE, SER/PE maps, DWI and T2 are never downloaded"
+require_labels,pcr|hr|her2,patients without pCR/HR/HER2 cannot enter any I-SPY2 experiment (none are missing in Cohort 1)
+subset,pilot,"pilot first (debug conversion/timing/orientation, first linear-probe signal); switch to full (SUBSET=full) once the pilot passes"
+pilot_size,100,pCR x subtype4 balanced (8 cells x 12-13 patients)
+pilot_seed,0,deterministic pilot
+expected_full,patients=982;series=1964;gb=134.9,ispy2-select on the 2026-12-22 listings (docs/datasets/ispy2.md section 3)
+expected_pilot,patients=100;series=200;gb=14.9,same

@@ -1,0 +1,6 @@
+key,value,reason
+source,nbia,TCIA collection TCGA-BRCA; series from the analysis-result digest meta/doiJNLP-I50pw3G-nbia-digest.xlsx
+patients,digest,the 91 imaged patients of the TCGA Breast Radiogenomics analysis result (the only ones with reads/assays/segmentations); the 43 other TCGA-BRCA MR patients are not used
+study,annotated,one study per patient: the one holding the radiologist-annotated series (all 91); later studies are follow-up
+dce_roles,pre|post|multiphase|unnamed,DCE only: subtraction / CAD / MIP / T2 / STIR / DWI / localizer / non-fat-sat series are excluded by tcga_breast.classify_series
+expected,patients=91;series=287;gb=16.1,tcga-breast-manifest on the digest (docs/datasets/tcga-breast-radiogenomics.md section 3.1)

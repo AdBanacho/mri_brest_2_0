@@ -1,0 +1,5 @@
+key,value,reason
+source,nbia,TCIA Duke-Breast-Cancer-MRI; series from meta/Duke-Breast-Cancer-MRI_v2_20220609-nbia-digest.xlsx + Clinical_and_Other_Features.xlsx
+cohort,outcome,patients with a numeric Oncotype score (261); the experiments never use the other 661 patients
+profiles,general:explicit:4|duke_legacy_3d:metadata:5,"campaign base (configs/campaign/base.conf, configs/duke_2d_*.conf): profile=general phase_order=explicit phase_count=4 = pre + post1..3; D01_legacy_order: duke_legacy_3d metadata order, 5 series (reproduces the v1 phase-order bug and pulls non-DCE 'ax t1' series). Subtraction is computed from these phases: no extra series"
+expected,series=1380;gb=101.5,union of both profiles on the 2026-12-22 digest; general:explicit:4 alone = 1028 series / 85.0 GB; nbia-download --cohort outcome fetches 1458 series / 103.9 GB (whole studies)

@@ -343,3 +343,27 @@ Steps:
 * Field strength and site per study are only known after conversion on Helios.
 * The Helios CPU account/partition names and compute-node internet access are unverified.
 * Duke DCE timing and in-situ pCR coding have to be checked before pooling.
+
+## 9. Acquisition on Helios with the common flow (2026-12-22)
+
+Run with `prepare_external.slurm` (`docs/slurm.md` "External cohorts"; contract
+`docs/datasets/external-contract.md`). Fake-Slurm and unit tested only; not yet run on Helios.
+
+* **Non-image files** (`configs/datasets/ispy2.files.csv`, fetched by `external-fetch` into `meta/`): the clinical
+  table, the ACRIN-6698 ancillary workbook, the SEG mask-encoding description and the private-tag dictionary
+  (sha256-checked), and the two NBIA `getSeries` listings. The listings are **not byte-stable** (TCIA rewrites
+  `TimeStamp`/order), so they are checked by row count (≥ 32,411 / ≥ 18,747) and required columns instead of sha256.
+  BMMR2 files, `Multi-feature-MRI-NACT-Data.xlsx` (forbidden as predictors), digests/manifests and PDFs are not
+  pipeline inputs and are not fetched.
+* **Selection** (`configs/datasets/ispy2.selection.csv`): T0, `dce|seg`, labels pCR/HR/HER2 required,
+  `subset=pilot` (100 patients, 200 series, 14.9 GB) or `SUBSET=full` (982 / 1,964 / 134.9 GB). Re-derived from the
+  real listings on 2026-12-22 with `external-select`: same numbers as §3. T1–T3, SER/PE maps and raw acquisitions
+  are never in the download list; `external-check` fails if one is added.
+* **Layout:** `download/<uid>/` (not `dicom/`), `nifti/<uid>_ph<k>.nii.gz`, `masks/<uid>_ftv.nii.gz`, `reports/`,
+  `tables/` (from `ispy2-tables`), then `cohort.csv` / `cohort_audit.csv` / `masks_manifest.csv` from
+  `external-cohort`.
+* **`cohort.csv` coding:** `patient_id = ISPY2_<research id>` (the MAMA-MIA case id, so the same patient has one
+  id in both sources); `hr_pos`, `her2`, `pcr` from the clinical table; `er`/`pr` empty (not published);
+  `subtype` from HR × HER2 (`luminal_a` HR+/HER2−, `luminal_b` HR+/HER2+, `her2_enriched` HR−/HER2+,
+  `triple_negative`); `grade` = ACRIN `SBRgrade` (ACRIN-6698 patients only); `field_strength`/`manufacturer` from
+  the DICOM headers; `series_uids` = all phases (`_ph0` pre-contrast first); `mask_available` = FTV SEG converted.

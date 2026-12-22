@@ -233,6 +233,62 @@ v1 error), `test_box_convention_identity.py` (2); synthetic data now follows the
 patients, so every box test and e2e run exercises the flip. **Not verified:** real Duke NIfTI on Helios (sidecar
 presence; re-run the conversion to restore missing ones) and the box check against our own NIfTI.
 
+## 4h. External cohorts: acquisition flow (executed 2026-12-22, local PC, no image downloaded)
+
+`prepare_external.slurm` + `python -m mribreast.prepare.external` (`docs/slurm.md` "External cohorts",
+contract `docs/datasets/external-contract.md`). **Verified locally:**
+
+* `tests/unit/test_prepare_external.py` (synthetic tables, fake HTTP/Synapse/NBIA clients): file-list
+  validation, sha256 / row-count verification, resumable atomic fetch, `$SYNAPSE` only from the environment,
+  selection -> download list per dataset, `external-check` failing on a hand-added series, sharded download,
+  cohort tables and their contract validation.
+* `tests/slurm/test_prepare_external.sh` (fake Slurm/Python): stage chain, `FROM_STAGE`, CPU account, token
+  stripped from `sbatch`, exact Python argv of every stage.
+* The committed sha256 of all 17 sha-verified entries in `configs/datasets/*.files.csv` match the local copies
+  (`external-fetch --dry_run` over copies in a scratch folder: all `present`); TCIA URLs answered HEAD with the
+  same `Content-Length` (2026-12-22).
+* `external-select` on the real non-image metadata (scratch copy, aggregates only): I-SPY2 full 982 patients /
+  1,964 series / 134.9 GB, pilot 100 / 200 / 14.9 GB; TCGA 91 / 287 / 16.1 GB; Duke 261 patients / 1,380 series /
+  101.5 GB (profile general:4 = 1,028 series, D01 legacy:5 = 1,303). Same numbers as the dataset docs.
+
+**Not verified:** any run on Helios (login-node fetch, compute-node internet, Synapse download of masks and
+images, real conversion, real `cohort.csv`); the MAMA-MIA anonymous image listing (`synapse-list`, not fetched
+here); `external-cohort` on real converter outputs.
+
+## 4i. External cohorts, use side (executed 2026-12-22, local PC, synthetic data only)
+
+`validate --external_cohort_file` (docs/protocol.md §9), `ExternalCohortSource` (docs/data-and-tabular.md §8) and the
+header geometry audit (docs/imaging.md §9). Verified on synthetic data only:
+
+* `tests/unit/test_external_cohort.py` (18): contract validation (every listed violation), phase keys as NIfTI names, phase rule and audit,
+  `oncotype_score` dropped, orientation/missing-file/phase-grid audit.
+* `tests/unit/test_external_eval.py` (9, fake branches): artifact layout and ids, Duke thresholds reused, no refit,
+  exclusions (Duke patient overlap, orientation, short study) audited, fold ensemble = mean of folds, surrogate
+  metrics, idempotent rerun, Duke evaluation required first, summarize keeps `ext-*` out of the ranking, `paper`
+  writes `tableS_external_check`.
+* `tests/unit/test_external_config.py` (9): `train_id`/`eval_id` of the default, a box and an α=1/patient
+  configuration equal the values computed with the code before the change (git `22279a9`); combination rules.
+* `tests/e2e/test_external_check.py`: real CLI and real image branch (fcn, 1 epoch, 16x16x8) train → validate →
+  external check → summarize → paper, ~25 s on CPU (not marked slow); the mask variant
+  (`mask_provider=local_files` with the cohort's `masks_manifest.csv`) is marked slow and passed once (~24 s).
+* Controller: `test_controller_cli_parity.py` + `test_controller_bash.py` (46) pass with the new fields; a dry run
+  of `synthetic_cpu_3d.conf` with `VALIDATE_GRID[external_cohort_file]` over two cohorts emits the new keys.
+
+* Full suite `pytest -m "not slow"`: 707 passed, 2 skipped, 1 failed (the known, pre-existing `test_models_image_branch.py::test_probabilities_are_float64_and_do_not_saturate`).
+
+**Not verified:** any real external cohort (no `cohort.csv` from the acquisition side exists yet), Helios, the
+real axis codes of converted TCGA/I-SPY2 series against Duke (how many studies `orientation_mismatch` excludes),
+and the runtime of reading every Duke training header for the orientation reference.
+
+## 4j. External cohorts: integration (executed 2026-12-22, local PC, synthetic data only)
+`test_external_contract_roundtrip.py`: cohorts written by the I-SPY2, TCGA and MAMA-MIA builders pass the use
+side's `validate_cohort_frame` unchanged. Orientation: the external check excludes studies whose axis codes differ
+from the Duke training series, and I-SPY2/TCGA DCE are mostly sagittal, so the cohort stage now runs
+`external-reorient` (default `LPS`, our converter's output for an axial series) on `nifti/` and `masks/`:
+axis permutation/flip only, voxel values and scanner positions unchanged (test with a sagittal volume and mask).
+**Not verified:** that the real Duke series are `LPS` (the geometry audit of the external check reports it on
+Helios), real external data, and phase timing across cohorts.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA
@@ -251,7 +307,7 @@ presence; re-run the conversion to restore missing ones) and the box check again
   and the MRI-CORE embedding and segmentation jobs.
 * **DICOM→NIfTI on real series.** Tested only on synthetic series. Enhanced or multi-frame MR,
   if present in Duke, has not been tried.
-* **TCIA / Synapse downloads.** Exercised only against local fakes.
+* **TCIA / Synapse downloads.** Exercised only against local fakes (external cohorts: §4h).
 * **Generalisation claims.** Ranking reuses the outer folds. Choosing a configuration and claiming
   it generalises requires an independent test set or an extra nesting level (stated in every
   `validation_report.md`).
