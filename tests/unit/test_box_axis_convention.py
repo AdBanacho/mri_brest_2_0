@@ -9,22 +9,16 @@ https://wiki.cancerimagingarchive.net/x/IQNdC):
 * a series may start at the slice with the *highest* position; a reader that returns the volume with the
   lowest slice first must then flip: Start = M - B + 1, End = M - A + 1.
 
-What the pipeline does today (``imaging/annotations.py``): rows -> array axis 1, columns -> axis 0
-(DICOM rows/columns of a SimpleITK-style NIfTI, verified below), slices -> axis 2 as **0-based indices
-of the position-sorted volume** with no flip. Each synthetic series below carries a bright marker cube at
-known Duke coordinates, so the tests show exactly which part of that holds:
+Measured on the 291 MAMA-MIA expert Duke masks (docs/imaging.md section 4): rows and columns are 1-based too,
+and 28/291 series need the flip. Since 2026-12-22 the pipeline reads boxes this way (``box_convention=tcia``,
+the default); ``legacy`` keeps the reference pipeline's 0-based, never-flipped reading to reproduce v1 runs.
+Each synthetic series carries a bright marker cube at known Duke coordinates:
 
-* TC-X01 rows/columns -> axes (1, 0): holds (passes).
-* TC-X02 ascending file names, 1-based slice numbers: off by one slice (strict xfail). With the default
-  ``box_margin=0.1`` the one-slice shift is absorbed for lesions of >= 1 slice (TC-X03 passes).
-* TC-X04 descending file names: the crop lands on the wrong end of the volume (strict xfail). This is the
-  open risk recorded in docs/imaging.md §4; the cluster audit there counts how many real series are affected.
-
-Measured on the 291 MAMA-MIA expert Duke masks (docs/imaging.md §4): the boxes are 1-based on rows and columns
-too, and 28/291 series need the flip. X01 keeps the legacy 0-based in-plane reading because it tests the axis
-MAPPING only; the in-plane base belongs to the same fix as X02.
-
-``strict=True``: once the convention is fixed the xfails turn into failures, so the markers must be removed.
+* TC-X01 rows/columns -> array axes (1, 0), 1-based; a swap is detected (X01b).
+* TC-X02 ascending file names: 1-based slice numbers give the exact lesion.
+* TC-X03 legacy reading: one-slice shift, absorbed by the default ``box_margin`` 0.1 (why v1 runs mostly worked).
+* TC-X04 descending file names: flipped from the converter sidecar; the legacy reading misses the lesion (X04b).
+* TC-X05 the converter sidecar records the file order; X06 a missing sidecar / a 0 coordinate are not eligible.
 """
 
 from __future__ import annotations
@@ -40,7 +34,8 @@ from pydicom.dataset import Dataset, FileMetaDataset  # noqa: E402
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid  # noqa: E402
 
 from mribreast.contracts import PATIENT_ID, SERIES_UIDS, STUDY_ID  # noqa: E402
-from mribreast.imaging.annotations import COLUMNS, annotation_coverage, boxes_from_frame  # noqa: E402
+from mribreast.imaging.annotations import (COLUMNS, annotation_coverage, boxes_from_frame,  # noqa: E402
+                                           series_slice_order, to_array_box)
 from mribreast.imaging.boxes import BoxInput  # noqa: E402
 from mribreast.imaging.boxes.roi_crop import build_roi_crop  # noqa: E402
 from mribreast.imaging.geometry import load_series, series_path  # noqa: E402
@@ -90,18 +85,24 @@ def _write_duke_series(directory, series_uid, study_uid, *, rows, cols, file_num
         ds.save_as(directory / f"1-{number:02d}.dcm", enforce_file_format=True)
 
 
-def _crop_marker(tmp_path, *, rows, cols, files, descending, box_slices, margin=0.0, box_rows=None, box_cols=None):
-    """Run the real chain and return (crop of the raw volume, marker voxels in the whole volume)."""
+def _crop_marker(tmp_path, *, rows, cols, files, descending, box_slices, margin=0.0, box_rows=None, box_cols=None,
+                 convention="tcia"):
+    """Run the real chain and return (crop of the raw volume, marker voxels in the whole volume).
+
+    ``rows``/``cols`` are 0-based DICOM pixel indices of the marker; the workbook gets them in ``convention``
+    (1-based for tcia) unless ``box_rows``/``box_cols`` give workbook values directly."""
     series, study = generate_uid(), generate_uid()
     _write_duke_series(tmp_path / "dl" / series, series, study, rows=rows, cols=cols,
                        file_numbers=set(range(files[0], files[1] + 1)), descending=descending)
     nifti = tmp_path / "nifti"
     assert d2n.convert_series(tmp_path / "dl" / series, series, nifti)["status"] == "converted"
-    box_rows, box_cols = box_rows or rows, box_cols or cols
+    base = 1 if convention == "tcia" else 0
+    box_rows = box_rows or (rows[0] + base, rows[1] + base)
+    box_cols = box_cols or (cols[0] + base, cols[1] + base)
     workbook = pd.DataFrame([[PATIENT, box_rows[0], box_rows[1], box_cols[0], box_cols[1], box_slices[0], box_slices[1]]],
                             columns=list(COLUMNS))
     studies = pd.DataFrame({PATIENT_ID: [PATIENT], STUDY_ID: [study], SERIES_UIDS: [(series,)]})
-    matched, report = annotation_coverage(studies, boxes_from_frame(workbook), nifti)
+    matched, report = annotation_coverage(studies, boxes_from_frame(workbook, convention), nifti)
     assert report.loc[0, "status"] == "eligible", report.to_dict("records")
     box, shape = matched[study]
     raw, _ = load_series(series_path(nifti, series))
@@ -125,9 +126,9 @@ def _assert_crop_is_lesion(crop, marker_total):
 
 def test_x01_rows_and_columns_map_to_dicom_rows_and_columns(tmp_path):
     """Marker on every slice, so only the in-plane mapping is tested: Start/End Row -> DICOM pixel rows,
-    Start/End Column -> DICOM pixel columns (0-based, inclusive, the legacy reading)."""
+    Start/End Column -> DICOM pixel columns (1-based, inclusive)."""
     crop, total = _crop_marker(tmp_path, rows=(2, 6), cols=(4, 5), files=(1, M), descending=False,
-                               box_slices=(0, M - 1))
+                               box_slices=(1, M))
     _assert_crop_is_lesion(crop, total)
 
 
@@ -135,31 +136,41 @@ def test_x01b_swapped_rows_and_columns_miss_the_lesion(tmp_path):
     """Sanity check of the test itself: the same lesion with row and column ranges exchanged in the workbook
     is not recovered, so X01 would catch a row/column swap in the pipeline."""
     crop, total = _crop_marker(tmp_path, rows=(2, 6), cols=(4, 5), files=(1, M), descending=False,
-                               box_slices=(0, M - 1), box_rows=(4, 5), box_cols=(2, 6))
+                               box_slices=(1, M), box_rows=(5, 6), box_cols=(3, 7))
     assert int((crop == MARK).sum()) < total or not (crop == MARK).all()
 
 
-@pytest.mark.xfail(strict=True, reason="TCIA numbers slices by 1-based file number; the pipeline reads Start/End "
-                                       "Slice as 0-based array indices (one-slice shift). docs/imaging.md §4")
 def test_x02_slice_numbers_are_one_based_file_numbers(tmp_path):
     crop, total = _crop_marker(tmp_path, rows=(2, 6), cols=(1, 5), files=(4, 6), descending=False,
                                box_slices=(4, 6))
     _assert_crop_is_lesion(crop, total)
 
 
-def test_x03_default_margin_absorbs_the_one_slice_shift(tmp_path):
-    """Same lesion as X02, cropped with the default ``box_margin`` 0.1: the shift costs no lesion voxel."""
+def test_x02b_legacy_reading_is_one_slice_off(tmp_path):
+    """The v1 reading of the same workbook numbers (0-based) loses lesion voxels without a margin."""
     crop, total = _crop_marker(tmp_path, rows=(2, 6), cols=(1, 5), files=(4, 6), descending=False,
-                               box_slices=(4, 6), margin=0.1)
+                               box_slices=(4, 6), box_rows=(2, 6), box_cols=(1, 5), convention="legacy")
+    assert int((crop == MARK).sum()) < total
+
+
+def test_x03_default_margin_absorbs_the_legacy_one_slice_shift(tmp_path):
+    """Same lesion as X02 read the legacy way with the default ``box_margin`` 0.1: no lesion voxel is lost."""
+    crop, total = _crop_marker(tmp_path, rows=(2, 6), cols=(1, 5), files=(4, 6), descending=False,
+                               box_slices=(4, 6), margin=0.1, convention="legacy")
     assert int((crop == MARK).sum()) == total
 
 
-@pytest.mark.xfail(strict=True, reason="series whose file 1 is the highest slice need Start = M - B + 1, "
-                                       "End = M - A + 1 (TCIA); the pipeline does not flip. docs/imaging.md §4")
 def test_x04_descending_file_order_is_flipped(tmp_path):
     crop, total = _crop_marker(tmp_path, rows=(2, 6), cols=(1, 5), files=(1, 2), descending=True,
-                               box_slices=(1, 2), margin=0.1)
-    assert int((crop == MARK).sum()) == total
+                               box_slices=(1, 2))
+    _assert_crop_is_lesion(crop, total)
+
+
+def test_x04b_legacy_reading_misses_descending_series(tmp_path):
+    """v1 behaviour for the ~10 % of Duke series numbered from the top: the crop holds no lesion voxel."""
+    crop, total = _crop_marker(tmp_path, rows=(2, 6), cols=(1, 5), files=(1, 2), descending=True,
+                               box_slices=(1, 2), margin=0.1, convention="legacy")
+    assert total > 0 and int((crop == MARK).sum()) == 0
 
 
 def test_x05_converter_records_file_order_needed_for_the_fix(tmp_path):
@@ -174,3 +185,60 @@ def test_x05_converter_records_file_order_needed_for_the_fix(tmp_path):
     info = json.loads((tmp_path / "nifti" / d2n.SIDE_CAR_DIR / f"{series}.json").read_text(encoding="utf-8"))
     numbers = [int(name.split("-")[1].split(".")[0]) for name in info["files"]]
     assert numbers == list(range(M, 0, -1))                              # lowest position = highest file number
+    assert series_slice_order(tmp_path / "nifti", series) == "descending"
+
+
+def _one_series(tmp_path, descending=False):
+    series, study = generate_uid(), generate_uid()
+    _write_duke_series(tmp_path / "dl" / series, series, study, rows=(0, 0), cols=(0, 0), file_numbers=set(),
+                       descending=descending)
+    d2n.convert_series(tmp_path / "dl" / series, series, tmp_path / "nifti")
+    return series, study
+
+
+def _status(tmp_path, series, study, values, convention="tcia"):
+    workbook = pd.DataFrame([[PATIENT, *values]], columns=list(COLUMNS))
+    studies = pd.DataFrame({PATIENT_ID: [PATIENT], STUDY_ID: [study], SERIES_UIDS: [(series,)]})
+    _, report = annotation_coverage(studies, boxes_from_frame(workbook, convention), tmp_path / "nifti")
+    return report.loc[0, "status"]
+
+
+def test_x06_missing_sidecar_and_zero_coordinates_are_not_eligible(tmp_path):
+    series, study = _one_series(tmp_path)
+    assert _status(tmp_path, series, study, (1, 2, 1, 2, 1, 2)) == "eligible"
+    assert _status(tmp_path, series, study, (0, 2, 1, 2, 1, 2)) == "out_of_volume_box"     # 1-based: 0 is outside
+    assert _status(tmp_path, series, study, (1, 2, 1, 2, 1, M + 1)) == "out_of_volume_box"
+    assert _status(tmp_path, series, study, (0, 2, 1, 2, 0, 2), "legacy") == "eligible"
+    (tmp_path / "nifti" / d2n.SIDE_CAR_DIR / f"{series}.json").unlink()
+    assert _status(tmp_path, series, study, (1, 2, 1, 2, 1, 2)) == "missing_slice_order"
+    assert _status(tmp_path, series, study, (1, 2, 1, 2, 1, 2), "legacy") == "eligible"   # legacy needs no sidecar
+
+
+def test_x07_series_of_one_study_must_agree_on_file_order(tmp_path):
+    up, study = _one_series(tmp_path)
+    down, _ = _one_series(tmp_path, descending=True)
+    workbook = pd.DataFrame([[PATIENT, 1, 2, 1, 2, 1, 2]], columns=list(COLUMNS))
+    studies = pd.DataFrame({PATIENT_ID: [PATIENT], STUDY_ID: [study], SERIES_UIDS: [(up, down)]})
+    _, report = annotation_coverage(studies, boxes_from_frame(workbook), tmp_path / "nifti")
+    assert report.loc[0, "status"] in {"inconsistent_slice_order", "incompatible_series_geometry"}
+
+
+def test_to_array_box_rules():
+    box = ((3, 2, 4), (6, 8, 7))                      # workbook c 3..5, r 2..7, s 4..6 (as stored: ends + 1)
+    assert to_array_box(box, "legacy", 10) == box
+    assert to_array_box(box, "tcia", 10) == ((2, 1, 3), (5, 7, 6))
+    assert to_array_box(box, "tcia", 10, descending=True) == ((2, 1, 4), (5, 7, 7))   # files 4..6 -> idx 4..6 of 10
+    with pytest.raises(ValueError):
+        to_array_box(box, "zero", 10)
+
+
+def test_x08_rerunning_the_conversion_restores_a_missing_sidecar(tmp_path):
+    """NIfTI converted earlier without a sidecar: re-running the conversion skips the pixels but writes the
+    sidecar from the DICOM headers, so the corrected box reading works on existing Helios conversions."""
+    series, study = _one_series(tmp_path, descending=True)
+    sidecar = tmp_path / "nifti" / d2n.SIDE_CAR_DIR / f"{series}.json"
+    sidecar.unlink()
+    assert series_slice_order(tmp_path / "nifti", series) == "missing"
+    row = d2n.convert_series(tmp_path / "dl" / series, series, tmp_path / "nifti")
+    assert row["status"] == "skipped_existing" and sidecar.is_file()
+    assert series_slice_order(tmp_path / "nifti", series) == "descending"

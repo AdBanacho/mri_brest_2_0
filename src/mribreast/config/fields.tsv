@@ -51,6 +51,7 @@ box_margin	train	float	0.1		1	new	box crop margin as fraction of box extent per 
 box_local_size	train	ints	64 64 32		1	new	dual_stream local crop target in loaded-array axis order (3 ints)
 dual_stream_embed_dim	train	int	128		1	new	dual_stream embedding width per encoder
 box_missing_policy	train	choice	error	error|full_image|drop	1	new	Study without an eligible box: fail, use full image, or drop sample (audited in box_audit.csv)
+box_convention	train	choice	tcia	tcia|legacy	1	new	How Annotation_Boxes.xlsx numbers are read: tcia = data owner's 1-based rows/columns/slices, slice range flipped for series whose DICOM file 1 is the highest slice (converter sidecar); legacy = reference pipeline (0-based, no flip; reproduces v1 runs)
 feature_groups	train	csv	clinical	clinical|kinetic|morphology|heterogeneity|density|mricore	1	legacy	Tabular feature groups (comma list)
 feature_model	train	choice	xgboost	xgboost|mlp	1	legacy	Tabular model
 feature_selector	train	choice	none	none|lasso	1	legacy	Fold-local feature selector

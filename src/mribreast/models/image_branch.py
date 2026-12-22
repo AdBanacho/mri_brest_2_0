@@ -255,7 +255,8 @@ class ImageBranch:
         if not self.settings.annotation_boxes_file:
             raise ValueError("use_annotation_boxes / box_mode require annotation_boxes_file")
         if self._box_cache is None:
-            self._box_cache = load_annotation_boxes(self.settings.annotation_boxes_file)
+            self._box_cache = load_annotation_boxes(self.settings.annotation_boxes_file,
+                                                    self.settings.box_convention)
         return self._box_cache
 
     def _input_boxes(self) -> dict[str, Any] | None:

@@ -193,6 +193,19 @@ def _volume_sitk(series_dir: Path, geometry: SeriesGeometry) -> np.ndarray:
     return np.transpose(array, (2, 1, 0))
 
 
+def _write_sidecar(sidecar: Path, geometry, backend: str, reconstructed: bool = False) -> None:
+    """``_conversion/<uid>.json``: geometry + ``files`` in ascending slice position (atomic)."""
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    info = asdict(geometry)
+    info["files"] = [Path(f).name for f in info["files"]]
+    info["backend"] = backend
+    if reconstructed:
+        info["reconstructed_from_headers"] = True
+    tmp = sidecar.with_name(f".{sidecar.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, sidecar)
+
+
 def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root: str | os.PathLike, *,
                    expected_study_uid: str | None = None, backend: str = "nibabel", overwrite: bool = False,
                    write_sidecar: bool = True) -> dict[str, Any]:
@@ -201,7 +214,13 @@ def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root
         raise ValueError(f"backend must be one of {BACKENDS}")
     series_dir, output_root = Path(series_dir), Path(output_root)
     target = output_root / f"{expected_uid}.nii.gz"
+    sidecar = output_root / SIDE_CAR_DIR / f"{expected_uid}.json"
     if target.exists() and not overwrite:
+        if write_sidecar and not sidecar.exists():
+            # NIfTI from an earlier run without its sidecar: annotation boxes need the DICOM file order
+            # (box_convention=tcia), which the headers give without reconverting the pixels.
+            geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid)
+            _write_sidecar(sidecar, geometry, backend, reconstructed=True)
         return {"series_uid": expected_uid, "status": "skipped_existing", "output": str(target), "error": ""}
     geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid)
     volume = _volume_nibabel(geometry) if backend == "nibabel" else _volume_sitk(series_dir, geometry)
@@ -222,12 +241,7 @@ def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root
         if os.path.exists(tmp):
             os.unlink(tmp)
     if write_sidecar:
-        sidecar = output_root / SIDE_CAR_DIR / f"{expected_uid}.json"
-        sidecar.parent.mkdir(parents=True, exist_ok=True)
-        info = asdict(geometry)
-        info["files"] = [Path(f).name for f in info["files"]]
-        info["backend"] = backend
-        sidecar.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        _write_sidecar(sidecar, geometry, backend)
     return {"series_uid": expected_uid, "status": "converted", "output": str(target), "error": "",
             "shape": " ".join(map(str, geometry.shape)), "spacing": " ".join(f"{v:.6g}" for v in geometry.spacing),
             "orientation": geometry.orientation, "study_uid": geometry.study_uid}

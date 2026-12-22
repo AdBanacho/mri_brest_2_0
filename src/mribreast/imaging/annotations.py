@@ -1,20 +1,26 @@
 """Duke annotation boxes: loading, matching audit, resize mapping and training-only erasing.
 
-Convention (verified from legacy ``dataLoaders/annotation_boxes.py`` and its tests):
+Workbook values are kept as read: ``boxes_from_frame`` stores ``Start/End Row|Column|Slice`` as the
+half-open interval ``starts=(c0, r0, s0)``, ``ends=(c1+1, r1+1, s1+1)`` on the loaded-array axes
+``(column, row, slice)``. :func:`annotation_coverage` turns them into array indices according to the
+boxes' ``convention`` (``box_convention``, docs/imaging.md section 4):
 
-* Workbook ``Start/End Row|Column|Slice`` are **zero-based and inclusive**.
-* Volume axes of the loaded array are ``(column, row, slice)`` (SimpleITK-written
-  NIfTI read by nibabel without reorientation), so a box is stored as the
-  half-open interval ``starts=(c0, r0, s0)``, ``ends=(c1+1, r1+1, s1+1)``.
-* Resize maps starts with ``floor(a * dst / src)`` and exclusive ends with
-  ``ceil(b * dst / src)``.
-* OPEN ASSUMPTION: the workbook names no series UID, origin or orientation; the
-  mapping must be checked visually against real overlays (docs/imaging.md).
+* ``tcia`` (default since 2026-12-22): the data owner's convention. Rows, columns and slices are
+  **1-based** inclusive (slice = DICOM file number after the hyphen), so every axis moves by -1; a series
+  whose file 1 is its *highest* slice (our converter puts the lowest position first) is flipped:
+  ``Start = M - B + 1, End = M - A + 1`` (TCIA wiki). The file order comes from the converter sidecar
+  ``<image_root>/_conversion/<uid>.json`` (``files`` in ascending slice position). Measured on 291
+  MAMA-MIA expert masks: median 3D IoU 0.86 with this rule, 28/291 series need the flip.
+* ``legacy``: the reference pipeline's reading (0-based, never flipped), kept to reproduce v1 runs.
+
+Resize maps starts with ``floor(a * dst / src)`` and exclusive ends with ``ceil(b * dst / src)``.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -28,13 +34,64 @@ from mribreast.imaging.geometry import SeriesNotFoundError, parse_series_uids, r
 COLUMNS = ("Patient ID", "Start Row", "End Row", "Start Column", "End Column", "Start Slice", "End Slice")
 COVERAGE_COLUMNS = (PATIENT_ID, STUDY_ID, "status", "detail")
 Box = tuple[tuple[int, int, int], tuple[int, int, int]]
+BOX_CONVENTIONS = ("tcia", "legacy")
+SIDECAR_DIR = "_conversion"          # dicom_to_nifti.SIDE_CAR_DIR (not imported: prepare/ is a separate stage)
+_FILE_NUMBER = re.compile(r"(\d+)-(\d+)\.dcm$", re.IGNORECASE)
 
 
-def boxes_from_frame(data: pd.DataFrame) -> dict[str, Box]:
-    """Validate a Duke-format sheet and return ``patient -> ((c0, r0, s0), (c1+1, r1+1, s1+1))``."""
+class AnnotationBoxes(dict):
+    """``patient -> workbook box`` that also records how the workbook numbers are to be read."""
+
+    def __init__(self, data=(), convention: str = "tcia"):
+        super().__init__(data)
+        if convention not in BOX_CONVENTIONS:
+            raise ValueError(f"box convention must be one of {BOX_CONVENTIONS}, got {convention!r}")
+        self.convention = convention
+
+
+def series_slice_order(image_root: str | os.PathLike, uid: str) -> str:
+    """``ascending`` (file 1 = lowest slice), ``descending`` (file 1 = highest), ``missing`` (no sidecar /
+    unreadable) or ``unordered`` (file numbers not monotonic in slice position, or not ``<n>-<k>.dcm``)."""
+    path = Path(image_root) / SIDECAR_DIR / f"{uid}.json"
+    try:
+        files = json.loads(path.read_text(encoding="utf-8")).get("files") or []
+    except (OSError, ValueError):
+        return "missing"
+    numbers = []
+    for name in files:
+        match = _FILE_NUMBER.search(Path(str(name)).name)
+        if not match:
+            return "unordered"
+        numbers.append(int(match.group(2)))
+    if len(numbers) < 2:
+        return "unordered"
+    steps = np.diff(numbers)
+    if (steps > 0).all():
+        return "ascending"
+    if (steps < 0).all():
+        return "descending"
+    return "unordered"
+
+
+def to_array_box(box: Box, convention: str, slice_count: int, descending: bool = False) -> Box:
+    """Workbook box (as stored by :func:`boxes_from_frame`) -> half-open array indices."""
+    if convention == "legacy":
+        return box
+    if convention != "tcia":
+        raise ValueError(f"box convention must be one of {BOX_CONVENTIONS}, got {convention!r}")
+    (c0, r0, s0), (c1, r1, s1) = box
+    starts, ends = (c0 - 1, r0 - 1, s0 - 1), (c1 - 1, r1 - 1, s1 - 1)
+    if descending:   # file n sits at array index M - n: files A..B -> indices M-B .. M-A (inclusive)
+        starts, ends = (starts[0], starts[1], slice_count - ends[2]), (ends[0], ends[1], slice_count - starts[2])
+    return starts, ends  # type: ignore[return-value]
+
+
+def boxes_from_frame(data: pd.DataFrame, convention: str = "tcia") -> AnnotationBoxes:
+    """Validate a Duke-format sheet and return ``patient -> ((c0, r0, s0), (c1+1, r1+1, s1+1))`` (workbook
+    numbers, read according to ``convention`` by :func:`annotation_coverage`)."""
     if tuple(data.columns) != COLUMNS:
         raise ValueError(f"unexpected annotation columns: {list(data.columns)}; expected {list(COLUMNS)}")
-    boxes: dict[str, Box] = {}
+    boxes = AnnotationBoxes(convention=convention)
     for row_number, row in enumerate(data.itertuples(index=False, name=None), start=2):
         patient = row[0]
         if not isinstance(patient, str) or not patient.strip():
@@ -53,26 +110,36 @@ def boxes_from_frame(data: pd.DataFrame) -> dict[str, Box]:
     return boxes
 
 
-def load_annotation_boxes(path: str | os.PathLike) -> dict[str, Box]:
+def load_annotation_boxes(path: str | os.PathLike, convention: str = "tcia") -> AnnotationBoxes:
     """Read ``Annotation_Boxes.xlsx`` (sheet ``Sheet1``) or a CSV export with the same columns."""
     path = Path(path)
     if path.suffix.lower() == ".csv":
         data = pd.read_csv(path)
     else:
         data = pd.read_excel(path, sheet_name="Sheet1")
-    return boxes_from_frame(data)
+    return boxes_from_frame(data, convention)
 
 
-def annotation_coverage(studies: pd.DataFrame, boxes: Mapping[str, Box],
-                        image_root: str | os.PathLike) -> tuple[dict[str, tuple[Box, tuple[int, ...]]], pd.DataFrame]:
-    """Audit all studies; return ``study_id -> (box, source_shape)`` for eligible studies + report.
+def annotation_coverage(studies: pd.DataFrame, boxes: Mapping[str, Box], image_root: str | os.PathLike,
+                        convention: str | None = None
+                        ) -> tuple[dict[str, tuple[Box, tuple[int, ...]]], pd.DataFrame]:
+    """Audit all studies; return ``study_id -> (array box, source_shape)`` for eligible studies + report.
+
+    The workbook boxes are read with ``convention`` or else ``boxes.convention`` (:class:`AnnotationBoxes`);
+    a plain mapping without either is refused, so a copy that lost the convention cannot silently fall back.
 
     Statuses (legacy): ``eligible``, ``missing_box``, ``ambiguous_patient_studies``
     (patient has != 1 study in ``studies``), ``missing_series``,
     ``incompatible_series_geometry`` (non-3D, shape or affine disagreement between
     series), ``out_of_volume_box`` (any series), ``unmatched_annotation``.
-    New: ``missing_series_file`` (legacy raised while loading).
+    New: ``missing_series_file`` (legacy raised while loading); with the ``tcia`` convention also
+    ``missing_slice_order`` (no converter sidecar), ``unknown_slice_order`` (file numbers not monotonic)
+    and ``inconsistent_slice_order`` (the study's series disagree). Flipped series say so in ``detail``.
     """
+    convention = convention or getattr(boxes, "convention", None)
+    if convention not in BOX_CONVENTIONS:
+        raise TypeError(f"annotation boxes need a convention {BOX_CONVENTIONS} (AnnotationBoxes or convention=); "
+                        f"got {type(boxes).__name__} with {convention!r}")
     missing = {PATIENT_ID, STUDY_ID, SERIES_UIDS}.difference(studies.columns)
     if missing:
         raise ValueError(f"annotation matching requires columns {sorted(missing)}")
@@ -105,7 +172,7 @@ def annotation_coverage(studies: pd.DataFrame, boxes: Mapping[str, Box],
                 if len(shape) != 3:
                     status = "incompatible_series_geometry"
                     break
-                if any(end > size for end, size in zip(box[1], shape)):
+                if convention == "legacy" and any(end > size for end, size in zip(box[1], shape)):
                     status = "out_of_volume_box"
                     detail = f"Annotation for {patient} exceeds {uid} image shape {shape}: {box}"
                     break
@@ -115,8 +182,28 @@ def annotation_coverage(studies: pd.DataFrame, boxes: Mapping[str, Box],
                     status = "incompatible_series_geometry"
                     break
                 reference = (shape, affine)
+            array_box = box
+            if status == "eligible" and reference is not None and convention != "legacy":
+                orders = {series_slice_order(image_root, uid) for uid in uids}
+                if "missing" in orders:
+                    status = "missing_slice_order"
+                    detail = f"no converter sidecar {SIDECAR_DIR}/<uid>.json under {image_root} for {patient}"
+                elif "unordered" in orders:
+                    status = "unknown_slice_order"
+                elif len(orders) > 1:
+                    status = "inconsistent_slice_order"
+                    detail = ", ".join(sorted(orders))
+                else:
+                    descending = orders == {"descending"}
+                    array_box = to_array_box(box, convention, reference[0][2], descending)
+                    if any(a < 0 for a in array_box[0]) or any(e > n for e, n in zip(array_box[1], reference[0])):
+                        status = "out_of_volume_box"
+                        detail = (f"Annotation for {patient} ({convention}: {array_box}) exceeds image shape "
+                                  f"{reference[0]}: {box}")
+                    elif descending:
+                        detail = "slice order descending: flipped"
             if status == "eligible" and reference is not None:
-                matched[study] = (box, reference[0])
+                matched[study] = (array_box, reference[0])
         report.append({PATIENT_ID: patient, STUDY_ID: study, "status": status, "detail": detail})
     unused = sorted(set(boxes).difference(patients))
     report.extend({PATIENT_ID: p, STUDY_ID: "", "status": "unmatched_annotation", "detail": ""} for p in unused)

@@ -5,8 +5,10 @@
   can learn the task and masks/boxes never leak the label by their presence.
 * Volumes use a non-identity affine (LPS-like, anisotropic spacing) and an
   asymmetric intensity gradient along array axis 0.
-* Duke box convention (verified, see docs/imaging.md): zero-based inclusive
-  ``Start/End Column`` -> array axis 0, ``Row`` -> axis 1, ``Slice`` -> axis 2.
+* Duke box convention (data owner's, docs/imaging.md section 4): ``Start/End Column`` -> array axis 0,
+  ``Row`` -> axis 1, ``Slice`` -> axis 2, all **1-based** inclusive; slices are DICOM file numbers, and
+  about one patient in four has series whose file 1 is the *highest* slice (written to the converter-style
+  sidecar ``_conversion/<uid>.json`` like real conversions), so ``box_convention=tcia`` must flip them.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import pandas as pd
 
 from mribreast.contracts import LABEL, PATIENT_ID, SERIES_UIDS, STUDY_ID
 from mribreast.imaging.annotations import COLUMNS as BOX_COLUMNS
-from mribreast.imaging.annotations import boxes_from_frame
+from mribreast.imaging.annotations import SIDECAR_DIR, boxes_from_frame, to_array_box
 from mribreast.imaging.geometry import parse_series_uids
 
 SYNTHETIC_AFFINE = np.array([[-0.7, 0.0, 0.0, 90.0],
@@ -40,6 +42,33 @@ def _crc(*parts: Any) -> int:
 
 def _safe(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(name))
+
+
+def synthetic_descending(patient: str) -> bool:
+    """Deterministic: does this synthetic patient's DICOM numbering start at the highest slice?"""
+    return _crc("slice-order", patient) % 4 == 0
+
+
+def duke_box_row(patient: str, starts: Sequence[int], ends_inclusive: Sequence[int],
+                 slice_count: int) -> tuple[Any, ...]:
+    """Array-space inclusive box -> Duke workbook row ``(patient, r0, r1, c0, c1, s0, s1)`` (1-based,
+    slices as DICOM file numbers, reversed for :func:`synthetic_descending` patients)."""
+    c0, r0, s0 = (int(v) for v in starts)
+    c1, r1, s1 = (int(v) for v in ends_inclusive)
+    if synthetic_descending(patient):
+        f0, f1 = slice_count - s1, slice_count - s0      # file n sits at array index M - n
+    else:
+        f0, f1 = s0 + 1, s1 + 1
+    return patient, r0 + 1, r1 + 1, c0 + 1, c1 + 1, f0, f1
+
+
+def write_slice_order_sidecar(image_root: str | os.PathLike, uid: str, slice_count: int, descending: bool) -> None:
+    """Converter-style sidecar: ``files`` listed in ascending slice position (dicom_to_nifti.convert_series)."""
+    numbers = range(slice_count, 0, -1) if descending else range(1, slice_count + 1)
+    path = Path(image_root) / SIDECAR_DIR / f"{uid}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"files": [f"1-{n:02d}.dcm" for n in numbers], "synthetic": True}) + "\n",
+                    encoding="utf-8")
 
 
 def _region_for(patient: str, study: str, shape: Sequence[int], boxes: dict[str, Any] | None,
@@ -62,16 +91,17 @@ def make_annotation_boxes(studies: pd.DataFrame, shape: Sequence[int], seed: int
         rng = np.random.default_rng([seed, _crc("box", patient)])
         sizes = [max(1, int(s) // 4) for s in shape]
         starts = [int(rng.integers(0, int(s) - w + 1)) for s, w in zip(shape, sizes)]
-        c0, r0, s0 = starts
-        c1, r1, s1 = (a + w - 1 for a, w in zip(starts, sizes))   # inclusive ends
-        rows.append((patient, r0, r1, c0, c1, s0, s1))
+        ends = [a + w - 1 for a, w in zip(starts, sizes)]   # inclusive ends
+        rows.append(duke_box_row(patient, starts, ends, int(shape[2])))
     return pd.DataFrame(rows, columns=list(BOX_COLUMNS))
 
 
-def _boxes_map(boxes: pd.DataFrame | None) -> dict[str, Any] | None:
+def _boxes_map(boxes: pd.DataFrame | None, shape: Sequence[int]) -> dict[str, Any] | None:
+    """Duke workbook -> ``patient -> array-space half-open box`` (inverse of :func:`duke_box_row`)."""
     if boxes is None:
         return None
-    return boxes_from_frame(boxes.loc[:, list(BOX_COLUMNS)])
+    parsed = boxes_from_frame(boxes.loc[:, list(BOX_COLUMNS)], "tcia")
+    return {p: to_array_box(b, "tcia", int(shape[2]), synthetic_descending(p)) for p, b in parsed.items()}
 
 
 def write_nifti_series(image_root: str | os.PathLike, studies: pd.DataFrame, shape: Sequence[int] = (24, 24, 12),
@@ -80,7 +110,7 @@ def write_nifti_series(image_root: str | os.PathLike, studies: pd.DataFrame, sha
     root = Path(image_root)
     root.mkdir(parents=True, exist_ok=True)
     shape = tuple(int(s) for s in shape)
-    box_map = _boxes_map(boxes)
+    box_map = _boxes_map(boxes, shape)
     grad = np.linspace(0.0, 60.0, shape[0], dtype=np.float32)[:, None, None]
     for row in studies.itertuples(index=False):
         patient, study = str(getattr(row, PATIENT_ID)), str(getattr(row, STUDY_ID))
@@ -97,6 +127,8 @@ def write_nifti_series(image_root: str | os.PathLike, studies: pd.DataFrame, sha
             image = nib.Nifti1Image(np.clip(np.rint(volume), 0, 32767).astype(np.int16), SYNTHETIC_AFFINE)
             image.header.set_xyzt_units("mm", "sec")
             nib.save(image, str(root / f"{uid}.nii.gz"))
+            if boxes is not None:   # boxes need the DICOM file order, as for real conversions
+                write_slice_order_sidecar(root, uid, shape[2], synthetic_descending(patient))
 
 
 def write_2d_dataset(root: str | os.PathLike, studies: pd.DataFrame, size: Sequence[int] = (32, 32),
@@ -230,7 +262,7 @@ def _masks_nifti(root: Path, studies: pd.DataFrame, image_root: str | os.PathLik
 
     rows: list[dict[str, Any]] = []
     studies = studies.reset_index(drop=True)
-    box_map = _boxes_map(boxes)
+    box_map = None
     missing, empty = _pick(len(studies), n_missing, n_empty, seed + 1)
     for position, row in enumerate(studies.itertuples(index=False)):
         if position in missing:
@@ -239,6 +271,8 @@ def _masks_nifti(root: Path, studies: pd.DataFrame, image_root: str | os.PathLik
         uid = parse_series_uids(getattr(row, SERIES_UIDS))[0]
         reference = nib.load(str(series_path(image_root, uid)))
         shape = tuple(int(s) for s in reference.shape[:3])
+        if boxes is not None:
+            box_map = _boxes_map(boxes, shape)
         starts, ends = _region_for(patient, study, shape, box_map, seed)
         for fold in fold_list:
             mask = np.zeros(shape, dtype=np.uint8)

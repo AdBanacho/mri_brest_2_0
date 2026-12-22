@@ -172,9 +172,11 @@ def _segment(args: argparse.Namespace) -> int:
             studies, source = _cohort_from_tables(args)
         if args.limit:
             studies = studies.head(args.limit)
-        inputs = {**source, "annotation_boxes_file": args.annotation_boxes_file, "limit": args.limit,
+        inputs = {**source, "annotation_boxes_file": args.annotation_boxes_file, "box_convention": args.box_convention,
+                  "limit": args.limit,
                   "reference_mask_manifest": args.reference_mask_manifest}
-        result = pipeline.run_nifti(studies, load_annotation_boxes(args.annotation_boxes_file), args.image_root,
+        boxes = load_annotation_boxes(args.annotation_boxes_file, args.box_convention)
+        result = pipeline.run_nifti(studies, boxes, args.image_root,
                                     segmenter, args.output_dir, settings, inputs=inputs, **common)
     else:
         result = pipeline.run_images_2d(args.image_manifest_file, segmenter, args.output_dir, settings,
@@ -232,6 +234,8 @@ def build_parser() -> argparse.ArgumentParser:
                        description="See docs/segmentation-mri-core.md. Output feeds mask_provider=local_files.")
     p.add_argument("--cohort_csv", default=None, help="studies: patient_id, study_id, series_uids (cohort.csv)")
     p.add_argument("--annotation_boxes_file", default=None, help="Duke Annotation_Boxes.xlsx (or CSV)")
+    p.add_argument("--box_convention", choices=("tcia", "legacy"), default="tcia",
+                   help="how workbook numbers are read (docs/imaging.md section 4): tcia = 1-based, flipped series from the converter sidecar (default); legacy = 0-based, no flip (v1)")
     p.add_argument("--image_root", default=None, help="directory of <SeriesInstanceUID>.nii.gz")
     p.add_argument("--clinical_features_file", default=None, help="build the cohort as the stages do (with --metadata_file)")
     p.add_argument("--metadata_file", default=None, help="NBIA digest (with --clinical_features_file)")

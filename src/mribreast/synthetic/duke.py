@@ -8,8 +8,9 @@
 * ``nbia_metadata.xlsx`` — sheet ``Metadata`` (NBIA digest columns, see ``data.duke``).
 * ``Imaging_Features.xlsx`` — sheet ``Imaging Features``, ``Patient ID`` + a subset of the
   real Duke column NAMES (values synthetic) covering kinetic/morphology/heterogeneity.
-* ``Annotation_Boxes.xlsx`` — sheet ``Sheet1``, legacy 7 columns, zero-based inclusive
-  indices inside ``shape`` interpreted as (columns, rows, slices) = NIfTI axes (0, 1, 2).
+* ``Annotation_Boxes.xlsx`` — sheet ``Sheet1``, legacy 7 columns in the data owner's convention:
+  1-based inclusive, (columns, rows, slices) = NIfTI axes (0, 1, 2), slices as DICOM file numbers
+  (reversed for ``synthetic.imaging.synthetic_descending`` patients; ``box_convention=tcia``).
 * ``Breast_Radiologist_Density_Assessments.xlsx`` — sheet ``Assessments`` with the real schema.
 
 Cohort design (deterministic for a seed): ~10 % patients without score, two patients
@@ -33,6 +34,7 @@ from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
 from mribreast.contracts import LABEL, PATIENT_ID, SERIES_UIDS, STUDY_ID, label_definition
+from mribreast.synthetic.imaging import duke_box_row
 
 FILE_NAMES = {
     "clinical_features_file": "Clinical_and_Other_Features.xlsx",
@@ -228,8 +230,9 @@ def write_duke_tables(root: Path, n_patients: int = 60, seed: int = 0, shape: Se
         r0, r1 = span(rows_n)
         c0, c1 = span(cols_n)
         s0, s1 = span(slices_n)
-        boxes.append({"Patient ID": pid, "Start Row": r0, "End Row": r1, "Start Column": c0, "End Column": c1,
-                      "Start Slice": s0, "End Slice": s1})
+        _, wr0, wr1, wc0, wc1, ws0, ws1 = duke_box_row(pid, (c0, r0, s0), (c1, r1, s1), slices_n)
+        boxes.append({"Patient ID": pid, "Start Row": wr0, "End Row": wr1, "Start Column": wc0, "End Column": wc1,
+                      "Start Slice": ws0, "End Slice": ws1})
     boxes = pd.DataFrame(boxes)
     with pd.ExcelWriter(paths["annotation_boxes_file"], engine="openpyxl") as writer:
         boxes.to_excel(writer, sheet_name="Sheet1", index=False)

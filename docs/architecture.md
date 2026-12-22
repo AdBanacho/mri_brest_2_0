@@ -68,6 +68,10 @@ is the human run label; the campaign sets it to the run file name.
   `<experiment_name>/fusion_alpha_<a>`; mapping in `docs/migration.md`).
 * The Slurm controller does **not** compute ids; Python is authoritative.
 
+**Box convention (2026-12-22).** `box_convention` (default `tcia`) enters the train identity only when boxes are
+used (`use_annotation_boxes` or `box_mode != none`) and the value is not `legacy`, so runs without boxes keep their
+ids and `legacy` reproduces v1 ids (`docs/imaging.md` §4).
+
 ## 4. Data schemas
 
 Cohort (`cohort.csv`, one row per study): `patient_id, study_id, label,

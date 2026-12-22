@@ -11,7 +11,8 @@ from mribreast.imaging.annotations import (COLUMNS, annotation_coverage, boxes_f
                                            load_annotation_boxes, resize_box, write_annotation_coverage)
 from mribreast.imaging.datasets import ImageDataset, ItemBuilder
 from mribreast.imaging.settings import ImagingSettings
-from mribreast.synthetic.imaging import make_annotation_boxes, synthetic_studies, write_nifti_series
+from mribreast.imaging.annotations import to_array_box
+from mribreast.synthetic.imaging import make_annotation_boxes, synthetic_descending, synthetic_studies, write_nifti_series
 
 
 def _save(root, uid, shape, affine=None):
@@ -63,7 +64,7 @@ def test_coverage_statuses(tmp_path):
         ("missingfile", "s6", ("nope",)),
         ("nobox", "s7", ("big",)),
     ])
-    matched, report = annotation_coverage(frame, boxes, tmp_path)
+    matched, report = annotation_coverage(frame, boxes, tmp_path, "legacy")   # array-space boxes: status logic only
     status = dict(zip(report["study_id"].where(report["study_id"] != "", report["patient_id"]), report["status"]))
     assert status == {"s1": "eligible", "s2": "out_of_volume_box", "s3": "ambiguous_patient_studies",
                       "s4": "ambiguous_patient_studies", "s5": "incompatible_series_geometry",
@@ -73,7 +74,9 @@ def test_coverage_statuses(tmp_path):
     written = write_annotation_coverage(report, tmp_path / "out" / "annotation_coverage.csv")
     assert list(pd.read_csv(tmp_path / "out" / "annotation_coverage.csv").columns) == list(written.columns)
     with pytest.raises(ValueError, match="duplicate"):
-        annotation_coverage(pd.concat([frame, frame.iloc[:1]]), boxes, tmp_path)
+        annotation_coverage(pd.concat([frame, frame.iloc[:1]]), boxes, tmp_path, "legacy")
+    with pytest.raises(TypeError, match="convention"):
+        annotation_coverage(frame, boxes, tmp_path)                        # a plain dict must state its convention
 
 
 def test_resize_box_floor_start_ceil_end():
@@ -104,7 +107,8 @@ def test_synthetic_boxes_are_label_independent_and_inside_volume():
     a = make_annotation_boxes(studies, (16, 16, 8), seed=3)
     b = make_annotation_boxes(flipped, (16, 16, 8), seed=3)
     pd.testing.assert_frame_equal(a, b)
-    for starts, ends in boxes_from_frame(a).values():
+    for patient, box in boxes_from_frame(a).items():   # Duke workbook (1-based, file numbers) -> array indices
+        starts, ends = to_array_box(box, "tcia", 8, synthetic_descending(patient))
         assert all(0 <= s < e <= n for s, e, n in zip(starts, ends, (16, 16, 8)))
 
 
@@ -115,14 +119,14 @@ def test_erasing_only_in_training_dataset_and_lesion_box_matches_synthetic_lesio
     matched, _ = annotation_coverage(studies, boxes_from_frame(boxes), tmp_path)
     # the synthetic lesion (post - pre enhancement) lies exactly inside the box on axes (column, row, slice)
     assert studies.iloc[1]["label"] == 1                                  # strong enhancement: 5+ noise sigmas
-    row = boxes.iloc[1]
+    (c0, r0, s0), (c1, r1, s1) = matched[str(studies.iloc[1]["study_id"])][0]   # array box after the convention
     uids = studies.iloc[1]["series_uids"]
     pre = nib.load(str(tmp_path / f"{uids[0]}.nii.gz")).get_fdata()
     post = nib.load(str(tmp_path / f"{uids[1]}.nii.gz")).get_fdata()
     enhanced = np.argwhere(post - pre > 70)
-    assert enhanced[:, 0].min() == row["Start Column"] and enhanced[:, 0].max() == row["End Column"]
-    assert enhanced[:, 1].min() == row["Start Row"] and enhanced[:, 1].max() == row["End Row"]
-    assert enhanced[:, 2].min() == row["Start Slice"] and enhanced[:, 2].max() == row["End Slice"]
+    assert enhanced[:, 0].min() == c0 and enhanced[:, 0].max() == c1 - 1
+    assert enhanced[:, 1].min() == r0 and enhanced[:, 1].max() == r1 - 1
+    assert enhanced[:, 2].min() == s0 and enhanced[:, 2].max() == s1 - 1
     settings = ImagingSettings(image_root=str(tmp_path), phase_count=2, target_size=(8, 8, 4),
                                use_annotation_boxes=True)
     items = ItemBuilder(settings, None, None).build(studies, None).items

@@ -226,6 +226,13 @@ resumable, segmentation reuse requires the same box. Tests: `test_imaging_cache_
 and embedding 16G are estimates; check `sacct MaxRSS`); the existing `$SCRATCH/duke/prepared` cache is rebuilt
 once under schema 2 (run `--prepare` before the campaign).
 
+## 4g. Duke box convention fixed (executed 2026-12-22, local PC, synthetic DICOM only)
+`box_convention=tcia` (default): 1-based on every axis, slice flip from the converter sidecar; `legacy` keeps the
+v1 reading. Tests: `test_box_axis_convention.py` (14; the former strict xfails X02/X04 now pass, X02b/X04b show the
+v1 error), `test_box_convention_identity.py` (2); synthetic data now follows the Duke convention with ~1/4 flipped
+patients, so every box test and e2e run exercises the flip. **Not verified:** real Duke NIfTI on Helios (sidecar
+presence; re-run the conversion to restore missing ones) and the box check against our own NIfTI.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

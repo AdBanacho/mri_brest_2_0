@@ -136,7 +136,7 @@ def test_item_table_memory_does_not_grow_with_cohort(cohort, mode, selection):
 
 # ------------------------------------------------------------------------------------------ segmentation
 def test_segmentation_rerun_resegments_a_study_whose_box_changed(tmp_path):
-    from mribreast.imaging.annotations import load_annotation_boxes
+    from mribreast.imaging.annotations import AnnotationBoxes, load_annotation_boxes
     from mribreast.prepare.segmentation import pipeline
     from mribreast.synthetic.dataset import make_synthetic_dataset
     from tests.fakes import FakeSliceSegmenter
@@ -152,7 +152,7 @@ def test_segmentation_rerun_resegments_a_study_whose_box_changed(tmp_path):
     target = done.iloc[0]
     patient = str(target.patient_id)
     (a0, a1, a2), (b0, b1, b2) = boxes[patient]
-    moved = dict(boxes)
+    moved = AnnotationBoxes(boxes, boxes.convention)
     moved[patient] = ((a0, a1, a2), (b0, b1, max(a2 + 1, b2 - 1)))
     sidecar = out / "masks" / f"{pipeline.safe_name(target.study_id)}.json"
     stored = json.loads(sidecar.read_text())

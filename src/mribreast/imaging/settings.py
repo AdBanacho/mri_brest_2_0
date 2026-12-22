@@ -43,6 +43,7 @@ class ImagingSettings:
     # Duke annotation boxes as a classifier input (3D NIfTI; used at training AND inference)
     box_mode: str = "none"                # none | roi_crop | box_channel | dual_stream
     box_margin: float = 0.1
+    box_convention: str = "tcia"
     box_local_size: tuple[int, ...] = (64, 64, 32)
     dual_stream_embed_dim: int = 128
     box_missing_policy: str = "error"     # error | full_image | drop
@@ -99,6 +100,7 @@ def settings_from_cfg(cfg: Mapping[str, Any]) -> ImagingSettings:
         positive_class=int(cfg.get("positive_class", 1)),
         box_mode=str(cfg.get("box_mode", "none")),
         box_margin=float(cfg.get("box_margin", 0.1)),
+        box_convention=str(cfg.get("box_convention", "tcia")),
         box_local_size=tuple(int(v) for v in cfg.get("box_local_size", (64, 64, 32))),
         dual_stream_embed_dim=int(cfg.get("dual_stream_embed_dim", 128)),
         box_missing_policy=str(cfg.get("box_missing_policy", "error")),

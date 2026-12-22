@@ -431,7 +431,8 @@ def run(args) -> int:
     matched: dict[str, Any] = {}
     box_status: dict[str, tuple[str, str]] = {}
     if args.annotation_boxes_file:
-        matched, coverage = annotation_coverage(studies, load_annotation_boxes(args.annotation_boxes_file), image_root)
+        boxes = load_annotation_boxes(args.annotation_boxes_file, args.box_convention)
+        matched, coverage = annotation_coverage(studies, boxes, image_root)
         box_status = {r[STUDY_ID]: (r["status"], r["detail"]) for r in coverage.to_dict("records") if r[STUDY_ID]}
     encoder, final_norm, weight_check = load_encoder(args.mricore_repo, args.checkpoint, args.image_size,
                                                      device, args.layer)
@@ -467,6 +468,8 @@ def add_parser(sub) -> None:
     p.add_argument("--metadata_file", required=True)
     p.add_argument("--image_root", required=True, help="directory of <SeriesInstanceUID>.nii.gz (read only)")
     p.add_argument("--annotation_boxes_file", default=None, help="Duke Annotation_Boxes.xlsx (needed for --pool roi/both)")
+    p.add_argument("--box_convention", choices=("tcia", "legacy"), default="tcia",
+                   help="how workbook numbers are read (docs/imaging.md section 4): tcia = 1-based, flipped series from the converter sidecar (default); legacy = 0-based, no flip (v1)")
     p.add_argument("--output", required=True, help="embedding CSV (pipeline mricore_features_file)")
     p.add_argument("--mricore_repo", required=True, help="checkout of mazurowski-lab/mri_foundation")
     p.add_argument("--checkpoint", required=True, help="MRI-CORE ViT-B checkpoint (pretrained_weights/MRI_CORE_vitb.pth)")

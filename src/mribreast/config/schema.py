@@ -351,6 +351,9 @@ def train_identity(cfg: Mapping[str, Any], input_fingerprints: Mapping[str, str]
     for f in FIELDS.values():
         if f.key in BOX_IDENTITY_FIELDS and cfg.get("box_mode", "none") == "none":
             continue   # box fields only enter the identity when used, so train_ids from before them are unchanged
+        if f.key == "box_convention" and (cfg.get("box_convention", "legacy") == "legacy" or not (
+                cfg.get("use_annotation_boxes") or cfg.get("box_mode", "none") != "none")):
+            continue   # boxes read the corrected way get new train_ids; legacy reading reproduces v1 ids exactly
         if f.section == "train" and f.identity:
             ident[f.key] = format_value(f, cfg[f.key])
         elif f.section == "path" and f.identity:

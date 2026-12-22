@@ -21,6 +21,13 @@ SHA-256 manifest; `runs/campaign/` carries a `FROZEN` file. Every stage refuses 
 the controller refuses to clean one, so new runs write to `runs/campaign_v2/` and `$SCRATCH/campaign_v2/`.
 On Helios do the same once (see "Freezing v1 on Helios" below).
 
+**Annotation boxes are read the corrected way from v2 on** (`box_convention=tcia`, the default; docs/imaging.md
+section 4): 1-based, and the ~10 % of Duke series numbered from the top slice are flipped. Every run that uses
+boxes (B01 baseline with background erasing, B06-B17, and the MRI-CORE masks/embeddings) therefore gets a new
+`train_id`; runs without boxes keep theirs. Before the first v2 submission, re-run the Duke conversion once so
+every NIfTI has its `_conversion/<uid>.json` sidecar (existing NIfTI are skipped, only missing sidecars are
+written). `TRAIN[box_convention]=legacy` reproduces a v1 run exactly.
+
 ## Baseline B0 (`base.conf`)
 Cohort `general` / `explicit` / `phase_count=4` (257 studies, 159/98). 3D `densenet121`,
 `256 256 64`, no subtraction, background erasing outside the Duke box (`use_annotation_boxes`),

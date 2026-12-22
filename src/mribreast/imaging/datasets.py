@@ -26,7 +26,7 @@ from torch.utils.data import Dataset
 
 from mribreast.contracts import (LABEL, PATIENT_ID, SERIES_ID, SERIES_UIDS, SLICE_ID, STUDY_ID, Geometry, ImageKey,
                                  MaskProvider, MaskRecord)
-from mribreast.imaging.annotations import Box, erase_background_box, resize_box
+from mribreast.imaging.annotations import AnnotationBoxes, Box, erase_background_box, resize_box
 from mribreast.imaging.boxes import BoxDecision, BoxInput, build_box_input, decide_boxes
 from mribreast.imaging.geometry import (geometry_from_affine, parse_series_uids, read_header_geometry, series_path,
                                         slice_affine)
@@ -102,7 +102,10 @@ class ItemBuilder:
         if settings.uses_masks and provider is None:
             raise ValueError("mask_mode / mask-based slice selection require a mask provider")
         # box_mode: patient -> box (load_annotation_boxes); resolved for every frame, also at inference
-        self.annotation_boxes = dict(annotation_boxes) if annotation_boxes is not None else None
+        # copy, keeping how the workbook numbers are read (a plain dict would lose AnnotationBoxes.convention)
+        self.annotation_boxes = (AnnotationBoxes(annotation_boxes, getattr(annotation_boxes, "convention",
+                                                                           self.s.box_convention))
+                                 if annotation_boxes is not None else None)
         if settings.uses_boxes:
             if settings.image_dim != "3d" or settings.image_source != "nifti":
                 raise ValueError("box_mode requires image_dim=3d and image_source=nifti")

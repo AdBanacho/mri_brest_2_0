@@ -18,6 +18,7 @@ import pandas as pd
 import pytest
 
 from mribreast.contracts import PATIENT_ID, SERIES_UIDS, STUDY_ID
+from mribreast.imaging.annotations import AnnotationBoxes
 from mribreast.imaging.boxes import BoxInput, expand_box
 from mribreast.imaging.boxes.policies import BoxPolicyError, decide_boxes
 from mribreast.imaging.boxes.roi_crop import build_roi_crop
@@ -100,7 +101,7 @@ def test_missing_box_never_falls_back_to_full_image_by_default(tmp_path):
     feeding its full volume, so 'roi_crop' runs contain only box crops."""
     frame = pd.DataFrame({PATIENT_ID: ["Breast_MRI_001"], STUDY_ID: ["1.2.3"], SERIES_UIDS: [("1.2.3.4",)]})
     with pytest.raises(BoxPolicyError, match="missing_box"):
-        decide_boxes(frame, {}, tmp_path, policy="error", box_mode="roi_crop")
+        decide_boxes(frame, AnnotationBoxes(), tmp_path, policy="error", box_mode="roi_crop")
 
 
 def test_default_box_missing_policy_is_error():

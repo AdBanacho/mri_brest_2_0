@@ -23,7 +23,8 @@ from mribreast.imaging.datasets import ImageDataset, ItemBuilder, expected_chann
 from mribreast.imaging.settings import settings_from_cfg
 from mribreast.models.classifier import ImageClassifier, map_inputs
 from mribreast.models.image_branch import ImagePredictor, build_image_branch
-from mribreast.synthetic.imaging import make_annotation_boxes, synthetic_studies, write_nifti_series
+from mribreast.imaging.annotations import to_array_box
+from mribreast.synthetic.imaging import make_annotation_boxes, synthetic_descending, synthetic_studies, write_nifti_series
 
 QUIET = '{"enable_progress_bar": false, "enable_model_summary": false, "num_sanity_val_steps": 0}'
 SHAPE = (16, 16, 8)
@@ -125,7 +126,8 @@ def test_decide_boxes_policies(synthetic):
     assert decisions[last].status == "missing_box" and decisions[last].action == "full_image"
     assert decisions[last].box is None
     first = decisions[str(studies.iloc[0]["study_id"])]
-    assert first.action == "use" and first.source_shape == SHAPE and first.box == boxes[first.patient_id]
+    assert first.action == "use" and first.source_shape == SHAPE and first.box == to_array_box(boxes[first.patient_id], "tcia", SHAPE[2],
+                                                                         synthetic_descending(first.patient_id))
     assert set(report["status"]) == {"eligible", "missing_box"}
     assert decide_boxes(studies, boxes, root / "nifti", policy="drop")[0][last].action == "drop"
     with pytest.raises(BoxPolicyError, match="missing_box"):
@@ -208,7 +210,8 @@ def test_dataset_dispatch_and_tuple_collate(synthetic, monkeypatch):
     x = ds.load_item(0, log)
     assert x.shape == (3, 16, 16, 8) and log[-1]["op"] == "box_mode" and log[-1]["fallback"] is False
     study, box, shape, native_shape = record[0]
-    assert box == boxes[str(studies.iloc[0]["patient_id"])] and shape == SHAPE and native_shape == (3,) + SHAPE
+    patient = str(studies.iloc[0]["patient_id"])
+    assert box == to_array_box(boxes[patient], "tcia", SHAPE[2], synthetic_descending(patient)) and shape == SHAPE and native_shape == (3,) + SHAPE
 
     s = settings_from_cfg(_cfg(root, box_mode="dual_stream", box_local_size="8 8 4"))
     ds = ImageDataset(ItemBuilder(s, None, None, annotation_boxes=boxes).build(studies, None).items, s, channels=3)
