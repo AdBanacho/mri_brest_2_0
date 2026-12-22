@@ -203,8 +203,10 @@ predictions; nothing is typed by hand except the prior-studies table and the gra
 
 Slots follow Eur Radiol (5 tables, 6 figures main text); the same files fit Radiology / Radiology: AI after
 renumbering. **Journals (decided 2026-12-22, user): paper A → Radiology: Artificial Intelligence (`docs/article/radiology-ai.md`,
-checklist verified: 4 tables, 6 figures at 1200 dpi line art, 35 references, Methods ≤ 800 words, ≤ 10 abbreviations; so
-Table 5 of paper A moves to the supplement and detailed methods go to ESM); paper B → European Radiology
+instructions and checklist verified: 4 tables, 6 figures with ≤ 4 parts, **supplement ≤ 12 pages**, 35 references,
+Methods ≤ 800 words, ≤ 10 abbreviations, charts as EPS/1200 dpi TIF, images 300 dpi TIF, no PNG at revision; so
+Table 5 of paper A moves to the supplement, the ESM is page-budgeted (priority list in radiology-ai.md §6) and
+everything else goes to a public repository with source data); paper B → European Radiology
 (`docs/article/eur-radiol.md`: 5 tables, 6 figures).**
 
 ### Paper A: pCR
