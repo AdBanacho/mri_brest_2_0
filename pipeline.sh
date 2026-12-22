@@ -1,0 +1,634 @@
+#!/usr/bin/env bash
+# pipeline.sh -- the whole mribreast 2.0 pipeline on Helios (PLGrid, Slurm) from ONE entry point.
+# Run on the LOGIN node from the project checkout (inside tmux: downloads may run here for hours):
+#
+#   bash pipeline.sh plan                 # what would run, per stage; changes nothing (= submit --dry-run)
+#   bash pipeline.sh submit               # run/submit every stage that is not done yet; re-run to resume
+#   bash pipeline.sh status               # read-only: done / queued / failed per stage
+#
+# Options: --dry-run  --from STAGE  --only STAGE[,STAGE]  --datasets duke,ispy2,tcga_breast,mama_mia
+#          --campaign DIR (default configs/campaign)  --runs SPEC[,SPEC]  --force
+# Stages, in order (docs/slurm.md "One entry point"):
+#   env       login node: Bash, sbatch, campaign config check; reports the compute environment
+#   fetch     login node: external-fetch of the non-image files (Duke + selected datasets); links data/duke/*.xlsx
+#   duke      Duke images: select/check/download (login node, or jobs with COMPUTE_INTERNET=1) -> convert (CPU job);
+#             links data/duke/nifti -> $EXTERNAL_ROOT/duke/nifti
+#   mricore   MRI-CORE embeddings + segmentation (GPU jobs, after duke); fetches the mri_foundation repo + SAM weights
+#   warmup    run_experiment.sh --prepare for the first B01 row: builds the compute venv and the image cache once
+#   campaign  configs/campaign/submit.sh: train -> validate per run file -> summarize (+ paper), after warmup/mricore
+#   external  external cohorts (prepare_external.slurm): select/check/download -> convert -> cohort.csv
+#   extcheck  validate --external_cohort_file for the --runs trainings, then a final summarize (external table)
+# A stage is skipped when its outputs exist; a job recorded in $STATE_DIR/jobs.tsv that is still in squeue is
+# reused as the dependency instead of being submitted again. --force ignores the outputs (never a queued job).
+#
+# Settings (environment): EXTERNAL_ROOT (default <base.conf SCRATCH>/external)  STATE_DIR (<SCRATCH>/pipeline)
+#   COMPUTE_INTERNET=0|1 (default 0: downloads run on the login node; 1: as Slurm jobs, compute-node HTTPS unverified)
+#   ACCOUNT PARTITION (CPU jobs of prepare_external.slurm; empty = Slurm default; GPU jobs use base.conf)
+#   SUBSET=pilot|full (I-SPY2)  SYNAPSE (MAMA-MIA token: interactive shell only; never reaches a job or a command line)
+#   MRI_FOUNDATION_REPO (default <project>/../mri_foundation)  CAMPAIGN_RUNS="B01 A01" (campaign run-file filter)
+#   EXTCHECK_ALPHA (fusion_alpha of the external check, default 0.5; image branch only, so it labels the eval only)
+# Everything else (paths, accounts, GPU resources) comes from configs/campaign/base.conf and the existing scripts.
+set -euo pipefail
+set +x   # never trace: the environment may hold $SYNAPSE
+export LC_ALL=C
+fail() { printf 'pipeline: %s\n' "$*" >&2; exit 2; }
+((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 3))) || fail 'Bash >= 4.3 is required'
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+cd -- "$ROOT"
+
+# The token stays in this shell only; it is handed to the MAMA-MIA login-node steps, never exported further.
+SYNAPSE_TOKEN=${SYNAPSE:-}
+unset SYNAPSE STAGE FROM_STAGE DATASET
+
+STAGES=(env fetch duke mricore warmup campaign external extcheck)
+KNOWN_DATASETS=(duke ispy2 tcga_breast mama_mia)
+MRI_FOUNDATION_GIT=https://github.com/mazurowski-lab/mri_foundation.git                  # docs/slurm.md
+SAM_URL=https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth             # mri_foundation README
+MRICORE_DRIVE='https://drive.google.com/file/d/1nPkTI3H0vsujlzwY8jxjKwAbOCTJv4yW/view'  # mri_foundation README
+
+usage() { sed -n '2,32p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
+
+# ------------------------------------------------------------------------------------------------ arguments
+command=${1:-}
+case "$command" in
+  plan|submit|status) shift ;;
+  -h|--help|help) usage; exit 0 ;;
+  "") usage >&2; exit 2 ;;
+  *) fail "unknown command '$command' (plan|submit|status)" ;;
+esac
+DRY=false FORCE=false from= only= datasets=duke,ispy2,tcga_breast,mama_mia campaign=configs/campaign
+runs=B01_models:mri_model=densenet121
+while (($#)); do
+  opt=$1 val=
+  case "$opt" in
+    --*=*) val=${opt#*=}; opt=${opt%%=*} ;;
+    --from|--only|--datasets|--campaign|--runs) (($# >= 2)) || fail "$opt needs a value"; val=$2; shift ;;
+  esac
+  case "$opt" in
+    --dry-run) DRY=true ;;
+    --force) FORCE=true ;;
+    --from) from=$val ;;
+    --only) only=$val ;;
+    --datasets) datasets=$val ;;
+    --campaign) campaign=$val ;;
+    --runs) runs=$val ;;
+    -h|--help) usage; exit 0 ;;
+    *) fail "unknown option $1 (see --help)" ;;
+  esac
+  shift
+done
+[[ "$command" != plan ]] || DRY=true
+[[ -z "$from" || -z "$only" ]] || fail '--from and --only cannot be combined'
+
+SELECTED=()
+if [[ -n "$only" ]]; then
+  IFS=, read -r -a SELECTED <<< "$only"
+  for s in "${SELECTED[@]}"; do [[ " ${STAGES[*]} " == *" $s "* ]] || fail "unknown stage '$s' (${STAGES[*]})"; done
+elif [[ -n "$from" ]]; then
+  [[ " ${STAGES[*]} " == *" $from "* ]] || fail "unknown stage '$from' (${STAGES[*]})"
+  started=false
+  for s in "${STAGES[@]}"; do [[ "$s" == "$from" ]] && started=true; [[ $started == false ]] || SELECTED+=("$s"); done
+else
+  SELECTED=("${STAGES[@]}")
+fi
+selected() { [[ " ${SELECTED[*]} " == *" $1 "* ]]; }
+
+IFS=, read -r -a DS_ARGS <<< "$datasets"
+EXT=()   # external datasets (Duke is always prepared: the campaign trains on it)
+for ds in "${DS_ARGS[@]}"; do
+  [[ " ${KNOWN_DATASETS[*]} " == *" $ds "* ]] || fail "unknown dataset '$ds' (${KNOWN_DATASETS[*]})"
+  [[ "$ds" == duke || " ${EXT[*]-} " == *" $ds "* ]] || EXT+=("$ds")
+done
+MAMA_SKIPPED=false
+if [[ " ${EXT[*]-} " == *" mama_mia "* && -z "$SYNAPSE_TOKEN" ]]; then
+  MAMA_SKIPPED=true
+  kept=(); for ds in "${EXT[@]}"; do [[ "$ds" == mama_mia ]] || kept+=("$ds"); done; EXT=(${kept[@]+"${kept[@]}"})
+fi
+
+# ------------------------------------------------------------------------------------------------ campaign values
+[[ -f "$campaign/base.conf" && -f "$campaign/submit.sh" ]] || fail "--campaign $campaign lacks base.conf/submit.sh"
+CAMPAIGN_DIR=$(cd -- "$campaign" && pwd)
+abs_from() { if [[ -z "$2" || "$2" == /* || "$2" =~ ^[A-Za-z]:[/\\] ]]; then printf '%s' "$2"; else realpath -m -- "$1/$2"; fi; }
+# base.conf is the single source of the campaign's paths (sourced in a subshell, as the controller does).
+mapfile -t CV < <(
+  set +u; cd -- "$CAMPAIGN_DIR"
+  # shellcheck disable=SC1091
+  source ./base.conf >/dev/null
+  printf '%s\n' "$SCRATCH" "$PYTHON_VENV_ROOT" "${PATHS[clinical_features_file]}" "${PATHS[metadata_file]}" \
+    "${PATHS[imaging_features_file]}" "${PATHS[annotation_boxes_file]}" "${PATHS[image_root]}" \
+    "${PATHS[checkpoint_root]}" "${PATHS[validation_root]}" "${PATHS[summary_root]}" "$MRICORE_EMBEDDINGS" "$MRICORE_MASKS"
+)
+((${#CV[@]} == 12)) || fail "could not read $CAMPAIGN_DIR/base.conf"
+C_SCRATCH=${CV[0]}
+C_VENV=$(abs_from "$CAMPAIGN_DIR" "${CV[1]}")
+declare -A DUKE_INPUT=(
+  [clinical_features_file]=$(abs_from "$CAMPAIGN_DIR" "${CV[2]}") [metadata_file]=$(abs_from "$CAMPAIGN_DIR" "${CV[3]}")
+  [imaging_features_file]=$(abs_from "$CAMPAIGN_DIR" "${CV[4]}") [annotation_boxes_file]=$(abs_from "$CAMPAIGN_DIR" "${CV[5]}")
+)
+C_IMAGE_ROOT=$(abs_from "$CAMPAIGN_DIR" "${CV[6]}")
+C_CHECKPOINTS=$(abs_from "$CAMPAIGN_DIR" "${CV[7]}")
+C_VALIDATION=$(abs_from "$CAMPAIGN_DIR" "${CV[8]}")
+C_SUMMARY=$(abs_from "$CAMPAIGN_DIR" "${CV[9]}")
+C_EMBEDDINGS=$(abs_from "$CAMPAIGN_DIR" "${CV[10]}")
+C_MASKS=$(abs_from "$CAMPAIGN_DIR" "${CV[11]}")
+
+EXTERNAL_ROOT=${EXTERNAL_ROOT:-$C_SCRATCH/external}
+STATE_DIR=${STATE_DIR:-$C_SCRATCH/pipeline}
+JOBS=$STATE_DIR/jobs.tsv
+COMPUTE_INTERNET=${COMPUTE_INTERNET:-0}
+[[ "$COMPUTE_INTERNET" == 0 || "$COMPUTE_INTERNET" == 1 ]] || fail 'COMPUTE_INTERNET must be 0 or 1'
+EXTCHECK_ALPHA=${EXTCHECK_ALPHA:-0.5}
+MRI_FOUNDATION_REPO=$(realpath -m -- "${MRI_FOUNDATION_REPO:-$ROOT/../mri_foundation}")
+DUKE_NIFTI=$EXTERNAL_ROOT/duke/nifti
+read -r -a CAMPAIGN_FILTERS <<< "${CAMPAIGN_RUNS:-}"
+
+# Run files the campaign submits (same selection rule as submit.sh).
+CAMPAIGN_FILES=()
+for f in "$CAMPAIGN_DIR"/[A-D][0-9][0-9]_*.conf; do
+  [[ -f "$f" ]] || continue
+  name=$(basename "$f" .conf) keep=true
+  if ((${#CAMPAIGN_FILTERS[@]})); then
+    keep=false; for p in "${CAMPAIGN_FILTERS[@]}"; do [[ $name == "$p"* ]] && keep=true; done
+  fi
+  [[ $keep == false ]] || CAMPAIGN_FILES+=("$f")
+done
+((${#CAMPAIGN_FILES[@]})) || fail "no campaign run files match CAMPAIGN_RUNS='${CAMPAIGN_RUNS:-}'"
+campaign_needs() { grep -l "$1" "${CAMPAIGN_FILES[@]}" >/dev/null 2>&1; }
+
+# ------------------------------------------------------------------------------------------------ helpers
+is_dry() { [[ "$DRY" == true ]]; }
+say() { printf '  %s\n' "$*"; }
+cmdline() { local s; printf -v s ' %q' "$@"; printf '%s' "${s# }"; }
+header() { printf '\n== %s ==\n' "$*"; }
+act() { # a login-node step with side effects: printed, executed unless dry run
+  if is_dry; then say "would run: $(cmdline "$@")"; return 0; fi
+  say "run: $(cmdline "$@")"
+  "$@" || fail "step failed: $(cmdline "$@") -- fix it and re-run pipeline.sh (finished steps are skipped)"
+}
+OUT=
+capture() { # a submission (or its own --dry-run, which submits nothing): output in OUT, shown indented
+  say "$(is_dry && echo 'dry run' || echo 'submit'): $(cmdline "$@")"
+  if ! OUT=$("$@" 2>&1); then
+    [[ -z "$OUT" ]] || printf '%s\n' "$OUT" | sed 's/^/    | /' >&2
+    fail "submission failed: $(cmdline "$@") -- nothing after it was submitted; re-run pipeline.sh to resume"
+  fi
+  [[ -z "$OUT" ]] || printf '%s\n' "$OUT" | cut -c1-230 | sed 's/^/    | /'   # long task argv lines shortened
+}
+slurm_id() { sed -n "s/^${1:-.*}Slurm ID \([0-9_]*\).*/\1/p" <<< "$OUT" | tail -n 1; }
+join_dep() { local out= d; for d in "$@"; do [[ -z "$d" ]] || out=${out:+$out,}$d; done; printf '%s' "$out"; }
+
+record() { # unit id
+  is_dry && return 0
+  mkdir -p -- "$STATE_DIR"
+  printf '%s\t%s\t%s\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$1" "$2" >> "$JOBS"
+}
+last_job() { [[ -f "$JOBS" ]] || return 0; awk -F'\t' -v u="$1" '$2 == u {id = $3} END {if (id != "") print id}' "$JOBS"; }
+units_like() { [[ -f "$JOBS" ]] || return 0; awk -F'\t' -v p="$1" 'index($2, p) == 1 {print $2}' "$JOBS" | sort -u; }
+job_active() { # id still known to squeue (pending/running)?
+  local out
+  [[ -n "${1:-}" ]] && command -v squeue >/dev/null 2>&1 || return 1
+  out=$(squeue -h -j "$1" -o %T 2>/dev/null) || return 1
+  grep -Eq 'PENDING|RUNNING|CONFIGURING|COMPLETING|SUSPENDED|REQUEUE|RESIZING' <<< "$out"   # -j also lists recently ended jobs
+}
+queued() { # unit -> id when its recorded job is still queued/running
+  local id; id=$(last_job "$1")
+  if job_active "$id"; then printf '%s' "$id"; fi
+}
+job_state() { # id -> comma list of Slurm states (sacct, else squeue), or 'unknown'
+  local id=$1 s=
+  [[ -n "$id" ]] || { printf -- '-'; return; }
+  if command -v sacct >/dev/null 2>&1; then
+    s=$(sacct -n -X -P -j "$id" -o State 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, -)
+  fi
+  if [[ -z "$s" ]] && command -v squeue >/dev/null 2>&1; then
+    s=$(squeue -h -j "$id" -o %T 2>/dev/null | sort -u | paste -sd, -)
+  fi
+  printf '%s' "${s:-unknown}"
+}
+placeholder() { if is_dry; then printf '@%s' "${1//[^A-Za-z0-9_.-]/_}"; fi; }   # dry-run stand-in for a job id
+
+with_token() { SYNAPSE=$SYNAPSE_TOKEN "$@"; }   # exported to this one login-node command only (not an argument)
+
+fetch_complete() { # dataset: meta/FETCHED.csv marks every file of configs/datasets/<ds>.files.csv present/fetched
+  local fetched=$EXTERNAL_ROOT/$1/meta/FETCHED.csv
+  [[ -f "$fetched" ]] || return 1
+  awk -F, 'NR == FNR {if (FNR > 1) need[$1] = 1; next}
+           FNR > 1 && ($4 == "present" || $4 == "fetched") {delete need[$1]}
+           END {for (k in need) exit 1}' "$ROOT/configs/datasets/$1.files.csv" "$fetched"
+}
+login_downloads() { [[ "$COMPUTE_INTERNET" == 0 || "$1" == mama_mia ]]; }
+
+# Generated controller configs (warm-up, external check) source a campaign run file and fix single values.
+# Relative PATHS are made absolute against the campaign directory, so the file may live in $STATE_DIR.
+GEN_DIR=
+init_gen_dir() { # called in the main shell (not in a $(...) subshell), before warmup/extcheck
+  [[ -z "$GEN_DIR" ]] || return 0
+  if is_dry; then GEN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pipeline-plan.XXXXXXXX"); trap 'rm -rf -- "$GEN_DIR"' EXIT
+  else GEN_DIR=$STATE_DIR/configs; mkdir -p -- "$GEN_DIR"; fi
+}
+gen_config() { # name run_file [bash lines...] -> path
+  local file=$GEN_DIR/$1.conf
+  {
+    printf '# Generated by pipeline.sh (%s); re-generated on every run. Source of truth: %s\n' "$(date +%F)" "$2"
+    printf 'source %q\n' "$2"
+    printf 'for _k in "${!PATHS[@]}"; do\n  _v=${PATHS[$_k]}\n'
+    printf '  [[ -z $_v || $_v == /* || $_v =~ ^[A-Za-z]:[/\\\\] ]] || PATHS[$_k]=%q/$_v\ndone\nunset _k _v\n' "$CAMPAIGN_DIR"
+    shift 2
+    printf '%s\n' "$@"
+  } > "$file"
+  printf '%s' "$file"
+}
+
+# ------------------------------------------------------------------------------------------------ MRI-CORE inputs
+EMBED_NEEDED=false SEG_NEEDED=false
+campaign_needs MRICORE_EMBEDDINGS && EMBED_NEEDED=true
+campaign_needs MRICORE_MASKS && SEG_NEEDED=true
+mricore_checkpoint() { # the MRI-CORE ViT-B checkpoint under either published name
+  local w=$MRI_FOUNDATION_REPO/pretrained_weights
+  if [[ -f "$w/mri_foundation.pth" ]]; then printf '%s' "$w/mri_foundation.pth"
+  elif [[ -f "$w/MRI_CORE_vitb.pth" ]]; then printf '%s' "$w/MRI_CORE_vitb.pth"; fi
+}
+mricore_todo() { # anything of the mricore stage left to submit?
+  { [[ $EMBED_NEEDED == true && ! -f "$C_EMBEDDINGS" ]] || [[ $SEG_NEEDED == true && ! -f "$C_MASKS" ]]; }
+}
+clone_mri_foundation() { # dir: public repo (docs/slurm.md); works when dir already holds pretrained_weights/
+  local tmp=$1.clone.$$
+  git clone --depth 1 "$MRI_FOUNDATION_GIT" "$tmp" && mkdir -p -- "$1" && cp -a -- "$tmp/." "$1/" && rm -rf -- "$tmp"
+}
+fetch_sam() { # file: SAM ViT-B (URL from the mri_foundation README), size-checked before it is used
+  mkdir -p -- "$(dirname -- "$1")"
+  curl -fL --retry 3 -o "$1.part" "$SAM_URL" || return 1
+  [[ "$(wc -c < "$1.part" | tr -d ' ')" == 375042383 ]] || { echo "unexpected size of $1.part (expected 375042383 bytes)" >&2; return 1; }
+  mv -- "$1.part" "$1"
+}
+BLOCKERS=()
+preflight() {
+  selected mricore && mricore_todo || return 0
+  [[ -n "$(mricore_checkpoint)" ]] && return 0
+  BLOCKERS+=("MRI-CORE checkpoint missing: $MRI_FOUNDATION_REPO/pretrained_weights/mri_foundation.pth (435,830,190 bytes).
+    It has no direct-download URL (Google Drive, linked in the mri_foundation README: $MRICORE_DRIVE).
+    Download it on your PC, then:  ssh <helios> mkdir -p $MRI_FOUNDATION_REPO/pretrained_weights
+                                   scp MRI_CORE_vitb.pth <helios>:$MRI_FOUNDATION_REPO/pretrained_weights/mri_foundation.pth
+    (the pipeline clones the repo and fetches the SAM weights around it), or leave out the MRI-CORE runs:
+    CAMPAIGN_RUNS='A01 B C01 D' bash pipeline.sh submit")
+}
+
+# ------------------------------------------------------------------------------------------------ stages
+DEP_DUKE= E_DEP= S_DEP= DEP_WARM= CAMPAIGN_SUMMARY=
+declare -A CAMPAIGN_VALIDATE=() EXT_COHORT=()
+
+stage_env() {
+  header "env: login-node checks (no Python)"
+  say "bash $BASH_VERSION; project $ROOT; campaign $CAMPAIGN_DIR (${#CAMPAIGN_FILES[@]} run files)"
+  say "EXTERNAL_ROOT=$EXTERNAL_ROOT  STATE_DIR=$STATE_DIR  COMPUTE_INTERNET=$COMPUTE_INTERNET"
+  if command -v sbatch >/dev/null 2>&1; then say 'sbatch: found'
+  elif is_dry; then say 'sbatch: NOT found (needed by submit)'
+  else fail 'sbatch is unavailable: run pipeline.sh on the Helios login node'; fi
+  command -v squeue >/dev/null 2>&1 || say 'squeue: not found (queued jobs cannot be detected: a re-run may submit them again)'
+  if git -C "$ROOT" rev-parse HEAD >/dev/null 2>&1; then
+    say "git $(git -C "$ROOT" rev-parse --short HEAD)"
+    [[ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ]] ||
+      say 'WARNING: uncommitted changes: queued jobs run src/ as it is when they START; do not edit while jobs are queued'
+  fi
+  [[ ! -d "$ROOT/runs/campaign" || -e "$ROOT/runs/campaign/FROZEN" ]] ||
+    say 'WARNING: runs/campaign has no FROZEN file: freeze v1 first (configs/campaign/README.md "Freezing v1 on Helios")'
+  bash "$ROOT/run_experiment.sh" --train --dry-run --config "$CAMPAIGN_DIR/B01_models.conf" > /dev/null ||
+    fail "campaign configuration check failed: bash run_experiment.sh --train --dry-run --config $CAMPAIGN_DIR/B01_models.conf"
+  say 'campaign base configuration passes the controller checks'
+  if compgen -G "$C_VENV/aarch64/runtime-*/.ready" > /dev/null; then say "compute environment ready: $C_VENV/aarch64/runtime-*"
+  else say "compute environment: built by the first compute job (warmup) under a lock in $C_VENV (needs package-index access from the node)"; fi
+}
+
+link_input() { # source dest: create dest -> source unless dest exists
+  local src=$1 dest=$2
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    if [[ -L "$dest" && "$(readlink -f -- "$dest")" != "$(readlink -f -- "$src")" ]]; then
+      say "kept existing link $dest -> $(readlink -- "$dest") (the pipeline would link $src)"
+    fi
+    return 0
+  fi
+  if is_dry; then say "would link $dest -> $src"; return 0; fi
+  [[ -e "$src" ]] || fail "$src is missing (did the Duke fetch fail?)"
+  mkdir -p -- "$(dirname -- "$dest")"
+  ln -s -- "$src" "$dest"
+  say "linked $dest -> $src"
+}
+
+stage_fetch() {
+  header "fetch: non-image files (external-fetch, login node with internet)"
+  local ds
+  for ds in duke "${EXT[@]+"${EXT[@]}"}"; do
+    if fetch_complete "$ds" && [[ $FORCE == false ]]; then say "$ds: done ($EXTERNAL_ROOT/$ds/meta/FETCHED.csv)"; continue; fi
+    if [[ "$ds" == mama_mia ]]; then with_token act env DATASET=mama_mia EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" fetch
+    else act env DATASET="$ds" EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" fetch; fi
+  done
+  local key
+  for key in clinical_features_file metadata_file imaging_features_file annotation_boxes_file; do
+    link_input "$EXTERNAL_ROOT/duke/meta/$(basename -- "${DUKE_INPUT[$key]}")" "${DUKE_INPUT[$key]}"
+  done
+}
+
+stage_duke() {
+  header "duke: Duke images (select -> check -> download -> convert; restores _conversion sidecars)"
+  local report=$C_IMAGE_ROOT/_conversion/conversion_report.csv id
+  if [[ -f "$report" && $FORCE == false ]]; then say "done: $report"; return 0; fi
+  id=$(queued duke.convert)
+  if [[ -n "$id" ]]; then say "queued: convert job $id"; DEP_DUKE=afterany:$id; return 0; fi
+  if [[ -e "$C_IMAGE_ROOT" || -L "$C_IMAGE_ROOT" ]]; then
+    [[ -L "$C_IMAGE_ROOT" && "$(readlink -f -- "$C_IMAGE_ROOT")" == "$(readlink -f -- "$DUKE_NIFTI")" ]] ||
+      fail "$C_IMAGE_ROOT exists but is not a link to $DUKE_NIFTI and has no $report.
+  The campaign needs converter sidecars (box_convention=tcia, docs/imaging.md section 4). Either remove it
+  (rm $C_IMAGE_ROOT) so the pipeline converts Duke into $DUKE_NIFTI and links it, or re-run the conversion
+  for that tree by hand (docs/imaging.md section 4) and re-run pipeline.sh."
+  elif is_dry; then say "would link $C_IMAGE_ROOT -> $DUKE_NIFTI"
+  else mkdir -p -- "$DUKE_NIFTI" "$(dirname -- "$C_IMAGE_ROOT")"; ln -s -- "$DUKE_NIFTI" "$C_IMAGE_ROOT"; say "linked $C_IMAGE_ROOT -> $DUKE_NIFTI"; fi
+  local from=select s
+  if login_downloads duke; then
+    for s in select check download; do act env DATASET=duke STAGE=$s EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" run; done
+    from=convert
+  fi
+  local -a dry=(); is_dry && dry=(--dry-run)
+  capture env DATASET=duke FROM_STAGE=$from EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
+  id=$(slurm_id 'convert: '); id=${id:-$(placeholder duke.convert)}
+  [[ -n "$id" ]] || fail 'no convert job id in the prepare_external.slurm output'
+  record duke.convert "$id"; DEP_DUKE=afterany:$id
+}
+
+stage_mricore() {
+  header "mricore: MRI-CORE embeddings + segmentation (GPU jobs)"
+  if [[ $EMBED_NEEDED == false && $SEG_NEEDED == false ]]; then say 'not used by the selected campaign runs'; return 0; fi
+  local id args=() repo=$MRI_FOUNDATION_REPO ckpt
+  if [[ $EMBED_NEEDED == true && -f "$C_EMBEDDINGS" ]]; then say "embeddings done: $C_EMBEDDINGS"; fi
+  if [[ $SEG_NEEDED == true && -f "$C_MASKS" ]]; then say "masks done: $C_MASKS"; fi
+  id=$(queued mricore.embed); [[ -z "$id" ]] || { say "queued: embeddings job $id"; E_DEP=afterok:$id; args+=("--embed-dep=$E_DEP"); }
+  id=$(queued mricore.seg); [[ -z "$id" ]] || { say "queued: segmentation job $id"; S_DEP=afterok:$id; args+=("--seg-dep=$S_DEP"); }
+  # anything left that is neither present nor queued?
+  if ! { [[ $EMBED_NEEDED == true && ! -f "$C_EMBEDDINGS" && -z "$E_DEP" ]] ||
+         [[ $SEG_NEEDED == true && ! -f "$C_MASKS" && -z "$S_DEP" ]]; }; then return 0; fi
+  # External, git-ignored inputs: the public repo and SAM weights are fetched here; the MRI-CORE checkpoint is not
+  # (Google Drive only; preflight stops before anything is submitted when it is missing).
+  if [[ ! -f "$repo/models/sam/__init__.py" ]]; then
+    say "mri_foundation checkout missing: git clone --depth 1 $MRI_FOUNDATION_GIT"; act clone_mri_foundation "$repo"
+  fi
+  if [[ ! -f "$repo/pretrained_weights/sam_vit_b_01ec64.pth" ]]; then
+    say "SAM ViT-B weights missing (375 MB): $SAM_URL"; act fetch_sam "$repo/pretrained_weights/sam_vit_b_01ec64.pth"
+  fi
+  ckpt=$(mricore_checkpoint)
+  if [[ -z "$ckpt" ]]; then is_dry || fail 'MRI-CORE checkpoint missing (see the preflight message)'; ckpt=$repo/pretrained_weights/mri_foundation.pth; fi
+  if [[ "$ckpt" == */MRI_CORE_vitb.pth && $SEG_NEEDED == true ]]; then   # segment_mri_core.slurm expects this name
+    act ln -s MRI_CORE_vitb.pth "$repo/pretrained_weights/mri_foundation.pth"
+  fi
+  [[ -z "$DEP_DUKE" ]] || args+=("--after=$DEP_DUKE")
+  is_dry && args+=(--dry-run)
+  OUT=
+  if is_dry && [[ ! -f "$repo/models/sam/__init__.py" || ! -f "$repo/pretrained_weights/sam_vit_b_01ec64.pth" ||
+                 ! -f "$repo/pretrained_weights/mri_foundation.pth" ]]; then
+    say "would run: $(cmdline env MRICORE_REPO="$repo" CHECKPOINT="$ckpt" MRI_FOUNDATION_REPO="$repo" bash "$CAMPAIGN_DIR/submit.sh" --prereqs-only "${args[@]}" ${CAMPAIGN_FILTERS[@]+"${CAMPAIGN_FILTERS[@]}"})"
+  else
+    capture env MRICORE_REPO="$repo" CHECKPOINT="$ckpt" MRI_FOUNDATION_REPO="$repo" \
+      bash "$CAMPAIGN_DIR/submit.sh" --prereqs-only "${args[@]}" ${CAMPAIGN_FILTERS[@]+"${CAMPAIGN_FILTERS[@]}"}
+  fi
+  id=$(slurm_id 'MRI-CORE embeddings: ')
+  if [[ -n "$id" ]]; then record mricore.embed "$id"; E_DEP=afterok:$id
+  elif is_dry && [[ $EMBED_NEEDED == true && ! -f "$C_EMBEDDINGS" && -z "$E_DEP" ]]; then E_DEP=afterok:$(placeholder mricore.embed); fi
+  id=$(slurm_id 'MRI-CORE segmentation: ')
+  if [[ -n "$id" ]]; then record mricore.seg "$id"; S_DEP=afterok:$id
+  elif is_dry && [[ $SEG_NEEDED == true && ! -f "$C_MASKS" && -z "$S_DEP" ]]; then S_DEP=afterok:$(placeholder mricore.seg); fi
+}
+
+stage_warmup() {
+  header "warmup: compute environment + image cache, once (run_experiment.sh --prepare, first B01 row)"
+  local id cfg
+  if compgen -G "$C_CHECKPOINTS/_prepare/*/prepare_manifest.json" > /dev/null && [[ $FORCE == false ]]; then
+    say "done: $C_CHECKPOINTS/_prepare/*/prepare_manifest.json"; return 0
+  fi
+  id=$(queued warmup); if [[ -n "$id" ]]; then say "queued: job $id"; DEP_WARM=afterok:$id; return 0; fi
+  cfg=$(gen_config warmup "$CAMPAIGN_DIR/B01_models.conf" 'MAX_JOBS=1   # first training row only: one cache warm-up')
+  local -a cmd=(bash "$ROOT/run_experiment.sh" --prepare --config "$cfg")
+  [[ -z "$DEP_DUKE" ]] || cmd+=(--dependency "$DEP_DUKE")
+  is_dry && cmd+=(--dry-run)
+  capture "${cmd[@]}"
+  id=$(slurm_id); id=${id:-$(placeholder warmup)}
+  [[ -n "$id" ]] || fail 'no job id from run_experiment.sh --prepare'
+  record warmup "$id"; DEP_WARM=afterok:$id
+}
+
+stage_campaign() {
+  header "campaign: train -> validate per run file -> summarize + paper (configs/campaign/submit.sh)"
+  local id unit name t v
+  if [[ -f "$C_SUMMARY/ranked_configurations.csv" && $FORCE == false ]]; then
+    say "done: $C_SUMMARY/ranked_configurations.csv (status shows per-run results; --only campaign --force resubmits)"
+    return 0
+  fi
+  id=$(queued campaign.summarize)
+  if [[ -n "$id" ]]; then
+    say "queued: summarize job $id (train/validate jobs of that submission reused)"
+    CAMPAIGN_SUMMARY=$id
+    while IFS= read -r unit; do   # only validations still queued: a dependency on a purged job id is rejected
+      id=$(queued "$unit"); [[ -z "$id" ]] || CAMPAIGN_VALIDATE[${unit#campaign.validate.}]=$id
+    done < <(units_like campaign.validate.)
+    return 0
+  fi
+  local -a cmd=(bash "$CAMPAIGN_DIR/submit.sh")
+  if is_dry; then   # MRI-CORE outputs neither present nor queued: submit.sh submits them itself (and checks inputs then)
+    if [[ $EMBED_NEEDED == true && ! -f "$C_EMBEDDINGS" && -z "$E_DEP" ]]; then
+      E_DEP=afterok:$(placeholder submit.sh.embed); say 'note: MRI-CORE embeddings missing and not queued: submit.sh would submit them'
+    fi
+    if [[ $SEG_NEEDED == true && ! -f "$C_MASKS" && -z "$S_DEP" ]]; then
+      S_DEP=afterok:$(placeholder submit.sh.seg); say 'note: MRI-CORE masks missing and not queued: submit.sh would submit the segmentation'
+    fi
+  fi
+  [[ -z "$DEP_WARM" ]] || cmd+=("--after=$DEP_WARM")
+  [[ -z "$E_DEP" ]] || cmd+=("--embed-dep=$E_DEP")
+  [[ -z "$S_DEP" ]] || cmd+=("--seg-dep=$S_DEP")
+  is_dry && cmd+=(--dry-run)
+  capture env MRICORE_REPO="$MRI_FOUNDATION_REPO" MRI_FOUNDATION_REPO="$MRI_FOUNDATION_REPO" \
+    CHECKPOINT="$(mricore_checkpoint)" "${cmd[@]}" ${CAMPAIGN_FILTERS[@]+"${CAMPAIGN_FILTERS[@]}"}
+  if is_dry; then
+    for f in "${CAMPAIGN_FILES[@]}"; do name=$(basename "$f" .conf); CAMPAIGN_VALIDATE[$name]=$(placeholder "campaign.validate.$name"); done
+    CAMPAIGN_SUMMARY=$(placeholder campaign.summarize); return 0
+  fi
+  while read -r name t v; do
+    record "campaign.train.$name" "$t"; record "campaign.validate.$name" "$v"; CAMPAIGN_VALIDATE[$name]=$v
+  done < <(awk '$2 == "train" && $4 == "->" && $5 == "validate" {print $1, $3, $6}' <<< "$OUT")
+  id=$(slurm_id 'summarize.*: ')
+  [[ -n "$id" ]] || fail 'no summarize job id in the submit.sh output'
+  record campaign.summarize "$id"; CAMPAIGN_SUMMARY=$id
+}
+
+stage_external() {
+  header "external: external cohorts -> <EXTERNAL_ROOT>/<dataset>/cohort.csv (prepare_external.slurm)"
+  [[ $MAMA_SKIPPED == false ]] || say 'mama_mia: SKIPPED: $SYNAPSE is not set (export SYNAPSE=<token> in this shell to include it)'
+  ((${#EXT[@]})) || { say 'no external dataset selected'; return 0; }
+  local ds id from s
+  for ds in "${EXT[@]}"; do
+    if [[ -f "$EXTERNAL_ROOT/$ds/cohort.csv" && $FORCE == false ]]; then say "$ds: done ($EXTERNAL_ROOT/$ds/cohort.csv)"; continue; fi
+    id=$(queued "ext.$ds.cohort"); if [[ -n "$id" ]]; then say "$ds: queued: cohort job $id"; EXT_COHORT[$ds]=$id; continue; fi
+    from=select
+    if login_downloads "$ds"; then
+      for s in select check download; do
+        if [[ "$ds" == mama_mia ]]; then with_token act env DATASET=$ds STAGE=$s EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" run
+        else act env DATASET=$ds STAGE=$s EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" run; fi
+      done
+      from=convert
+    fi
+    local -a dry=(); is_dry && dry=(--dry-run)
+    capture env DATASET="$ds" FROM_STAGE=$from EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
+    id=$(slurm_id 'cohort: '); id=${id:-$(placeholder "ext.$ds.cohort")}
+    [[ -n "$id" ]] || fail "$ds: no cohort job id in the prepare_external.slurm output"
+    record "ext.$ds.cohort" "$id"; EXT_COHORT[$ds]=$id
+  done
+}
+
+run_file() { # prefix -> the one campaign run file it names
+  local -a hits=()
+  for f in "$CAMPAIGN_DIR"/[A-D][0-9][0-9]_*.conf; do [[ "$(basename "$f" .conf)" == "$1"* ]] && hits+=("$f"); done
+  ((${#hits[@]} == 1)) || fail "--runs: '$1' must name exactly one run file in $CAMPAIGN_DIR (matches: ${#hits[@]})"
+  printf '%s' "${hits[0]}"
+}
+ext_done() { # run_name dataset key=value... -> a COMPLETE external evaluation of that run exists
+  local name=$1 ds=$2 dir kv ok; shift 2
+  for dir in "$C_VALIDATION"/*/ext-"$ds"-*/; do
+    [[ -f "$dir/COMPLETE" && -f "$dir/validation_config.json" ]] || continue
+    grep -q "\"experiment_id\": \"$name\"" "$dir/validation_config.json" || continue
+    ok=true
+    for kv in "$@"; do grep -Eq "\"${kv%%=*}\": \"?${kv#*=}\"?,?\$" "$dir/validation_config.json" || ok=false; done
+    [[ $ok == false ]] || return 0
+  done
+  return 1
+}
+
+stage_extcheck() {
+  header "extcheck: Duke trainings applied to the external cohorts (validate --external_cohort_file), then summarize"
+  local -a specs=() kvs=() cohorts=() todo=() lines=() ids=() deps=()
+  local spec name file ds id unit kv cfg cohort_ids new_checks=false
+  IFS=, read -r -a specs <<< "$runs"
+  for spec in "${specs[@]}"; do
+    IFS=: read -r -a kvs <<< "$spec"; name=${kvs[0]}; kvs=("${kvs[@]:1}")
+    file=$(run_file "$name"); name=$(basename "$file" .conf)
+    unit=extcheck.$(printf '%s' "$spec" | tr -c 'A-Za-z0-9_.=-' '_')
+    id=$(queued "$unit"); if [[ -n "$id" ]]; then say "$spec: queued: job $id"; ids+=("$id"); continue; fi
+    todo=() cohort_ids=
+    for ds in "${EXT[@]+"${EXT[@]}"}"; do
+      if ext_done "$name" "$ds" ${kvs[@]+"${kvs[@]}"} && [[ $FORCE == false ]]; then say "$spec on $ds: done"; continue; fi
+      if [[ -f "$EXTERNAL_ROOT/$ds/cohort.csv" || -n "${EXT_COHORT[$ds]:-}" ]]; then todo+=("$ds")
+        [[ -z "${EXT_COHORT[$ds]:-}" ]] || cohort_ids+=:${EXT_COHORT[$ds]}
+      else say "$spec on $ds: no cohort.csv and no cohort job (run the external stage first)"; fi
+    done
+    ((${#todo[@]})) || continue
+    cohorts=(); for ds in "${todo[@]}"; do cohorts+=("$EXTERNAL_ROOT/$ds/cohort.csv"); done
+    lines=("unset 'VALIDATE_GRID[fusion_alpha]'; VALIDATE[fusion_alpha]=$EXTCHECK_ALPHA   # image branch only")
+    for kv in ${kvs[@]+"${kvs[@]}"}; do
+      lines+=("if [[ -n \${TRAIN[${kv%%=*}]+x} || -n \${TRAIN_GRID[${kv%%=*}]+x} ]]; then unset 'TRAIN_GRID[${kv%%=*}]'; TRAIN[${kv%%=*}]=$(printf '%q' "${kv#*=}")
+else unset 'VALIDATE_GRID[${kv%%=*}]'; VALIDATE[${kv%%=*}]=$(printf '%q' "${kv#*=}"); fi")
+    done
+    if ((${#cohorts[@]} == 1)); then lines+=("VALIDATE[external_cohort_file]=$(printf '%q' "${cohorts[0]}")")
+    else lines+=("VALIDATE_GRID[external_cohort_file]=$(IFS='|'; printf '%q' "${cohorts[*]}")"); fi
+    cfg=$(gen_config "${unit//./-}" "$file" "${lines[@]}")
+    deps=()
+    [[ -z "${CAMPAIGN_VALIDATE[$name]:-}" ]] || deps+=("afterany:${CAMPAIGN_VALIDATE[$name]}")
+    [[ -z "$cohort_ids" ]] || deps+=("afterany${cohort_ids}")
+    local -a cmd=(bash "$ROOT/run_experiment.sh" --validate --config "$cfg")
+    ((${#deps[@]} == 0)) || cmd+=(--dependency "$(join_dep "${deps[@]}")")
+    is_dry && cmd+=(--dry-run)
+    say "$spec on ${todo[*]}"
+    capture "${cmd[@]}"
+    id=$(slurm_id); id=${id:-$(placeholder "$unit")}
+    [[ -n "$id" ]] || fail "$spec: no job id from run_experiment.sh --validate"
+    record "$unit" "$id"; ids+=("$id"); new_checks=true
+  done
+  ((${#ids[@]})) || { say 'nothing to check'; return 0; }
+  # Final summary: the campaign summary + external_evaluations.csv and the paper's external table.
+  id=$(queued final.summarize)
+  if [[ -n "$id" && $new_checks == false ]]; then say "final summarize queued: job $id"; return 0; fi
+  local -a cmd=(bash "$ROOT/run_experiment.sh" --summarize --config "$CAMPAIGN_DIR/B01_models.conf"
+                --dependency "afterany:$(IFS=:; printf '%s' "${ids[*]}")${CAMPAIGN_SUMMARY:+:$CAMPAIGN_SUMMARY}")
+  is_dry && cmd+=(--dry-run)
+  capture "${cmd[@]}"
+  id=$(slurm_id); [[ -n "$id" ]] && record final.summarize "$id"
+  return 0
+}
+
+adopt_queued() { # dependencies of stages that are not selected this time: jobs still queued from earlier runs
+  local id unit ds
+  selected duke || { id=$(queued duke.convert); [[ -z "$id" ]] || DEP_DUKE=afterany:$id; }
+  selected mricore || {
+    id=$(queued mricore.embed); [[ -z "$id" ]] || E_DEP=afterok:$id
+    id=$(queued mricore.seg); [[ -z "$id" ]] || S_DEP=afterok:$id
+  }
+  selected warmup || { id=$(queued warmup); [[ -z "$id" ]] || DEP_WARM=afterok:$id; }
+  selected campaign || {
+    CAMPAIGN_SUMMARY=$(queued campaign.summarize)
+    while IFS= read -r unit; do
+      id=$(queued "$unit"); [[ -z "$id" ]] || CAMPAIGN_VALIDATE[${unit#campaign.validate.}]=$id
+    done < <(units_like campaign.validate.)
+  }
+  selected external || for ds in "${EXT[@]+"${EXT[@]}"}"; do id=$(queued "ext.$ds.cohort"); [[ -z "$id" ]] || EXT_COHORT[$ds]=$id; done
+  return 0
+}
+
+# ------------------------------------------------------------------------------------------------ status (read-only)
+count() { local n=0 p; for p in "$@"; do [[ -e "$p" ]] && n=$((n + 1)); done; printf '%s' "$n"; }
+rows() { [[ -f "$1" ]] && printf '%s' $(($(wc -l < "$1") - 1)) || printf -- '-'; }
+jobline() { local id; id=$(last_job "$1"); [[ -z "$id" ]] || printf 'job %s %s' "$id" "$(job_state "$id")"; }
+show() { printf '  %-10s %-14s %-38s %s\n' "$1" "$2" "$3" "$4"; }
+
+do_status() {
+  printf 'pipeline status (read-only; state %s)\n' "$JOBS"
+  show STAGE ITEM RESULT JOB
+  local ds f n failed
+  for ds in duke "${EXT[@]+"${EXT[@]}"}"; do
+    fetch_complete "$ds" && f=complete || f=$([[ -f "$EXTERNAL_ROOT/$ds/meta/FETCHED.csv" ]] && echo incomplete || echo missing)
+    show fetch "$ds" "meta/FETCHED.csv: $f" ''
+  done
+  [[ $MAMA_SKIPPED == false ]] || show fetch mama_mia 'skipped ($SYNAPSE not set)' ''
+  f=$C_IMAGE_ROOT/_conversion/conversion_report.csv
+  if [[ -f "$f" ]]; then
+    failed=$(awk -F, 'NR == 1 {for (i = 1; i <= NF; i++) if ($i == "status") c = i; next} c && $c != "converted" && $c != "skipped_existing" {n++} END {print n + 0}' "$f")
+    show duke images "$(rows "$f") series, $failed not converted" "$(jobline duke.convert)"
+  else show duke images 'not converted' "$(jobline duke.convert)"; fi
+  [[ $EMBED_NEEDED == false ]] || show mricore embeddings "$([[ -f "$C_EMBEDDINGS" ]] && echo "$(rows "$C_EMBEDDINGS") studies" || echo missing)" "$(jobline mricore.embed)"
+  [[ $SEG_NEEDED == false ]] || show mricore masks "$([[ -f "$C_MASKS" ]] && echo "$(rows "$C_MASKS") masks" || echo missing)" "$(jobline mricore.seg)"
+  n=$(count "$C_CHECKPOINTS"/_prepare/*/prepare_manifest.json)
+  show warmup cache "$([[ $n -gt 0 ]] && echo done || echo missing)" "$(jobline warmup)"
+  show campaign folds "$(count "$C_CHECKPOINTS"/tr-*/fold_*/COMPLETE) complete training folds" ''
+  show campaign evaluations "$(count "$C_VALIDATION"/tr-*/ev-*/COMPLETE) complete Duke evaluations" ''
+  show campaign summary "$([[ -f "$C_SUMMARY/ranked_configurations.csv" ]] && echo present || echo missing)" "$(jobline campaign.summarize)"
+  local unit id state bad=0
+  while IFS= read -r unit; do
+    id=$(last_job "$unit"); state=$(job_state "$id")
+    [[ "$state" != *FAIL* && "$state" != *TIMEOUT* && "$state" != *CANCEL* && "$state" != *OUT_OF_ME* ]] || { show campaign "${unit#campaign.}" FAILED "job $id $state"; bad=$((bad + 1)); }
+  done < <(units_like campaign.train.; units_like campaign.validate.)
+  ((bad)) || show campaign jobs 'no failed train/validate job recorded' ''
+  for ds in "${EXT[@]+"${EXT[@]}"}"; do
+    f=$EXTERNAL_ROOT/$ds/cohort.csv
+    show external "$ds" "$([[ -f "$f" ]] && echo "cohort.csv: $(rows "$f") studies" || echo 'cohort.csv missing')" "$(jobline "ext.$ds.cohort")"
+    show extcheck "$ds" "$(count "$C_VALIDATION"/*/ext-"$ds"-*/COMPLETE) complete external evaluations" ''
+  done
+  while IFS= read -r unit; do show extcheck "${unit#extcheck.}" '' "$(jobline "$unit")"; done < <(units_like extcheck.)
+  show summary external "$([[ -f "$C_SUMMARY/external_evaluations.csv" ]] && echo 'external_evaluations.csv present' || echo 'no external table yet')" "$(jobline final.summarize)"
+}
+
+# ------------------------------------------------------------------------------------------------ main
+if [[ "$command" == status ]]; then do_status; exit 0; fi
+
+printf 'pipeline %s%s: stages %s; datasets duke %s\n' "$command" "$(is_dry && [[ $command != plan ]] && echo ' --dry-run')" \
+  "${SELECTED[*]}" "${EXT[*]-}"
+[[ $MAMA_SKIPPED == false ]] || printf 'mama_mia: skipped: $SYNAPSE is not set (export SYNAPSE=<token> in this interactive shell to include it)\n'
+preflight
+if ((${#BLOCKERS[@]})); then
+  printf 'BLOCKED (nothing was started):\n'; printf '  %s\n' "${BLOCKERS[@]}"
+  is_dry || exit 2
+fi
+if ! is_dry && [[ -z "${TMUX:-}${STY:-}" ]]; then
+  for ds in duke "${EXT[@]+"${EXT[@]}"}"; do
+    if login_downloads "$ds" && { selected duke || selected external; }; then
+      printf 'NOTE: downloads run on this login node and can take many hours (Duke ~100 GB): use tmux; a re-run resumes.\n'
+      break
+    fi
+  done
+fi
+adopt_queued
+if selected warmup || selected extcheck; then init_gen_dir; fi
+for s in "${STAGES[@]}"; do if selected "$s"; then "stage_$s"; fi; done
+printf '\npipeline %s finished.%s\n' "$command" "$(is_dry && echo ' Nothing was changed.' || echo ' bash pipeline.sh status shows progress; re-run submit to resume.')"

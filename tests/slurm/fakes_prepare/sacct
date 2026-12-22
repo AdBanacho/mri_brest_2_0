@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Fake sacct for pipeline.sh status: `sacct -n -X -P -j <id> -o State` prints the state given for <id> in
+# $FAKE_SACCT_STATES (lines "<id> <STATE>"), else COMPLETED.
+set -euo pipefail
+id=
+while (($#)); do case "$1" in -j) id=$2; shift 2;; *) shift;; esac; done
+state=$(awk -v id="$id" '$1 == id {print $2; exit}' "${FAKE_SACCT_STATES:-/dev/null}")
+echo "${state:-COMPLETED}"

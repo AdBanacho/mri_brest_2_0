@@ -23,6 +23,7 @@ Usage: bash segment_mri_core.slurm [options] [-- extra segment-mri-core argument
                          else <project>/../mri_foundation)
   --output-dir DIR       default: directory of PATHS[mask_manifest_file]
   --time HH:MM:SS        Slurm time limit (default 12:00:00)
+  --dependency SPEC      Slurm dependency of the job (e.g. afterany:123; used by pipeline.sh)
   --dry-run              check inputs and print the sbatch and python commands; submit nothing
   --local                run here instead of submitting (same environment setup)
 Extra arguments after -- go to segment-mri-core and override the defaults
@@ -32,14 +33,14 @@ HELP
 
 SELF=$(realpath -- "${BASH_SOURCE[0]}")
 PROJECT_ROOT=$(dirname -- "$SELF")
-config= repo=${MRI_FOUNDATION_REPO:-} out_dir= time_limit=12:00:00 dry_run=false local_mode=false job_mode=false
+config= repo=${MRI_FOUNDATION_REPO:-} out_dir= time_limit=12:00:00 dependency= dry_run=false local_mode=false job_mode=false
 extra=()
 while (($#)); do
   case "$1" in
-    --config|--mri-foundation|--output-dir|--time|--project-root)
+    --config|--mri-foundation|--output-dir|--time|--dependency|--project-root)
       (($# >= 2)) || fail "$1 needs a value"
       case "$1" in
-        --config) config=$2;; --mri-foundation) repo=$2;; --output-dir) out_dir=$2;; --time) time_limit=$2;;
+        --config) config=$2;; --mri-foundation) repo=$2;; --output-dir) out_dir=$2;; --time) time_limit=$2;; --dependency) dependency=$2;;
         --project-root) PROJECT_ROOT=$(realpath -e -- "$2") || fail "Project root not found: $2";;
       esac
       shift 2;;
@@ -192,6 +193,7 @@ SBATCH=(sbatch --parsable --job-name=mricore_seg --nodes=1 --ntasks=1 --cpus-per
   "--time=$time_limit" --gres=gpu:1 "--chdir=$PROJECT_ROOT"
   "--output=$out_dir/slurm-%j.out" "--error=$out_dir/slurm-%j.err")
 for key in account partition; do [[ -z "${JOB_TRAIN[$key]:-}" ]] || SBATCH+=("--$key=${JOB_TRAIN[$key]}"); done
+[[ -z "$dependency" ]] || SBATCH+=("--dependency=$dependency")
 ARGS=("$SELF" --job --project-root "$PROJECT_ROOT" --config "$config" --mri-foundation "$repo" --output-dir "$out_dir"
   --time "$time_limit" -- "${extra[@]}")
 if [[ "$dry_run" == true ]]; then

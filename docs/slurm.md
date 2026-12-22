@@ -6,6 +6,52 @@ task** (compute node: prepares Python and runs `python -m mribreast <stage>`).
 Requirements on the submitting host: Bash >= 4.3 (4.4+ recommended), GNU coreutils
 (`realpath`, `sha256sum`, `mktemp`, `sort`), `awk`, `sed`; `sbatch` for submission.
 
+## One entry point: `pipeline.sh` (added 2026-12-22; fake-Slurm tested only, not yet run on Helios)
+
+On the Helios **login node**, in the project checkout, inside `tmux`:
+
+```bash
+bash pipeline.sh plan       # every stage: done / queued / what it would run. Changes nothing
+bash pipeline.sh submit     # runs or submits every stage that is not done. Re-run it to resume
+bash pipeline.sh status     # read-only: outputs, recorded jobs, sacct states (failed jobs listed)
+export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (skipped without it)
+```
+
+| Stage | What | Where | After | Skipped when |
+|---|---|---|---|---|
+| `env` | Bash/sbatch, checkout state, `run_experiment.sh --dry-run` on the campaign base | login node (no Python) | | never (read-only) |
+| `fetch` | `prepare_external.slurm fetch` for Duke + datasets; links `data/duke/*.xlsx` to `<EXTERNAL_ROOT>/duke/meta` | login node | | `meta/FETCHED.csv` lists every file as present |
+| `duke` | Duke select/check/download, then `convert` (writes the `_conversion` sidecars `box_convention=tcia` needs); links `data/duke/nifti` to `<EXTERNAL_ROOT>/duke/nifti` | download: login node (`COMPUTE_INTERNET=0`, default) or CPU jobs (`=1`); convert: CPU job | fetch | `data/duke/nifti/_conversion/conversion_report.csv` exists |
+| `mricore` | `configs/campaign/submit.sh --prereqs-only`: MRI-CORE embeddings + segmentation. Clones the `mri_foundation` repo and fetches the SAM weights if missing | GPU jobs | duke convert (`afterany`) | embeddings CSV / mask manifest exist, or not used by the selected runs |
+| `warmup` | `run_experiment.sh --prepare` for the first B01 row: builds the compute venv and the image cache once | CPU job (GH200 partition, as `JOB_PREPARE`) | duke convert (`afterany`) | a `_prepare/*/prepare_manifest.json` exists |
+| `campaign` | `configs/campaign/submit.sh`: train -> validate per run file -> one summarize (+ `paper`) | GPU jobs | warmup (`afterok`), MRI-CORE (`afterok`, runs that use it) | `runs/campaign_v2/summary/ranked_configurations.csv` exists |
+| `external` | `prepare_external.slurm` per dataset -> `cohort.csv` | download as `duke`; MAMA-MIA download always on the login node | fetch | `<EXTERNAL_ROOT>/<ds>/cohort.csv` exists |
+| `extcheck` | `validate --external_cohort_file` for `--runs` (default `B01_models:mri_model=densenet121`), then a final summarize with the external table | GPU jobs | that run's Duke validation + cohort jobs (`afterany`) | a `COMPLETE` `ext-<ds>-*` evaluation of that run exists |
+
+* **Resume.** Every stage is skipped from its outputs. Job ids are recorded in `$STATE_DIR/jobs.tsv` (default
+  `<SCRATCH>/pipeline`); a recorded job still in `squeue` is reused as the dependency, never submitted twice.
+  `--force` ignores finished outputs (queued jobs are still reused). `--from STAGE` / `--only a,b` select stages;
+  dependencies on stages left out come from their still-queued jobs.
+* **Options:** `--datasets duke,ispy2,tcga_breast,mama_mia` (Duke is always prepared), `--runs B01:mri_model=densenet121,...`
+  (run-file prefix + `key=value` fixes), `--campaign DIR`, `--dry-run` (= `plan`). Settings (environment):
+  `EXTERNAL_ROOT`, `STATE_DIR`, `COMPUTE_INTERNET`, `ACCOUNT`/`PARTITION` (CPU jobs of `prepare_external.slurm`),
+  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `EXTCHECK_ALPHA`. Paths, GPU accounts
+  and resources come from `configs/campaign/base.conf` and the existing scripts.
+* **Order.** `external` runs after `campaign` so that, with login-node downloads, the GPU work is queued before the
+  external downloads start.
+* **Must exist on Helios beforehand:** the checkout, Slurm, `module load ML-bundle`, and the MRI-CORE checkpoint
+  `<MRI_FOUNDATION_REPO>/pretrained_weights/mri_foundation.pth` (Google Drive only, linked in the `mri_foundation`
+  README: copy it with `scp`; `submit` stops before starting anything when it is missing and a selected run needs it).
+  Everything else is fetched: non-image files (`external-fetch`), images (NBIA/Synapse), the `mri_foundation` repo
+  (git clone), the SAM ViT-B weights (from the URL in that repo's README). The compute venv is built by the first
+  job and needs package-index access from the compute node.
+* **Durations (from the docs above, not measured end to end):** Duke images ~85-104 GB, I-SPY2 pilot 14.9 GB, TCGA
+  16.1 GB, MAMA-MIA 2.7 GB (download time on Helios unmeasured); one full 3D training ~8-10 h (GH200 smoke run
+  estimate); validation 1-3 min per task.
+* **`data/duke/nifti`** must be missing (the pipeline links it) or already link to `<EXTERNAL_ROOT>/duke/nifti`. An
+  existing link to the legacy `tciaNifti` store without sidecars is refused with instructions (remove the link).
+  Scratch is purged periodically: copy what you keep.
+
 ## Usage
 
 ```bash
@@ -266,7 +312,7 @@ bash segment_mri_core.slurm                                 # full cohort (defau
 ```
 
 Options: `--config FILE`, `--mri-foundation DIR` (or `MRI_FOUNDATION_REPO`), `--output-dir DIR`,
-`--time`, `--local`. Arguments after `--` go to `segment-mri-core` and override the defaults
+`--time`, `--dependency SPEC` (Slurm dependency; used by `pipeline.sh`), `--local`. Arguments after `--` go to `segment-mri-core` and override the defaults
 (`--weights mri_core --device cuda --batch_size 16 --previews 50`). The log is
 `<output_dir>/slurm-<jobid>.out`. Inspect `previews/*.png` after the smoke run (this also checks the box
 axis convention). The job is resumable: resubmitting it skips finished studies with the same settings.

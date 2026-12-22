@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Fake sbatch for prepare_external.slurm: like fakes/sbatch (argv one per line, increasing job ids) and also
-# appends whether $SYNAPSE reached the sbatch environment (it must never: the token stays on the login node).
+# Fake sbatch for prepare_external.slurm / pipeline.sh: like fakes/sbatch (argv one per line, increasing job ids) and
+# also appends whether $SYNAPSE reached the sbatch environment (it must never: the token stays on the login node).
+# Each call's argv is also kept as <FAKE_SBATCH_LOG>.job<id>, so tests can check one job's dependency.
 set -euo pipefail
 printf '%s\n' "$@" > "${FAKE_SBATCH_LOG:?}"
 printf '%s\n' "$@" >> "$FAKE_SBATCH_LOG.all"
@@ -8,4 +9,5 @@ printf 'SYNAPSE=%s\n' "${SYNAPSE:-unset}" >> "$FAKE_SBATCH_LOG.env"
 n_file=${FAKE_SBATCH_LOG}.count
 n=$(( $(cat "$n_file" 2>/dev/null || echo 0) + 1 ))
 printf '%s\n' "$n" > "$n_file"
+printf '%s\n' "$@" > "$FAKE_SBATCH_LOG.job$((12344 + n))"
 printf '%s\n' "$((12344 + n))"

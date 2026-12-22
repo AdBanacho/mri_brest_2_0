@@ -289,6 +289,21 @@ axis permutation/flip only, voxel values and scanner positions unchanged (test w
 **Not verified:** that the real Duke series are `LPS` (the geometry audit of the external check reports it on
 Helios), real external data, and phase timing across cohorts.
 
+## 4k. One entry point `pipeline.sh` (executed 2026-12-22, local PC, fake Slurm only)
+`tests/slurm/test_pipeline.sh` (10 checks) runs `pipeline.sh` in a mirror of the project whose Helios scratch path is
+replaced by a temporary directory, so the real campaign configs, `configs/campaign/submit.sh`,
+`prepare_external.slurm`, `segment_mri_core.slurm` and the controller run unmodified against fake
+`sbatch`/`squeue`/`sacct`/`python`/`module`. Checked: plan stage order with nothing submitted, run or written; a missing
+MRI-CORE checkpoint blocks `submit` before anything starts; the dependency of every job (Duke convert -> MRI-CORE,
+warm-up; warm-up (+ embeddings / masks) -> each campaign train; B01 validation + cohort jobs -> external check ->
+final summarize); resume with queued jobs (nothing submitted twice) and with finished outputs (every stage skipped);
+`--from`/`--only`/`--runs`; read-only `status` with a failed job from `sacct`; `data/duke/nifti` not managed by the
+pipeline refused; login-node Python limited to `external-fetch` (+ select/check/download with `COMPUTE_INTERNET=0`
+or MAMA-MIA); MAMA-MIA skipped without `$SYNAPSE`, and with it the token never in an argument, a job environment,
+the job record or a generated config. `bash pipeline.sh plan` also ran against the real checkout (dry run only).
+**Not verified:** anything on Helios: the login-node downloads, compute-node package installs, the real job chain,
+`squeue`/`sacct` output formats beyond the fakes, and the `git clone`/SAM download.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

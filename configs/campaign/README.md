@@ -14,6 +14,9 @@ bash configs/campaign/submit.sh B01 A01      # a subset (prefix match)
 `submit.sh` first submits the MRI-CORE embedding job (needed by A03) and the MRI-CORE
 segmentation (needed by C02/C03) unless their outputs exist, then train → validate per run file,
 then one `summarize` over the whole campaign (`runs/campaign_v2/summary`).
+On Helios the whole chain (data, MRI-CORE, cache warm-up, this campaign, external checks) is driven by
+`bash pipeline.sh submit` (docs/slurm.md "One entry point"), which calls `submit.sh` with its hooks `--after=`,
+`--embed-dep=`, `--seg-dep=` and `--prereqs-only`; without them `submit.sh` behaves as before.
 
 **v1 results are frozen (2026-12-22).** The first screening campaign (Oncotype, 257 Duke patients, before the
 annotation-box fix) is archived read-only in `runs/archive/oncotype_v1/` (+ a copy on the external disk), with a
