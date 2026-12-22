@@ -176,7 +176,7 @@ plane are **never** predictors.
 | P3 | Segmentation S0–S3: MRI-CORE fine-tuning with box prompts, LOCO Dice, nnU-Net baseline, prediction for Duke non-NAC, unified mask manifest | `prepare/segmentation/{train,evaluate}.py`, `segment_mri_core.slurm` (`STAGE=train|eval|predict`) | P2 |
 | P4 | Splits: `split_scheme=leave_collection_out` (+ inner patient-grouped) | `protocol/splits.py`, `fields.tsv`, `schema.py` | P1 |
 | P5 | Representations and models: `mricore-embed` with mask ROI and phase triplet for all collections; multi-task trainer with label masking (R1-mt, R2, R3); balanced collection sampler | `prepare/mricore_embed.py`, `models/multitask.py`, `models/image_branch.py` | P1, P3 |
-| P6 | Reporting: per-held-out-collection tables, strata, collection probe, TCGA external, paper tables/figures for A and B | `reporting/pooled.py`, `reporting/paper.py` | P4, P5 |
+| P6 | Reporting: per-held-out-collection tables, strata, collection probe, TCGA external, and the full radiology figure/table set of §6b (`paper --study pcr|receptor`) | `reporting/pooled.py`, `reporting/paper.py` | P4, P5 |
 | P7 | Campaign `configs/pooled/` (runs per §4) and `pipeline.sh` stage `pooled` after `targets` | `configs/pooled/*`, `pipeline.sh`, `tests/slurm/test_pipeline.sh` | P1–P6 |
 | P8 | Tests on synthetic multi-collection data (planted site effect, planted pCR signal inside one stratum), leakage tests, identity pins (Oncotype and targets ids unchanged) | `synthetic/pooled.py`, `tests/unit`, `tests/review`, `tests/e2e` | each task |
 | P9 | Docs: architecture, protocol, imaging, slurm, acceptance | docs | P7 |
@@ -184,6 +184,76 @@ plane are **never** predictors.
 
 Rules carried over: identities of all existing configs stay pinned; no image download on the local PC; data never
 committed; `runs/campaign` and `runs/archive` frozen; all cluster paths in root scripts only.
+
+## 6b. Figures and tables for the two radiology papers (what P6 must generate)
+
+Checked 2026-12-22: the existing `python -m mribreast paper` produces the full radiology set (Eur Radiol limits:
+≤ 5 tables, ≤ 6 figures; CLAIM, TRIPOD+AI, STARD items; source data; draft statistics text) **for the single-cohort
+Oncotype study only**. It loads only Oncotype runs. Multi-cohort items are missing. P6 therefore adds
+`python -m mribreast paper --study pcr|receptor` with the set below. It reuses the existing generators (ROC with
+bootstrap bands, calibration with Wilson CIs, decision curves, Table 2 layout, FDR tables, source data,
+`numbers.json`, `paper_report.md`) and adds the multi-site items. Every number comes from out-of-fold or held-out
+predictions; nothing is typed by hand except the prior-studies table and the graphical abstract.
+
+Slots follow Eur Radiol (5 tables, 6 figures main text); the same files fit Radiology / Radiology: AI after
+renumbering. The target journal is a user decision.
+
+### Paper A: pCR
+
+| Slot | Content | Guideline item |
+|---|---|---|
+| **Fig 1** | Flowchart per collection: available → exclusions by reason (no pre-treatment DCE, no pCR, no NAC, duplicate patient, failed conversion, no lesion mask) → analysed; with pCR counts | STARD/CLAIM flow, TRIPOD+AI |
+| **Fig 2** | Study design: collections → preparation (reorientation, time-based phases, lesion masks) → R2 multi-task CNN + receptor model → fusion; leave-one-collection-out scheme drawn as folds | CLAIM model + partitions |
+| **Fig 3** | ROC on each held-out collection (ISPY2 primary, DUKE, UCSF-sagittal): receptor baseline, R2 image, fused; bootstrap bands | primary result |
+| **Fig 4** | **Forest plot of AUC and ΔAUC per held-out collection**, with random-effects pooled estimate, I² and 95 % prediction interval (heterogeneity across sites) | TRIPOD+AI / TRIPOD-Cluster |
+| **Fig 5** | **a** calibration per held-out collection, **b** decision curve (treatment-planning thresholds) | TRIPOD+AI calibration, clinical utility |
+| **Fig 6** | Representative cases: correct and wrong predictions per subtype, with the lesion mask and the model's saliency map (Grad-CAM) | CLAIM interpretability, failure analysis |
+| **Table 1** | Patient and acquisition characteristics **per collection** (age, HR, HER2, subtype, pCR, vendor, field strength, plane, slice thickness, first post-contrast time) | CLAIM data, TRIPOD+AI |
+| **Table 2** | Discrimination and calibration per held-out collection and model: AUC (CI), Brier, calibration intercept/slope, sensitivity/specificity/PPV/NPV (n/N, Wilson CI) at the inner-CV threshold | primary + key metrics |
+| **Table 3** | Pre-specified primary comparison (fused vs receptor baseline on ISPY2, paired DeLong), then secondary comparisons with BH *q* | analysis plan §2, §4 |
+| **Table 4** | Within HR×HER2 strata: n, pCR rate, AUC of receptor-free image model and fused model per held-out collection | subtype confounding |
+| **Table 5** | Comparison with prior baseline-MRI pCR studies, marked internal vs cross-site (by hand, `lit-pcr-neoadjuvant.md`) | discussion |
+| ESM S1 | All models (R1, R1-mt, R2 variants, R2-seg, R3, R1-juno, single-collection training) vs R2, ΔAUC, FDR | secondary analyses |
+| ESM S2 | Does pooling help? AUC of single-collection vs pooled training on each held-out collection (figure + table) | secondary |
+| ESM S3 | Data partitions: per LOCO fold and role (fit, calibration, selection, threshold, held-out) the n and events | CLAIM partitions |
+| ESM S4 | Segmentation: Dice per held-out collection (MRI-CORE zero-shot, fine-tuned, nnU-Net), by lesion size; QC counts | CLAIM ground truth / annotation |
+| ESM S5 | Site probe: collection-classifier AUC on the representations; results by vendor and field strength | bias / generalisability |
+| ESM S6 | Sensitivity analyses: strict ypT0, index-based phases, box crops (Duke), I-SPY2 arm added to the baseline, seed spread | robustness |
+| ESM S7 | Datasets: source, licence, n, selection (update of Table S5) | data availability |
+| ESM S8 | Model and training details: architecture, inputs, augmentations, optimiser, schedule, early stopping, software and hardware | CLAIM model + training |
+| Checklists | CLAIM 2024 and TRIPOD+AI filled with section/page pointers (`paper_report.md` drafts the evidence column) | submission |
+
+### Paper B: virtual biopsy (receptors and subtype)
+
+Same structure, with these differences:
+
+| Slot | Content |
+|---|---|
+| Fig 1 | Flowchart per collection **plus TCGA** (external test) |
+| Fig 3 | ROC for TN on each held-out collection and TCGA; HR+ and HER2+ as positive/negative controls in a second row |
+| Fig 4 | Forest plot of AUC per target × held-out collection (TN, HR+, HER2+, ER+, PR+), random-effects pooled AUC, I², prediction interval |
+| Fig 5 | **a** calibration for TN per held-out collection, **b** confusion matrix and one-vs-rest AUCs for `subtype4_hr` |
+| Fig 6 | Representative cases per subtype with saliency maps, including failures |
+| Table 1 | Characteristics per collection and TCGA |
+| Table 2 | Per target and held-out collection: AUC (CI), Brier, calibration, sensitivity/specificity/PPV/NPV |
+| Table 3 | Primary hypothesis (TN on ISPY2 vs 0.5) and secondary comparisons (BH *q*), incl. comparison with Saha 2018 on Duke |
+| Table 4 | TCGA external test (all targets) and Duke grade 3 (internal CV) |
+| Table 5 | Prior receptor/subtype MRI studies, internal vs external (by hand, `lit-receptor-subtype-grade.md`) |
+| ESM | as paper A (S1 models, S2 pooling, S3 partitions, S4 segmentation, S5 site probe, S6 sensitivity, S7 datasets, S8 model details, checklists) |
+
+### Not generated (manual)
+
+Graphical abstract, cover figure, final translation of workbook codes in Table 1, Table 5 (literature), and the
+final choice of representative cases (the code proposes candidates by fixed rules: highest/lowest probability
+per stratum and true/false class, so cases are not cherry-picked).
+
+### Checks for P6 (tests on synthetic multi-collection data)
+
+* every slot above is produced for both `--study` values, with source data CSVs;
+* the primary comparison in Table 3 matches the analysis plan (model ids, held-out collection, test);
+* no slot mixes held-out predictions of different LOCO folds into one AUC unless labelled as pooled;
+* the random-effects summary reproduces a hand-computed DerSimonian–Laird example;
+* Oncotype `paper` output stays byte-identical (pinned).
 
 ## 7. Helios resources (estimates, not measured)
 
