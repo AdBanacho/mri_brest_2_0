@@ -202,7 +202,9 @@ bootstrap bands, calibration with Wilson CIs, decision curves, Table 2 layout, F
 predictions; nothing is typed by hand except the prior-studies table and the graphical abstract.
 
 Slots follow Eur Radiol (5 tables, 6 figures main text); the same files fit Radiology / Radiology: AI after
-renumbering. The target journal is a user decision.
+renumbering. **Journals (decided 2026-12-22, user): paper A → Radiology: Artificial Intelligence (`docs/article/radiology-ai.md`;
+limits unverified: 4 tables, 6 figures, so Table 5 of paper A moves to the supplement); paper B → European Radiology
+(`docs/article/eur-radiol.md`: 5 tables, 6 figures).**
 
 ### Paper A: pCR
 
