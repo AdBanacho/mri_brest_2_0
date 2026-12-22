@@ -1,5 +1,8 @@
 # Radiology: Artificial Intelligence (RSNA): target journal of paper A (pooled pCR)
 
+**Submission order for paper A:** Radiology: AI first, European Radiology if rejected; never both at once. Both formats
+are generated from the same results (`paper --journal radiology-ai|eur-radiol`).
+
 Decided 2026-12-22 (user): paper A (pCR, `docs/research/pooled-design.md`) → **Radiology: Artificial Intelligence**;
 paper B (receptors/subtype) → **European Radiology** (`eur-radiol.md`). Two journals, because two papers from one
 study submitted to one journal at the same time can look like salami slicing; both cite the shared analysis plan

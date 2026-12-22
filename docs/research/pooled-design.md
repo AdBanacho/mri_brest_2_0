@@ -182,7 +182,7 @@ plane are **never** predictors.
 | P3 | Segmentation S0–S3: MRI-CORE fine-tuning with box prompts, LOCO Dice, nnU-Net baseline, prediction for Duke non-NAC, unified mask manifest | `prepare/segmentation/{train,evaluate}.py`, `segment_mri_core.slurm` (`STAGE=train|eval|predict`) | P2 |
 | P4 | Splits: `split_scheme=leave_collection_out` (+ inner patient-grouped) | `protocol/splits.py`, `fields.tsv`, `schema.py` | P1 |
 | P5 | Representations and models: `mricore-embed` with mask ROI and phase triplet for all collections; multi-task trainer with label masking (R1-mt, R2, R2-2D, R3); balanced collection sampler; **pooled radiomics extractor** (`prepare-data radiomics`, PyRadiomics, fixed parameter file, CPU job, per-study cache, feature group `radiomics_pooled`); AGE baseline | `prepare/mricore_embed.py`, `models/multitask.py`, `models/image_branch.py` | P1, P3 |
-| P6 | Reporting: per-held-out-collection tables, strata, collection probe, TCGA external, and the full radiology figure/table set of §6b (`paper --study pcr|receptor`) | `reporting/pooled.py`, `reporting/paper.py` | P4, P5 |
+| P6 | Reporting: per-held-out-collection tables, strata, collection probe, TCGA external, and the full radiology figure/table set of §6b (`paper --study pcr|receptor --journal radiology-ai|eur-radiol`: both formats for paper A) | `reporting/pooled.py`, `reporting/paper.py` | P4, P5 |
 | P7 | Campaign `configs/pooled/` (runs per §4) and `pipeline.sh` stage `pooled` after `targets` | `configs/pooled/*`, `pipeline.sh`, `tests/slurm/test_pipeline.sh` | P1–P6 |
 | P8 | Tests on synthetic multi-collection data (planted site effect, planted pCR signal inside one stratum), leakage tests, identity pins (Oncotype and targets ids unchanged) | `synthetic/pooled.py`, `tests/unit`, `tests/review`, `tests/e2e` | each task |
 | P9 | Docs: architecture, protocol, imaging, slurm, acceptance | docs | P7 |
@@ -206,7 +206,14 @@ renumbering. **Journals (decided 2026-12-22, user): paper A → Radiology: Artif
 instructions and checklist verified: 4 tables, 6 figures with ≤ 4 parts, **supplement ≤ 12 pages**, 35 references,
 Methods ≤ 800 words, ≤ 10 abbreviations, charts as EPS/1200 dpi TIF, images 300 dpi TIF, no PNG at revision; so
 Table 5 of paper A moves to the supplement, the ESM is page-budgeted (priority list in radiology-ai.md §6) and
-everything else goes to a public repository with source data); paper B → European Radiology
+everything else goes to a public repository with source data)
+
+**Submission order for paper A (decided 2026-12-22, user):** Radiology: AI first; if rejected, European Radiology.
+Never both at once (sole-submission rule; ICMJE/COPE duplicate submission). `paper --study pcr --journal
+radiology-ai|eur-radiol` produces both formats from the same results (limits, abstract headings, Key Points /
+summary statement, table and figure numbering, supplement budget, figure file formats), so a switch after rejection
+is a re-run, not a rewrite. If paper A ends up in European Radiology, paper B moves to another journal (e.g.
+Radiology: Imaging Cancer, Insights into Imaging, Breast Cancer Research), so one journal never holds both.; paper B → European Radiology
 (`docs/article/eur-radiol.md`: 5 tables, 6 figures).**
 
 ### Paper A: pCR
