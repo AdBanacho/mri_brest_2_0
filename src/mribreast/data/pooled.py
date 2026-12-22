@@ -67,8 +67,11 @@ BOOKKEEPING_COLUMNS = (COLLECTION, COLLECTION_GROUP, COHORT_ROLE, "source", "sou
                        "mask_manifest", "phases_available")
 AUDIT_COLUMNS = (PATIENT_ID, STUDY_ID, COLLECTION, "source", "status", "reason", "notes")
 #: split schemes that keep COHORT_ROLE=external_test rows out of every fit/selection/threshold/calibration/outer_eval
-#: role. Empty until task P4 adds ``leave_collection_out``: until then :func:`drop_external_test` removes them.
-SPLITS_HONOURING_COHORT_ROLE: frozenset[str] = frozenset()
+#: role themselves (``protocol.splits`` splits only the development rows); for every other scheme
+#: :func:`drop_external_test` removes them before splitting.
+SPLITS_HONOURING_COHORT_ROLE: frozenset[str] = frozenset({"leave_collection_out"})
+#: development collection groups (the leave-collection-out folds; values of the ``collection_filter`` field)
+DEVELOPMENT_GROUPS = ("DUKE", "ISPY2", "UCSF_SAGITTAL")
 
 
 class PooledCohortError(ValueError):
@@ -375,6 +378,34 @@ def drop_external_test(table: CohortTable, cfg: Mapping[str, Any]) -> CohortTabl
                        notes=[*table.notes, note], default_collection=table.default_collection)
 
 
+def filter_collection_groups(table: CohortTable, cfg: Mapping[str, Any]) -> CohortTable:
+    """Keep only the development rows whose ``collection_group`` is in ``cfg['collection_filter']`` (empty = all).
+
+    Used for internal patient-grouped CV within a subset of collections (pooled design 5.2 and gates G-init/G-HR:
+    "within DUKE and UCSF_SAGITTAL only"); the removed rows are audited ``collection_filter``. ``external_test`` rows
+    are not touched here (:func:`drop_external_test` and the split decide about them)."""
+    wanted = tuple(cfg.get("collection_filter") or ())
+    if not wanted:
+        return table
+    unknown = sorted(set(wanted) - set(DEVELOPMENT_GROUPS))
+    if unknown:
+        raise PooledCohortError(f"collection_filter: unknown collection groups {unknown}; known {DEVELOPMENT_GROUPS}")
+    frame = table.frame
+    drop = (frame[COHORT_ROLE] == "development") & ~frame[COLLECTION_GROUP].isin(wanted)
+    kept = frame[~drop]
+    if not (kept[COHORT_ROLE] == "development").any():
+        raise PooledCohortError(f"collection_filter={','.join(wanted)} keeps no labelled development study")
+    audit = table.audit.copy()
+    for p, s in zip(frame.loc[drop, PATIENT_ID], frame.loc[drop, STUDY_ID]):
+        hit = (audit[PATIENT_ID] == p) & (audit[STUDY_ID] == s)
+        audit.loc[hit, ["status", "reason"]] = ["excluded", "collection_filter"]
+    note = (f"collection_filter={','.join(sorted(wanted))}: {int(drop.sum())} development studies of other collection "
+            "groups removed before splitting")
+    return CohortTable(frame=kept.reset_index(drop=True), continuous_columns=table.continuous_columns,
+                       categorical_columns=table.categorical_columns, label=table.label, audit=audit,
+                       notes=[*table.notes, note], default_collection=table.default_collection)
+
+
 def development_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Rows a split may assign to fit/selection/threshold/calibration/outer_eval (``cohort_role=development``)."""
     if COHORT_ROLE not in frame:
@@ -383,6 +414,7 @@ def development_frame(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 __all__ = ["PooledCohortSource", "PooledCohortError", "canonical_collection", "canonical_patient_key",
-           "check_canonical_keys", "duke_pcr_crosscheck", "drop_external_test", "development_frame", "COLLECTIONS",
+           "check_canonical_keys", "duke_pcr_crosscheck", "drop_external_test", "development_frame",
+           "filter_collection_groups", "DEVELOPMENT_GROUPS", "COLLECTIONS",
            "COLLECTION_GROUPS", "EXTERNAL_TEST_COLLECTIONS", "SOURCES", "SOURCE_PATH_FIELDS", "POOLED_PREDICTORS",
            "BOOKKEEPING_COLUMNS", "SPLITS_HONOURING_COHORT_ROLE"]

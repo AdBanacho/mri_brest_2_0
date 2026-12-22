@@ -94,10 +94,11 @@ def _input_fingerprints(cfg: Mapping[str, Any]) -> dict[str, str]:
 def build_cohort(cfg: Mapping[str, Any]):
     if cfg.get("cohort_profile", "duke") == "pooled":
         # docs/research/pooled-design.md section 2: Duke + MAMA-MIA collections (+ TCIA I-SPY2) + TCGA external test
-        from mribreast.data.pooled import PooledCohortError, PooledCohortSource, drop_external_test
+        from mribreast.data.pooled import (PooledCohortError, PooledCohortSource, drop_external_test,
+                                           filter_collection_groups)
 
-        try:
-            return drop_external_test(PooledCohortSource(cfg).load(cfg), cfg)
+        try:   # collection_filter first (internal CV within some collections), then TCGA unless the split honours it
+            return drop_external_test(filter_collection_groups(PooledCohortSource(cfg).load(cfg), cfg), cfg)
         except PooledCohortError as exc:
             raise schema.ConfigError(str(exc)) from exc
     from mribreast.data.duke import DukeCohortSource

@@ -407,6 +407,37 @@ Open limits:
 * Unverified: the Duke full-cohort download (about 350 GB of DICOM), DICOM acquisition times on real Duke and TCGA
   series, and the CPU partition and account.
 
+## 4q. Leave-one-collection-out splits, P4 (executed 2026-12-23, local PC, synthetic data only)
+
+`split_scheme=leave_collection_out` (pooled only) makes one outer fold per development collection group: DUKE, ISPY2
+and UCSF_SAGITTAL. The held-out group is used for outer_eval only. Inside the training groups, the fit, calibration,
+selection and threshold roles come from a patient-level StratifiedKFold stratified by collection × label. Plain
+sklearn StratifiedGroupKFold balanced small strata badly here.
+
+Rules:
+
+* `selection_split=outer` is rejected.
+* At least 2 collection groups are required.
+* TCGA (`external_test`) is never in a fold or role.
+
+LOCO plans carry `collection`, `collection_group` and `held_out_group`, so `split_hash` covers the collection
+assignment. A new train field, `collection_filter`, runs internal CV on a subset of collection groups (gates G-init
+and G-HR). It enters identity only when set.
+
+Verified:
+
+* `tests/unit/test_protocol_loco.py`: 20 tests, including a fake train/validate/resume/ArtifactMismatch cycle.
+* LOCO leakage tests in `tests/review/test_review_pooled_leakage.py` pass.
+* Pre-existing split, identity and controller tests pass (303 targeted tests plus `test_argv.sh`). Existing ids are
+  unchanged.
+
+Open limits:
+
+* Nothing has run on real data or on Helios.
+* There is no "final model on all development collections" split yet, which the single TCGA application needs
+  (P6/P7).
+* `per_run` combined with `collection_filter` stratifies its outer folds by label only.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

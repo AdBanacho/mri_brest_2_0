@@ -110,7 +110,19 @@ re-run). `validate_combinations` rejects pooled paths without `cohort_profile=po
 registry target that has an `external` rule, without `mama_mia_cohort_file`/`ispy2_cohort_file`, with
 `split_scheme=master`, Duke boxes, feature groups other than `clinical,pathology`, or `external_cohort_file`.
 `cli.build_cohort` builds `PooledCohortSource` for `cohort_profile=pooled` and removes `cohort_role=external_test`
-rows unless the split scheme honours that column (`pooled.SPLITS_HONOURING_COHORT_ROLE`, empty until task P4).
+rows unless the split scheme honours that column (`pooled.SPLITS_HONOURING_COHORT_ROLE`).
+
+**Leave-collection-out and collection filter (2026-12-23, task P4).** `split_scheme` gains `leave_collection_out`
+(pooled only; one outer fold per development collection group, inner split stratified by collection × label,
+`selection_split=outer` rejected, >= 2 groups required; docs/protocol.md §1.2) and is the only member of
+`SPLITS_HONOURING_COHORT_ROLE`: the cohort keeps TCGA rows, the split never uses them. New train field
+`collection_filter` (csv of collection groups, default empty; pooled only) is in `DEFAULT_OMITTED_IDENTITY_FIELDS`
+and in `schema.SORTED_IDENTITY_FIELDS` (sorted in the identity, so the order of groups does not change the id).
+`split_scheme` stays default-omitted. Every existing `train_id`/`eval_id` is unchanged (`test_identity_stability.py`
+re-run). LOCO split manifests carry three extra columns (`collection, collection_group, held_out_group`), so the
+collection assignment is part of `split_hash`; other plans are byte-identical. `cli.build_cohort` applies
+`pooled.filter_collection_groups` before `drop_external_test`. `protocol.train` checks the fold count against
+`splits.expected_fold_numbers` (num_folds, or the number of collection groups).
 
 ## 4. Data schemas
 

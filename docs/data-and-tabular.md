@@ -403,8 +403,11 @@ survival) say why they are not implemented and are rejected by `validate_combina
   `radiomics_`, task P5) at both prediction times; no v1 column starts with `radiomics_`, so Oncotype (v1) is unchanged.
 * **TCGA** rows are kept in `PooledCohortSource.load` with `cohort_role=external_test`; `cli.build_cohort` removes
   them (`drop_external_test`, audit `external_test_held_out`) unless `split_scheme` is in
-  `SPLITS_HONOURING_COHORT_ROLE` (task P4 adds `leave_collection_out` there). `development_frame` gives the rows a
-  split may use.
+  `SPLITS_HONOURING_COHORT_ROLE` (= `{leave_collection_out}`, task P4: the rows stay, the split ignores them).
+  `development_frame` gives the rows a split may use.
+* **Collection filter** (task P4): `filter_collection_groups(table, cfg)` keeps the development rows of the groups in
+  `collection_filter` (`DEVELOPMENT_GROUPS = DUKE, ISPY2, UCSF_SAGITTAL`; empty = all), audits the rest as
+  `collection_filter`, leaves `external_test` rows to the split (docs/protocol.md §1.2).
 * **Multi-task labels** (task P5): `PooledCohortSource.labels_for(cfg, targets)` returns `study_id` + one label column
   per target (NaN = unlabelled), each loaded with its own registry rule.
 * **Open interface for P5 (images)**: each row carries `image_root` (Duke `image_root`, external `<dataset>/nifti`)

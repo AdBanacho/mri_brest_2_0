@@ -184,6 +184,7 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         checkpoint = getattr(image_pred, "checkpoint_path", None) if image_pred is not None else None
         row: dict[str, Any] = {
             "fold": fold,
+            **({splits.HELD_OUT_GROUP: meta[splits.HELD_OUT_GROUP]} if splits.HELD_OUT_GROUP in meta else {}),
             "checkpoint_path": str(checkpoint) if checkpoint else str(fold_dir / branches[0]),
             "inner_fit_rows": fit_rows,
             "inner_calibration_rows": heldout_rows,
@@ -249,6 +250,8 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         "label_definition": cohort.label.to_json(),
         "num_classes": num_classes,
         "num_folds": len(folds),
+        **({"held_out_groups": {str(k): v for k, v in splits.held_out_groups(plan).items()}}
+           if splits.is_loco_plan(plan) else {}),
         "branches_trained": branches,
         "branches_evaluated": eval_branches,
         "primary_branch": primary,

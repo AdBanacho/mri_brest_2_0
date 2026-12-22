@@ -361,9 +361,16 @@ def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec",
     """cohort_profile=pooled rules (data/pooled.py, docs/research/pooled-design.md sections 2 and 4)."""
     pooled = cfg.get("cohort_profile", "duke") == "pooled"
     given = [k for k in POOLED_PATH_FIELDS if cfg.get(k)]
+    loco = cfg.get("split_scheme", "per_run") == LEAVE_COLLECTION_OUT
+    chosen = tuple(cfg.get("collection_filter") or ())
     if not pooled:
         if given:
             bad(f"{', '.join(given)} only apply to cohort_profile=pooled (they would be ignored)")
+        if loco:
+            bad("split_scheme=leave_collection_out holds out collections of a pooled cohort: it needs "
+                "cohort_profile=pooled")
+        if chosen:
+            bad("collection_filter selects collection groups of a pooled cohort: it needs cohort_profile=pooled")
         return
     if spec.is_default:
         bad("cohort_profile=pooled needs a registry target (Oncotype exists in Duke only), e.g. target=pcr_pooled or "
@@ -387,6 +394,27 @@ def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec",
     if cfg.get("external_cohort_file"):
         bad("external_cohort_file applies a Duke training; pooled runs keep TCGA as cohort_role=external_test "
             "(tcga_cohort_file)")
+    # collection groups the configured inputs can provide (data/pooled.py: Duke from the Duke source, ISPY1/ISPY2/NACT
+    # from MAMA-MIA, ISPY2 from TCIA I-SPY2)
+    available = set()
+    if cfg.get("clinical_features_file"):
+        available.add("DUKE")
+    if cfg.get("mama_mia_cohort_file"):
+        available.update(("ISPY2", "UCSF_SAGITTAL"))
+    if cfg.get("ispy2_cohort_file"):
+        available.add("ISPY2")
+    missing = sorted(set(chosen) - available)
+    if missing:
+        bad(f"collection_filter names {missing}, which no configured input provides (DUKE needs "
+            "clinical_features_file; ISPY2/UCSF_SAGITTAL need mama_mia_cohort_file or ispy2_cohort_file)")
+    if loco:
+        groups = set(chosen) if chosen else available
+        if len(groups) < 2:
+            bad(f"split_scheme=leave_collection_out needs >= 2 collection groups, got {sorted(groups)} "
+                "(collection_filter / configured inputs)")
+        if cfg["selection_split"] == "outer":
+            bad("selection_split=outer would select checkpoints and tune thresholds on the held-out collection; "
+                "leave_collection_out needs selection_split=shared or separate")
 
 
 def num_classes(cfg: Mapping[str, Any]) -> int:
@@ -421,7 +449,11 @@ def _digest(payload: Mapping[str, Any]) -> str:
 BOX_IDENTITY_FIELDS = ("box_mode", "box_margin", "box_local_size", "dual_stream_embed_dim", "box_missing_policy")
 #: multi-target fields: part of train_id only when they differ from their default, so every train_id from before
 #: them (target=oncotype, split_scheme=per_run) is unchanged (docs/architecture.md section 3)
-DEFAULT_OMITTED_IDENTITY_FIELDS = ("target", "split_scheme", "cohort_profile")
+DEFAULT_OMITTED_IDENTITY_FIELDS = ("target", "split_scheme", "cohort_profile", "collection_filter")
+#: split scheme that holds out whole collection groups (protocol/splits.py, docs/protocol.md section 1.2)
+LEAVE_COLLECTION_OUT = "leave_collection_out"
+#: identity fields whose (csv) value is order-free: sorted in the identity so "A,B" and "B,A" give one train_id
+SORTED_IDENTITY_FIELDS = ("collection_filter",)
 #: pooled cohort inputs (data/pooled.py): part of train_id only when cohort_profile=pooled, so every Duke train_id
 #: (where these paths are empty) is unchanged
 POOLED_PATH_FIELDS = ("mama_mia_cohort_file", "ispy2_cohort_file", "tcga_cohort_file")
@@ -442,7 +474,9 @@ def train_identity(cfg: Mapping[str, Any], input_fingerprints: Mapping[str, str]
             continue   # pooled inputs only enter the identity of pooled runs
         if f.key in DEFAULT_OMITTED_IDENTITY_FIELDS and format_value(f, cfg.get(f.key, f.default)) == f.default:
             continue   # default target / split: the identity is exactly the one from before these fields
-        if f.section == "train" and f.identity:
+        if f.section == "train" and f.identity and f.key in SORTED_IDENTITY_FIELDS:
+            ident[f.key] = format_value(f, tuple(sorted(cfg[f.key])))
+        elif f.section == "train" and f.identity:
             ident[f.key] = format_value(f, cfg[f.key])
         elif f.section == "path" and f.identity:
             ident[f.key] = (input_fingerprints or {}).get(f.key, str(cfg.get(f.key, "")))

@@ -42,6 +42,45 @@ folds are not stratified by the target label: for rare targets check `check_plan
 one class fails loudly). `master_fold` is never a predictor (forbidden by name in policy v2). The default
 `per_run` ignores the column and is byte-identical to before.
 
+### 1.2 Leave-collection-out (`split_scheme=leave_collection_out`, pooled cohorts, task P4, 2026-12-23)
+
+Primary evaluation of the pooled studies (docs/research/pooled-design.md §5.1). Only with `cohort_profile=pooled`.
+
+* **Outer**: one fold per development `collection_group`, folds numbered in sorted group order (full pooled cohort:
+  1 = `DUKE`, 2 = `ISPY2`, 3 = `UCSF_SAGITTAL` (ISPY1 + NACT)). The held-out group is `outer_eval` only; the other
+  groups form the training part. `num_folds` is not used (the fold count is the number of groups; at least 2, else
+  `SplitError` / `ConfigError`). `train_manifest.json::num_folds` is the fold count of the plan.
+* **Inner** (inside the training groups): `splits.make_inner_stratified_split`, patient-grouped and stratified by
+  `collection` × label: the unique patients (first-appearance order; one label and one collection each) are split by
+  `StratifiedKFold(effective_inner_folds, shuffle=True, random_state=seed+k)` over `<collection>|<label>` (strata with
+  fewer patients than folds pooled per label as `rare|<label>`), the first fold is `calibration`, mapped back to all
+  studies of each patient. `effective_inner_folds = min(threshold_calibration_folds, smallest #patients per class)`.
+  This is exact per stratum, unlike sklearn's greedy `StratifiedGroupKFold`, which balances single-class groups badly.
+* **`selection_split`**: `shared` and `separate` as in §1 (`separate` splits the calibration patients again with the
+  same stratified function, 2 folds, `seed+k+1000`). `outer` is **rejected** (schema and `make_split_plan`): it would
+  select checkpoints and tune thresholds on the held-out collection.
+* **External test**: `cohort_role=external_test` rows (TCGA) stay in the cohort (`leave_collection_out` is in
+  `pooled.SPLITS_HONOURING_COHORT_ROLE`, so `cli.build_cohort` keeps them for a later final-model application) but are
+  never in the plan: the plan covers exactly the development rows (`validate_split_plan` checks this for every scheme
+  when the frame has `cohort_role`).
+* **Plan columns**: §1 columns plus `collection, collection_group, held_out_group` (`splits.LOCO_COLUMNS`), so the
+  collection assignment is part of `split_hash`; plans of `per_run`/`master` keep exactly the old columns and hashes.
+  Extra validators (`_validate_loco`): one held-out group per fold, distinct and sorted; held-out rows only in
+  `outer_eval`, never in fit/calibration/selection/threshold; one collection group per patient; plan collection
+  columns equal the cohort's (a changed assignment is a `SplitError`; train/validate also raise `ArtifactMismatch`
+  because the cohort fingerprint changes); held-out groups equal the cohort's groups.
+* **Outputs**: `fold_manifest.json::held_out_group`, `train_manifest.json::held_out_groups`,
+  `evaluation_manifest.json::held_out_groups` and a `held_out_group` column in `validation_metrics.csv` (only for LOCO
+  plans; other outputs unchanged). The pooled-across-folds metrics of `validate` mix collections with different
+  prevalence and are not the headline (per-held-out-collection reporting is task P6).
+* **Collection filter** (`collection_filter`, csv of `DUKE|ISPY2|UCSF_SAGITTAL`, empty = all; pooled only): applied in
+  `cli.build_cohort` before splitting (`pooled.filter_collection_groups`, audit reason `collection_filter`). With
+  `per_run` it gives internal patient-grouped CV within those groups (gates G-init/G-HR: `DUKE,UCSF_SAGITTAL`;
+  secondary internal CV within `ISPY2` or `DUKE`); with `leave_collection_out` it restricts the folds to those groups
+  (>= 2). It enters `train_id` only when set, sorted (order-free).
+* **Final model** (paper B, TCGA): not a split scheme yet. A model trained on all development collections and applied
+  once to the `external_test` rows is task P6/P7.
+
 ## 2. What data each decision uses
 
 | mode | fit (weights, preprocessing, selector, tabular model) | checkpoint selection / early stopping (`FoldData.selection`) | threshold tuning | evaluation |
@@ -49,6 +88,8 @@ one class fails loudly). `master_fold` is never a predictor (forbidden by name i
 | shared | fit | calibration | calibration | outer_eval |
 | separate | fit | selection | threshold | outer_eval |
 | outer | fit (= outer-train) | **outer_eval** | **outer_eval** | outer_eval |
+
+With `split_scheme=leave_collection_out` only `shared` and `separate` exist, and outer_eval = the held-out collection.
 
 `evaluation_manifest.json` records these roles plus `selection_uses_outer_eval` / `threshold_uses_outer_eval`.
 Labels used for metrics always come from the current cohort; the split file only fixes the assignment.

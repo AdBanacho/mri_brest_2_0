@@ -57,8 +57,11 @@ def _resolve_plan(cfg: Mapping[str, Any], frame: pd.DataFrame, split_path: Path)
         plan = splits.load_split_plan(split_path)
         splits.validate_split_plan(plan, frame, check_labels=False)
         splits.check_plan_classes(plan, frame)
-        if splits.fold_numbers(plan) != list(range(1, int(cfg["num_folds"]) + 1)):
-            raise ArtifactMismatch(f"{split_path}: folds {splits.fold_numbers(plan)} != num_folds={cfg['num_folds']}")
+        expected = splits.expected_fold_numbers(cfg, frame)
+        if splits.fold_numbers(plan) != expected:
+            what = (f"collection groups {splits.collection_groups(frame)}"
+                    if cfg.get("split_scheme") == splits.LEAVE_COLLECTION_OUT else f"num_folds={cfg['num_folds']}")
+            raise ArtifactMismatch(f"{split_path}: folds {splits.fold_numbers(plan)} != {what}")
         expected_roles = {"shared": {"fit", "calibration", "outer_eval"},
                           "separate": {"fit", "selection", "threshold", "outer_eval"},
                           "outer": {"fit", "outer_eval"}}[cfg["selection_split"]]
@@ -163,7 +166,9 @@ def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[
             "split_label_changes": label_changes,
             "branches": branches,
             "num_classes": num_classes,
-            "num_folds": int(cfg["num_folds"]),
+            "num_folds": len(splits.fold_numbers(plan)),
+            **({"held_out_groups": {str(k): v for k, v in splits.held_out_groups(plan).items()}}
+               if splits.is_loco_plan(plan) else {}),
             "selection_split": cfg["selection_split"],
             "profile": cfg["profile"],
             "studies": int(len(frame)),
@@ -211,6 +216,7 @@ def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[
                 "effective_inner_folds": meta["effective_inner_folds"],
                 "outer_seed": meta["outer_seed"],
                 "inner_seed": meta["inner_seed"],
+                **({splits.HELD_OUT_GROUP: meta[splits.HELD_OUT_GROUP]} if splits.HELD_OUT_GROUP in meta else {}),
                 "fit_studies": int(len(fit)),
                 "selection_studies": int(len(selection)),
                 "branch_artifacts": artifacts,
