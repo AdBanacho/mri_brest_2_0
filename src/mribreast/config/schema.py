@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from mribreast import CONFIG_SCHEMA_VERSION
+from mribreast.data import targets as target_registry
 
 SECTIONS = ("path", "train", "validate", "summarize")
 STAGE_SECTIONS = {
@@ -234,10 +235,31 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
         bad("threshold_calibration_folds must be >= 2")
     if cfg["phase_count"] < 1:
         bad("phase_count must be >= 1")
-    three_class = cfg["label_scheme"] == "oncotype_3class_18_31"
-    n_classes = 3 if three_class else 2
+    target = cfg.get("target", target_registry.DEFAULT_TARGET)
+    try:
+        spec = target_registry.require_active(target)
+    except target_registry.TargetError as exc:
+        raise ConfigError(str(exc)) from None
+    n_classes = num_classes(cfg)
+    multiclass = n_classes > 2
     if not 0 <= cfg["positive_class"] < n_classes:
         bad("positive_class outside label range")
+    if not spec.is_default:
+        # label_scheme only defines the Oncotype label; a second label knob would be silently ignored
+        if cfg["label_scheme"] != FIELDS["label_scheme"].default:
+            bad(f"label_scheme selects the Oncotype label (target=oncotype); leave it at "
+                f"{FIELDS['label_scheme'].default} for target={target}")
+        if cfg["profile"] == "duke_legacy_3d":
+            bad(f"profile duke_legacy_3d reproduces the legacy Oncotype cohort; use profile=general for target={target}")
+        if spec.profile == "size_control" and "image" in cfg["branches"] and (
+                cfg["box_mode"] == "roi_crop" or cfg["mask_mode"] == "roi_crop"):
+            bad(f"target={target} is a size target: roi_crop resizes the lesion crop and removes absolute size; use "
+                "box_mode=box_channel/dual_stream or the full image")
+    if cfg["prediction_time"] == "post_biopsy" and not (spec.profile == "post_biopsy" or spec.family == "oncotype"):
+        bad(f"prediction_time=post_biopsy (receptors and grade known) is for targets with policy profile post_biopsy "
+            f"and the Oncotype comparators; target={target} has profile {spec.profile}")
+    if "pathology" in cfg["feature_groups"] and "tabular" in cfg["branches"] and cfg["prediction_time"] != "post_biopsy":
+        bad("feature group pathology (ER/PR/HER2/grade) is known only after biopsy: it needs prediction_time=post_biopsy")
     if cfg["profile"] == "duke_legacy_3d":
         if cfg["image_dim"] != "3d" or cfg["image_source"] != "nifti":
             bad("profile duke_legacy_3d requires image_dim=3d and image_source=nifti (use profile=general for 2D)")
@@ -317,9 +339,10 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
             bad("primary_branch=fusion needs both branches")
         if cfg["primary_branch"] in ("image", "tabular") and cfg["primary_branch"] not in branches:
             bad(f"primary_branch={cfg['primary_branch']} was not trained")
-        if three_class and cfg["threshold_strategy"] != "fixed_0.5":
+        if multiclass and cfg["threshold_strategy"] != "fixed_0.5":
             # multiclass predictions use argmax; a binary threshold is meaningless
-            raise ConfigError("threshold_strategy=balanced_accuracy is binary-only; use fixed_0.5 (argmax) for 3 classes")
+            raise ConfigError(f"threshold_strategy=balanced_accuracy is binary-only; use fixed_0.5 (argmax) for "
+                              f"{n_classes} classes")
         external_cutoff(cfg)
         if cfg["external_cohort_file"]:
             # external check: only the image branch transfers (docs/protocol.md section 9)
@@ -334,7 +357,16 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
 
 
 def num_classes(cfg: Mapping[str, Any]) -> int:
+    target = cfg.get("target", target_registry.DEFAULT_TARGET)
+    if target != target_registry.DEFAULT_TARGET:
+        return target_registry.get_target(target).num_classes
     return 3 if cfg["label_scheme"] == "oncotype_3class_18_31" else 2
+
+
+def label_scheme_name(cfg: Mapping[str, Any]) -> str:
+    """``LabelDefinition.scheme`` of the cohort this configuration builds: label_scheme, or the target key."""
+    target = cfg.get("target", target_registry.DEFAULT_TARGET)
+    return cfg["label_scheme"] if target == target_registry.DEFAULT_TARGET else target
 
 
 def primary_branch(cfg: Mapping[str, Any]) -> str:
@@ -354,6 +386,9 @@ def _digest(payload: Mapping[str, Any]) -> str:
 
 
 BOX_IDENTITY_FIELDS = ("box_mode", "box_margin", "box_local_size", "dual_stream_embed_dim", "box_missing_policy")
+#: multi-target fields: part of train_id only when they differ from their default, so every train_id from before
+#: them (target=oncotype, split_scheme=per_run) is unchanged (docs/architecture.md section 3)
+DEFAULT_OMITTED_IDENTITY_FIELDS = ("target", "split_scheme")
 
 
 def train_identity(cfg: Mapping[str, Any], input_fingerprints: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -365,6 +400,8 @@ def train_identity(cfg: Mapping[str, Any], input_fingerprints: Mapping[str, str]
         if f.key == "box_convention" and (cfg.get("box_convention", "legacy") == "legacy" or not (
                 cfg.get("use_annotation_boxes") or cfg.get("box_mode", "none") != "none")):
             continue   # boxes read the corrected way get new train_ids; legacy reading reproduces v1 ids exactly
+        if f.key in DEFAULT_OMITTED_IDENTITY_FIELDS and format_value(f, cfg.get(f.key, f.default)) == f.default:
+            continue   # default target / split: the identity is exactly the one from before these fields
         if f.section == "train" and f.identity:
             ident[f.key] = format_value(f, cfg[f.key])
         elif f.section == "path" and f.identity:

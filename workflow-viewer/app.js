@@ -402,6 +402,7 @@
       <p class="muted">${esc(m.placeholderNote)}</p>
       ${window.CONFIG_SPACE ? `<p><button type="button" class="btn primary" data-view="configs">Explore all ${Number(window.CONFIG_SPACE.valid).toLocaleString("en-US")} valid configurations &rarr;</button></p>` : ""}
       <p><button type="button" class="btn ghost" data-view="results">Campaign results and paper tables &amp; figures &rarr;</button></p>
+      <p><button type="button" class="btn ghost" data-view="datasets">Datasets used and not used, and why &rarr;</button></p>
       <h3>Stages in order</h3>
       <div class="links">${order.map(stageLink).join("")}</div>
       <h3>Branches, options and loops</h3>
@@ -670,7 +671,7 @@
   // ------------------------------------------------------------------ views
   let currentView = "pipeline";
   // view name -> [tab, panel]; Configurations needs config-data.js, Results always exists (it explains a missing results-data.js)
-  const VIEWS = { pipeline: ["#tab-pipeline", "#pipeline-view"], configs: ["#tab-configs", "#config-view"], results: ["#tab-results", "#results-view"], proposals: ["#tab-proposals", "#proposals-view"] };
+  const VIEWS = { pipeline: ["#tab-pipeline", "#pipeline-view"], configs: ["#tab-configs", "#config-view"], results: ["#tab-results", "#results-view"], datasets: ["#tab-datasets", "#datasets-view"], proposals: ["#tab-proposals", "#proposals-view"] };
   const available = () => Object.keys(VIEWS).filter((v) => v !== "configs" || window.CONFIG_SPACE);
   function nextView(step) {
     const list = available();
@@ -688,6 +689,7 @@
     setPlaying(false);
     if (currentView === "configs" && window.WFV.onShowConfigs) window.WFV.onShowConfigs();
     if (currentView === "results" && window.WFV.onShowResults) window.WFV.onShowResults();
+    if (currentView === "datasets" && window.WFV.onShowDatasets) window.WFV.onShowDatasets();
     if (currentView === "proposals" && window.WFV.onShowProposals) window.WFV.onShowProposals();
   }
   Object.keys(VIEWS).forEach((v) => $(VIEWS[v][0]).addEventListener("click", () => showView(v)));
@@ -704,15 +706,16 @@
     showView,
     showStage(id) { showView("pipeline"); select(id, { focusNode: true }); },
     setOverlay,
-    onShowConfigs: null, onShowOptions: null, onShowResults: null, onShowProposals: null,
+    onShowConfigs: null, onShowOptions: null, onShowResults: null, onShowDatasets: null, onShowProposals: null,
   };
 
   // Deep links: #stage=<id>, #step=<1..N>, #theme=light|dark, #view=configs[&sub=options|shipped],
-  // #view=results[&sub=paper][&run=<train_id/eval_id>], #view=proposals[&sub=targets|pipeline|tests|evidence] (combine with &).
+  // #view=results[&sub=paper][&run=<train_id/eval_id>], #view=datasets[&sub=notused][&ds=duke|ispy2|tcga_breast|mama_mia],
+  // #view=proposals[&sub=targets|pipeline|tests|evidence] (combine with &).
   const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
   if (hash.get("theme") === "light" || hash.get("theme") === "dark") root.setAttribute("data-theme", hash.get("theme")), updateThemeLabel();
   if (hash.get("step")) setStep(parseInt(hash.get("step"), 10) - 1);
   else if (stageById.has(hash.get("stage"))) select(hash.get("stage"));
   // DOMContentLoaded fires after every parser-blocking script (configs.js) has run; a timer could fire earlier.
-  if (["configs", "results", "proposals"].includes(hash.get("view"))) document.addEventListener("DOMContentLoaded", () => showView(hash.get("view")));
+  if (["configs", "results", "datasets", "proposals"].includes(hash.get("view"))) document.addEventListener("DOMContentLoaded", () => showView(hash.get("view")));
 })();

@@ -15,6 +15,9 @@
    the external cohort.
 5. Surrogate analyses (``reporting.external``), published atomically to
    ``<validation_root>/<train_id>/ext-<dataset>-<hash8>/`` with ``COMPLETE``.
+6. A training on a target with a harmonised external column (``data/targets.tsv`` column ``external``) also gets
+   proper external validation rows (``analysis`` = ``target_*``: AUC with CI, Brier, calibration, sensitivity and
+   specificity at the Duke threshold) for that target.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from mribreast.artifacts import (ArtifactMismatch, atomic_dir, code_version, env
                                  is_complete, mark_complete, read_json, write_json_atomic, write_text_atomic)
 from mribreast.config import schema
 from mribreast.contracts import PATIENT_ID, SERIES_UIDS, STUDY_ID, BranchTrainer, CohortTable, prob_columns
+from mribreast.data.targets import get_target
 from mribreast.protocol import splits
 from mribreast.protocol.manifests import (EVALUATION_MANIFEST, SPLIT_MANIFEST, TRAIN_MANIFEST, check_schema,
                                           cohort_csv_text, prepared_frame, text_fingerprint, verify_fold,
@@ -137,6 +141,7 @@ def run_external_evaluation(cfg: Mapping[str, Any], cohort: CohortTable, externa
         raise ValueError("the external check applies the image branch; this training has none")
     num_classes = schema.num_classes(cfg)
     positive = int(cfg["positive_class"])
+    spec = get_target(cfg.get("target", "oncotype"))
     training = verified_training(cfg, cohort, checkpoint_root, input_fingerprints)
     tid, train_dir, folds = training["train_id"], training["train_dir"], training["folds"]
     eid = schema.external_eval_id(cfg, external_fingerprints, dataset)
@@ -226,6 +231,9 @@ def run_external_evaluation(cfg: Mapping[str, Any], cohort: CohortTable, externa
                 pred[column] = units[column].to_numpy()
         prediction_frames.append(pred)
         analyses = ext_report.surrogate_analyses(pred, rs_cutoff=cutoff)
+        if spec.external:
+            analyses = pd.concat([ext_report.target_validation(units, unit_probs, spec, threshold=threshold,
+                                                               positive=positive), analyses], ignore_index=True)
         n_pos = int((decision == positive).sum())
         rate, lo, hi = stats.wilson_ci(n_pos, len(decision))
         overview = pd.DataFrame([
@@ -284,7 +292,10 @@ def run_external_evaluation(cfg: Mapping[str, Any], cohort: CohortTable, externa
         "candidate_studies": int(len(audit)) if len(audit) else int(len(frame)),
         "evaluated_studies": int(len(kept)),
         "excluded_by_reason": excluded_counts,
-        "surrogate_note": ext_report.SURROGATE_NOTE,
+        "surrogate_note": ext_report.surrogate_note(spec.key),
+        "target": spec.describe(),
+        "target_validation": (f"{spec.key} <-> external {spec.external} (analysis target_*)" if spec.external
+                              else "none: the target has no harmonised external column (surrogates only)"),
         "cohort_notes": list(external.notes),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }

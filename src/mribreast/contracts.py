@@ -44,10 +44,11 @@ ROLES = ("fit", "selection", "threshold", "calibration", "outer_eval")
 
 @dataclass(frozen=True)
 class LabelDefinition:
-    scheme: str                      # "oncotype_binary_18" | "oncotype_3class_18_31"
-    cutoffs: tuple[float, ...]       # right-closed upper bounds: (18,) or (18, 31)
+    scheme: str                      # "oncotype_binary_18" | "oncotype_3class_18_31" | a target key (data/targets.tsv)
+    cutoffs: tuple[float, ...]       # right-closed upper bounds: (18,) or (18, 31); () for non-Oncotype targets
     class_names: tuple[str, ...]     # e.g. ("low_<=18", "high_>18")
     positive_class: int = 1
+    rule: str = ""                   # label rule text; "" = the Oncotype cutoff rule (keeps to_json byte-identical)
 
     @property
     def num_classes(self) -> int:
@@ -62,7 +63,7 @@ class LabelDefinition:
     def to_json(self) -> dict[str, Any]:
         return {"scheme": self.scheme, "cutoffs": list(self.cutoffs),
                 "class_names": list(self.class_names), "positive_class": self.positive_class,
-                "rule": "label = number of cutoffs strictly below score (score <= cutoff[i] -> i)"}
+                "rule": self.rule or "label = number of cutoffs strictly below score (score <= cutoff[i] -> i)"}
 
 
 def label_definition(scheme: str, positive_class: int = 1) -> LabelDefinition:

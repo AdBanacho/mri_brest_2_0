@@ -21,6 +21,15 @@ order (legacy keeps row order; ``general`` re-orders by phase), one study with b
 series descriptions (``general`` excludes it as ``phase_unparseable``).  Scores 18 and 31
 appear exactly to exercise label boundaries.  Tabular predictors carry a weak label
 signal.
+
+Multi-target columns (``mribreast.data.targets``; headers as in the real workbook where known,
+codings parsed from the third header row): Manufacturer (C), ER/PR/HER2 (X-Z), Mol Subtype (AA),
+staging T/N/M (AC-AE), Nottingham grade (AI), pathologic response to neoadjuvant therapy (BQ).
+Their values come from a SEPARATE random generator and are written after the workbook is filled,
+so the random stream behind every other value and table is unchanged. Planted signals (through
+the patient latent ``signal`` that also drives age and the imaging features): grade 3,
+ER-negative, N+ and T2+ rise with it; HER2 and the manufacturer are independent draws (negative
+controls). The images carry only the Oncotype label signal.
 """
 
 from __future__ import annotations
@@ -58,6 +67,7 @@ DENSITY_LEGEND = ("BI‐RADS density categories           (a. Almost entirely fa
 _CLINICAL_LAYOUT = {
     "A": ("Patient Information", "Patient ID", None),
     "B": ("MRI Technical Information", "Days to MRI (From the Date of Diagnosis)", None),
+    "C": (None, "Manufacturer", "{0 = GE MEDICAL SYSTEMS,\n1 = MPTronic software,\n2 = SIEMENS}"),
     "T": ("Demographics", "Date of Birth (Days)", "(Taking date of diagnosis as day 0)"),
     "U": (None, "Menopause (at diagnosis)", "{0 = pre,\n1 = post,\n2 = N/A}"),
     "V": (None, "Race and Ethnicity", "{0 = N/A\n1 = white,\n2 = black,\n3 = asian,\n4 = native,\n5 = hispanic}"),
@@ -65,7 +75,11 @@ _CLINICAL_LAYOUT = {
     "X": ("Tumor Characteristics", "ER", "{0 = neg,\n1 = pos}"),
     "Y": (None, "PR", "{0 = neg,\n1 = pos}"),
     "Z": (None, "HER2", "{0 = neg,\n1 = pos, 2 = borderline}"),
+    "AA": (None, "Mol Subtype", "{0 = luminal-like,\n1 = ER/PR pos, HER2 pos,\n2 = her2,\n3 = trip neg}"),
     "AB": (None, "Oncotype score", None),
+    "AC": (None, "Staging(Tumor Size)# [T]", None),
+    "AD": (None, "Staging(Nodes)#(Nx replaced by -1)[N]", None),
+    "AE": (None, "Staging(Metastasis)#(Mx -replaced by -1)[M]", None),
     "AI": (None, "Nottingham grade", "1=low 2=intermediate 3=high"),
     "AK": (None, "Tumor Location", "Side of cancer L=left R=right"),
     "AW": ("MRI Findings", "Multicentric/Multifocal", "{0 = no, 1 = yes}"),
@@ -75,7 +89,12 @@ _CLINICAL_LAYOUT = {
     "BA": (None, "Pec/Chest Involvement", "{0 = no, 1 = yes}"),
     "BB": ("SURGERY", "Surgery", "{0 = no,1 = yes}"),
     "BI": ("Recurrence", "Recurrence event(s)", "{0 = no, 1 = yes}"),
+    "BQ": ("Tumor Response", "Pathologic Response to Neoadjuvant Therapy",
+           "{1 = complete response,\n2 = not complete response,\n3 = DCIS only remaining,\n4 = LCIS only remaining,"
+           "\n5 = unavailable}"),
 }
+#: letters overwritten with planted multi-target values (separate generator; see the module docstring)
+TARGET_LETTERS = ("C", "X", "Y", "Z", "AA", "AC", "AD", "AE", "AI", "BQ")
 N_CLINICAL_COLUMNS = 98  # A..CT
 
 
@@ -86,6 +105,39 @@ def _uid(rng: np.random.Generator) -> str:
 def _score_for_class(rng: np.random.Generator, klass: int) -> float:
     lo, hi = [(3, 18), (19, 31), (32, 60)][klass]
     return float(rng.integers(lo, hi + 1))
+
+
+def _planted_targets(seed: int, signal: np.ndarray) -> dict[str, list[Any]]:
+    """Multi-target workbook values from their own generator (the main stream stays untouched)."""
+    rng = np.random.default_rng([int(seed), 2027])
+    n = len(signal)
+    grade_z = signal + rng.normal(scale=0.8, size=n)
+    grade = np.where(grade_z > 0.7, 3, np.where(grade_z < -0.9, 1, 2))
+    er = np.where(0.9 * signal + rng.normal(scale=0.8, size=n) > 1.0, 0, 1)
+    pr = np.where(er == 1, (rng.random(n) < 0.85).astype(int), (rng.random(n) < 0.15).astype(int))
+    her2 = rng.choice([0, 1, 2], size=n, p=[0.75, 0.18, 0.07])
+    hr = (er == 1) | (pr == 1)
+    subtype = np.where(hr & (her2 != 1), 0, np.where(hr, 1, np.where(her2 == 1, 2, 3)))
+    node_z = 0.6 * signal + rng.normal(scale=0.8, size=n)
+    n_stage = np.where(node_z < 0.3, 0, rng.choice([1, 2, 3], size=n, p=[0.6, 0.25, 0.15]))
+    n_stage = np.where(rng.random(n) < 0.05, -1, n_stage)
+    t_z = 0.6 * signal + rng.normal(scale=0.8, size=n)
+    t_stage = np.where(t_z < 0.0, 1, np.where(t_z < 1.0, 2, rng.choice([3, 4], size=n, p=[0.8, 0.2])))
+    t_stage = np.where(rng.random(n) < 0.03, 0, t_stage)
+    m_stage = (rng.random(n) < 0.03).astype(int)
+    manufacturer = rng.choice([0, 1, 2], size=n, p=[0.55, 0.05, 0.40])
+    nat = rng.random(n) < 0.35
+    p_complete = 1 / (1 + np.exp(-(1.2 * (subtype == 3) + 0.8 * (her2 == 1) - 1.3)))
+    response = np.where(rng.random(n) < p_complete, 1, rng.choice([2, 3, 4, 5], size=n, p=[0.75, 0.15, 0.05, 0.05]))
+    values: dict[str, list[Any]] = {
+        "C": manufacturer.tolist(), "X": er.tolist(), "Y": pr.tolist(), "Z": her2.tolist(), "AA": subtype.tolist(),
+        "AC": t_stage.tolist(), "AD": n_stage.tolist(), "AE": m_stage.tolist(), "AI": grade.tolist(),
+        "BQ": [int(r) if k else None for r, k in zip(response, nat)],
+    }
+    for letter in ("X", "AI"):   # a few missing-value tokens, as in the real workbook
+        for j in rng.choice(n, size=max(1, n // 25), replace=False):
+            values[letter][j] = "NC"
+    return values
 
 
 def write_duke_tables(root: Path, n_patients: int = 60, seed: int = 0, shape: Sequence[int] = (32, 32, 16),
@@ -202,6 +254,14 @@ def write_duke_tables(root: Path, n_patients: int = 60, seed: int = 0, shape: Se
         for r in range(n_patients):
             value = column_values[r] if column_values is not None else int(rng.integers(0, 3))
             ws.cell(row=4 + r, column=col, value=value)
+    targets = _planted_targets(seed, signal)
+    for letter in TARGET_LETTERS:
+        col = next(c for c in range(1, N_CLINICAL_COLUMNS + 1) if get_column_letter(c) == letter)
+        for r in range(n_patients):
+            ws.cell(row=4 + r, column=col).value = targets[letter][r]   # None must clear the cell
+    for letter, name in (("C", "manufacturer_code"), ("X", "er"), ("Y", "pr"), ("Z", "her2"), ("AC", "t_stage"),
+                         ("AD", "n_stage"), ("AI", "grade"), ("BQ", "pcr_code")):
+        patients[name] = [np.nan if v in (None, "NC") else float(v) for v in targets[letter]]
     legend = wb.create_sheet("Legend")
     legend["A1"] = "Synthetic workbook for tests; no real patient data."
     wb.create_sheet("Column Explanations")["A1"] = "See mribreast.data.duke.CLINICAL_EXCEL_COLUMNS"

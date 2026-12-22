@@ -1,0 +1,71 @@
+{
+  "policy_id": "duke_multitarget_allowed_predictors",
+  "version": "2.0",
+  "description": "Target-aware allowed predictors for the multi-target design (docs/research/multi-target-design.md section 3.3). Used for every target other than oncotype and for prediction_time=post_biopsy; the Oncotype target at prediction_time=mri keeps allowed_predictors_v1.json (unchanged behaviour). prediction_time 'mri' equals v1. A target's own source columns and anything derived from them are always forbidden, whatever the profile allows (mribreast.data.targets.SOURCE_COLUMNS[*].predictors); each profile removes further columns.",
+  "prediction_times": {
+    "mri": {
+      "clinical": {
+        "columns": [
+          "age_at_diagnosis_years",
+          "menopause",
+          "tumor_laterality",
+          "multicentric_multifocal",
+          "contralateral_breast_involvement",
+          "suspicious_lymph_nodes",
+          "skin_nipple_involvement",
+          "pectoral_chest_involvement"
+        ]
+      },
+      "clinical_sensitive": {"columns": ["race_ethnicity"], "sensitive": true},
+      "kinetic": {"prefixes": ["kinetic_"]},
+      "morphology": {"prefixes": ["morphology_"]},
+      "heterogeneity": {"prefixes": ["heterogeneity_"]},
+      "density": {"columns": ["density_consensus", "density_ordinal_mean"]},
+      "mricore": {"prefixes": ["mricore_"]}
+    },
+    "post_biopsy": {
+      "clinical": {
+        "columns": [
+          "age_at_diagnosis_years",
+          "menopause",
+          "tumor_laterality",
+          "multicentric_multifocal",
+          "contralateral_breast_involvement",
+          "suspicious_lymph_nodes",
+          "skin_nipple_involvement",
+          "pectoral_chest_involvement"
+        ]
+      },
+      "clinical_sensitive": {"columns": ["race_ethnicity"], "sensitive": true},
+      "kinetic": {"prefixes": ["kinetic_"]},
+      "morphology": {"prefixes": ["morphology_"]},
+      "heterogeneity": {"prefixes": ["heterogeneity_"]},
+      "density": {"columns": ["density_consensus", "density_ordinal_mean"]},
+      "mricore": {"prefixes": ["mricore_"]},
+      "pathology": {
+        "columns": ["pathology_er", "pathology_pr", "pathology_her2", "pathology_grade"],
+        "exempt_from_forbidden": true,
+        "note": "Core-biopsy receptors and Nottingham grade, known before surgery and before the Oncotype assay (clinico-pathological comparator, Magee-style). Exempt from the forbidden tokens er/pr/her2/grade by exact name only."
+      }
+    }
+  },
+  "profiles": {
+    "default": {"forbid": [], "note": "receptor, grade, histology and Oncotype targets"},
+    "node": {"forbid": ["suspicious_lymph_nodes"], "note": "node_pos: the MRI node read is the target's proxy"},
+    "age_control": {"forbid": ["age_at_diagnosis_years", "menopause"], "note": "age_ge50, postmeno, rs_age"},
+    "post_biopsy": {"forbid": [], "note": "pcr_duke (and later survival): pathology group allowed at prediction_time=post_biopsy"},
+    "size_control": {"forbid": ["multicentric_multifocal"], "note": "t_stage_2plus, multifocal"}
+  },
+  "forbidden": {
+    "exact": ["oncotype_score", "label", "patient_id", "study_id", "series_uids", "oncotypecategory", "target_value",
+              "master_fold"],
+    "tokens": [
+      "er", "pr", "her2", "receptor", "subtype", "mol",
+      "stage", "staging", "grade", "nottingham", "histologic", "tubule", "nuclear", "mitotic",
+      "metastatic", "metastasis",
+      "surgery", "therapy", "chemotherapy", "endocrine", "radiation", "oophorectomy", "neoadjuvant", "adjuvant",
+      "response", "recurrence", "death", "followup", "pcr", "manufacturer", "scanner"
+    ],
+    "substrings": ["oncotype", "label", "recurrence_score", "follow_up", "days_to_surgery", "pathologic", "field_strength"]
+  }
+}

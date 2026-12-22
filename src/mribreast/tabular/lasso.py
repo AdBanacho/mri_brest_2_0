@@ -48,8 +48,9 @@ FEATURE_GROUP_COLORS = {
     "heterogeneity": "#E45756",
     "density": "#B279A2",
     "mricore": "#9D755D",
+    "pathology": "#72B7B2",
 }
-_PREFIX_GROUPS = ("kinetic", "morphology", "heterogeneity", "density", "mricore")
+_PREFIX_GROUPS = ("kinetic", "morphology", "heterogeneity", "density", "mricore", "pathology")
 
 
 def feature_group(feature_name: str) -> str:

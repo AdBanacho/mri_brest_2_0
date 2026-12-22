@@ -32,6 +32,8 @@ from mribreast.artifacts import is_complete, write_json_atomic, write_text_atomi
 from mribreast.reporting import plots
 from mribreast.reporting.external import EXTERNAL_PREFIX, SURROGATE_NOTE, collect_external
 from mribreast.reporting.report import summary_report
+from mribreast.reporting.targets import (DEFAULT_TARGET, EXPLORATORY_NOTE, run_target, target_results,
+                                         write_table_s6)
 
 CLASSIFICATION_METRICS = ("accuracy", "balanced_accuracy", "sensitivity", "specificity", "auc_roc", "decision_threshold")
 RANKING_METRICS = ("auc_roc", "balanced_accuracy", "sensitivity", "specificity")
@@ -157,6 +159,7 @@ def collect_results(validation_root: Path, expected_folds: int, summary_root: Pa
             "observed_fold_ids": ",".join(map(str, observed)),
             "has_complete_flag": has_flag,
             "is_complete": complete,
+            "target": run_target(config),
         }
         for column in metric_columns:
             values = metrics[column].dropna()
@@ -210,7 +213,19 @@ def summarize(validation_root: Path, summary_root: Path, *, expected_folds: int,
         raise ValueError("top_n must be at least 1.")
     validation_root, summary_root = Path(validation_root), Path(summary_root)
     summary_root.mkdir(parents=True, exist_ok=True)
-    folds, configurations, warnings = collect_results(validation_root, expected_folds, summary_root)
+    folds, all_configurations, warnings = collect_results(validation_root, expected_folds, summary_root)
+    # Oncotype (the manuscript) and every other target are summarised separately and never ranked together.
+    is_oncotype = all_configurations["target"] == DEFAULT_TARGET
+    target_overview = _write_targets(validation_root, summary_root, folds, all_configurations[~is_oncotype],
+                                     include_incomplete)
+    configurations = all_configurations[is_oncotype].drop(columns="target").reset_index(drop=True)
+    folds = folds[folds["run_id"].isin(set(configurations["run_id"]))].reset_index(drop=True)
+    if configurations.empty:
+        external = collect_external(validation_root, include_incomplete)
+        return {"summary_dir": str(summary_root), "discovered": 0, "complete": 0, "incomplete": 0, "ranked": 0,
+                "ranked_run_ids": [], "best_run_id": None,
+                "external_evaluations": sorted(external["run_id"].unique().tolist()) if not external.empty else [],
+                "warnings": warnings, "targets": target_overview}
     ranked = rank_configurations(configurations, include_incomplete)
 
     write_text_atomic(summary_root / "all_validation_metrics.csv", _csv(folds))
@@ -254,7 +269,45 @@ def summarize(validation_root: Path, summary_root: Path, *, expected_folds: int,
         "best_run_id": best["run_id"] if best else None,
         "external_evaluations": sorted(external["run_id"].unique().tolist()) if not external.empty else [],
         "warnings": warnings,
+        "targets": target_overview,
     }
+
+
+def _write_targets(validation_root: Path, summary_root: Path, folds: pd.DataFrame, configurations: pd.DataFrame,
+                   include_incomplete: bool) -> dict[str, Any]:
+    """``targets/<target>/`` per target (ranked within the target) + ``targets/target_summary.csv``."""
+    if configurations.empty:
+        return {}
+    out: dict[str, Any] = {}
+    root = summary_root / "targets"
+    for target, group in configurations.groupby("target", sort=True):
+        directory = root / str(target)
+        directory.mkdir(parents=True, exist_ok=True)
+        group = group.drop(columns="target")
+        write_text_atomic(directory / "all_validation_metrics.csv",
+                          _csv(folds[folds["run_id"].isin(set(group["run_id"]))]))
+        write_text_atomic(directory / "configuration_summary.csv", _csv(group.sort_values("run_id")))
+        try:
+            ranked = rank_configurations(group, include_incomplete)
+        except ValueError:
+            ranked = pd.DataFrame()
+        write_text_atomic(directory / "ranked_configurations.csv", _csv(ranked))
+        out[str(target)] = {"discovered": int(len(group)), "complete": int(group["is_complete"].sum()),
+                            "ranked_run_ids": ranked["run_id"].tolist() if not ranked.empty else []}
+    results = target_results(validation_root, configurations)
+    if not include_incomplete:
+        results = results[results["is_complete"].astype(bool)]
+    write_text_atomic(root / "target_summary.csv", _csv(results.drop(columns="is_complete")))
+    write_table_s6(root, results)
+    lines = ["# Multi-target evaluations", "", f"> {EXPLORATORY_NOTE}", "",
+             "| target | role | branch | n | AUC (95% CI) | fold mean | flag | run |", "|---|---|---|---|---|---|---|---|"]
+    for r in results.to_dict("records"):
+        ci = (f"{r['auc']:.3f} ({r['auc_lo']:.3f}-{r['auc_hi']:.3f})" if np.isfinite(r["auc_lo"])
+              else (f"{r['auc']:.3f}" if np.isfinite(r["auc"]) else ""))
+        lines.append(f"| {r['target']} | {r['role']} | {r['branch']} | {r['n_patients'] or ''} | {ci} | "
+                     f"{r['fold_auc_mean']:.3f} | {r['flag']} | {r['run_id']} |")
+    write_text_atomic(root / "target_report.md", "\n".join(lines) + "\n")
+    return out
 
 
 def _external_section(external: pd.DataFrame) -> str:

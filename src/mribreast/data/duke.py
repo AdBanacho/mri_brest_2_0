@@ -29,6 +29,16 @@ pre-contrast + ``phase_count - 1`` consecutive post-contrast phases; anything th
 prevents interpreting pre/post is reported in the audit (study excluded) or raised
 (metadata lacking every column needed to interpret phases).
 
+Targets
+-------
+``target=oncotype`` (default) is the code path above, unchanged. Any other target
+(``mribreast.data.targets``) replaces the Oncotype score by the target's label: patients
+with a label are eligible, every other workbook patient is audited with the target's
+reason (missing value, excluded code, not eligible). The audit then carries ``target`` and
+``target_value`` instead of ``oncotype_score``. Tabular predictors derived from the
+target's sources and those of its policy profile leave the tabular branch (noted), and
+the target-aware policy check rejects anything that slips through.
+
 NBIA digest columns (file not distributed; inferred from legacy ``read_from_xlmx.py``):
 sheet ``Metadata``, header row 0, required ``Patient ID``, ``Study Instance UID``,
 ``Series Instance UID``; optional ``Series Description``, ``Phase Index``,
@@ -52,7 +62,8 @@ from mribreast.contracts import (
 from mribreast.data.density import merge_density
 from mribreast.data.imaging_features import IMAGING_FEATURE_GROUPS, merge_imaging_features
 from mribreast.data.mricore import merge_mricore
-from mribreast.data.predictor_policy import check_label_leakage, policy_from_cfg
+from mribreast.data import targets as target_registry
+from mribreast.data.predictor_policy import check_cfg, check_label_leakage, policy_from_cfg, target_forbidden
 
 # ---------------------------------------------------------------------------
 # Clinical workbook (Clinical_and_Other_Features.xlsx, sheet "Data", 3 header rows)
@@ -92,7 +103,9 @@ METADATA_REQUIRED = {"Patient ID": PATIENT_ID, "Study Instance UID": STUDY_ID, "
 METADATA_OPTIONAL = {"Series Description": "series_description", "Phase Index": "phase_index",
                      "Series Number": "series_number", "Number of Images": "num_images",
                      "Modality": "modality", "Study Date": "study_date"}
-FEATURE_GROUPS = ("clinical", *IMAGING_FEATURE_GROUPS, "density", "mricore")
+FEATURE_GROUPS = ("clinical", *IMAGING_FEATURE_GROUPS, "density", "mricore", "pathology")
+#: cohort column with the master-split outer fold of each patient (split_scheme=master only; never a predictor)
+MASTER_FOLD = "master_fold"
 LEGACY_ORDER_NOTE = ("duke_legacy_3d: series_uids are the first phase_count series of each study in the CURRENT "
                      "metadata-file row order (assumed acquisition order pre, post1..; not verified by legacy)")
 
@@ -270,14 +283,18 @@ def _scored_patients(clinical: pd.DataFrame, label_def: LabelDefinition) -> pd.D
     return scored
 
 
-def _unscored_audit(metadata: pd.DataFrame, clinical: pd.DataFrame, scored_ids: set[str]) -> list[dict[str, Any]]:
+def _unscored_audit(metadata: pd.DataFrame, clinical: pd.DataFrame, scored_ids: set[str],
+                    reasons: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
     rows = []
     clinical_ids = set(clinical["patient_id"])
     meta = metadata.dropna(subset=[STUDY_ID])
     for (patient, study), group in meta.groupby([PATIENT_ID, STUDY_ID], sort=True, dropna=True):
         if patient in scored_ids:
             continue
-        reason = "missing_oncotype_score" if patient in clinical_ids else "no_clinical_record"
+        if patient not in clinical_ids:
+            reason = "no_clinical_record"
+        else:
+            reason = (reasons or {}).get(patient) or "missing_oncotype_score"
         rows.append(_audit_row(patient, study, np.nan, np.nan, len(group), group["series_uid"].nunique(), 0, False, reason))
     return rows
 
@@ -289,12 +306,16 @@ def _missing_metadata_audit(scored: pd.DataFrame, metadata: pd.DataFrame) -> lis
 
 
 def select_studies_legacy(metadata: pd.DataFrame, clinical: pd.DataFrame, label_def: LabelDefinition,
-                          phase_count: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Legacy eligibility (``read_from_xlmx.py:226-247``) -> (studies, audit)."""
-    scored = _scored_patients(clinical, label_def)
+                          phase_count: int, *, scored: pd.DataFrame | None = None,
+                          unscored_reasons: Mapping[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Legacy eligibility (``read_from_xlmx.py:226-247``) -> (studies, audit).
+
+    ``scored`` (``patient_id``, ``oncotype_score`` = the label's source value, ``label``) replaces the Oncotype
+    eligibility for other targets; ``unscored_reasons`` gives the audit reason of the other workbook patients."""
+    scored = _scored_patients(clinical, label_def) if scored is None else scored
     scored_ids = set(scored["patient_id"])
     labelled = metadata.merge(scored.rename(columns={"patient_id": PATIENT_ID}), on=PATIENT_ID, how="inner")
-    audit = _unscored_audit(metadata, clinical, scored_ids) + _missing_metadata_audit(scored, metadata)
+    audit = _unscored_audit(metadata, clinical, scored_ids, unscored_reasons) + _missing_metadata_audit(scored, metadata)
     rows = []
     for study, group in labelled.groupby(STUDY_ID, sort=True):  # groupby drops NaN study ids like legacy
         group = group.sort_values("row_index", kind="stable")
@@ -322,7 +343,8 @@ def select_studies_legacy(metadata: pd.DataFrame, clinical: pd.DataFrame, label_
 
 
 def select_studies_general(metadata: pd.DataFrame, clinical: pd.DataFrame, label_def: LabelDefinition,
-                           phase_count: int, phase_order: str = "explicit") -> tuple[pd.DataFrame, pd.DataFrame]:
+                           phase_count: int, phase_order: str = "explicit", *, scored: pd.DataFrame | None = None,
+                           unscored_reasons: Mapping[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Verified selection: explicit phase indices, pre + (phase_count-1) consecutive posts.
 
     ``phase_order=metadata`` keeps file row order but still requires that the parsed indices
@@ -341,9 +363,10 @@ def select_studies_general(metadata: pd.DataFrame, clinical: pd.DataFrame, label
         raise CohortError(f"series UIDs assigned to several studies: {sorted(shared_series)[:5]}")
     patients_per_study = metadata.groupby(STUDY_ID)[PATIENT_ID].nunique()
 
-    scored = _scored_patients(clinical, label_def)
+    scored = _scored_patients(clinical, label_def) if scored is None else scored
     score_map = scored.set_index("patient_id")
-    audit = _unscored_audit(metadata, clinical, set(scored["patient_id"])) + _missing_metadata_audit(scored, metadata)
+    audit = (_unscored_audit(metadata, clinical, set(scored["patient_id"]), unscored_reasons)
+             + _missing_metadata_audit(scored, metadata))
     rows = []
     for study, group in metadata.groupby(STUDY_ID, sort=True):
         group = group.sort_values("row_index", kind="stable")
@@ -411,9 +434,12 @@ def study_records(studies: pd.DataFrame, metadata: pd.DataFrame) -> list[StudyRe
 # ---------------------------------------------------------------------------
 # Tabular feature groups
 # ---------------------------------------------------------------------------
-def add_tabular_groups(studies: pd.DataFrame, clinical: pd.DataFrame, cfg: Mapping[str, Any]
-                       ) -> tuple[pd.DataFrame, list[str], list[str], list[str]]:
-    """Attach the configured feature groups (legacy ``prepare_studies_and_features``)."""
+def add_tabular_groups(studies: pd.DataFrame, clinical: pd.DataFrame, cfg: Mapping[str, Any],
+                       exclude_columns: Sequence[str] = ()) -> tuple[pd.DataFrame, list[str], list[str], list[str]]:
+    """Attach the configured feature groups (legacy ``prepare_studies_and_features``).
+
+    ``exclude_columns``: predictors that may not be used for the configured target (its own sources and its policy
+    profile); they are left out of the clinical/pathology groups and listed in the notes."""
     groups = tuple(dict.fromkeys(cfg.get("feature_groups", ("clinical",))))
     unknown = set(groups) - set(FEATURE_GROUPS)
     if unknown:
@@ -422,12 +448,17 @@ def add_tabular_groups(studies: pd.DataFrame, clinical: pd.DataFrame, cfg: Mappi
     categorical: list[str] = []
     notes: list[str] = []
     frame = studies
+    excluded = set(exclude_columns)
     if "clinical" in groups:
         cols = list(CLINICAL_PREDICTOR_COLUMNS)
         if cfg.get("include_sensitive", False):
             cols += list(SENSITIVE_CLINICAL_PREDICTOR_COLUMNS)
+        if excluded & set(cols):
+            notes.append(f"target {cfg.get('target')}: clinical predictors left out "
+                         f"{[c for c in cols if c in excluded]} (target source / policy profile)")
+            cols = [c for c in cols if c not in excluded]
         frame = frame.merge(clinical[["patient_id", *cols]], on=PATIENT_ID, how="left", validate="many_to_one")
-        continuous += list(CLINICAL_CONTINUOUS_COLUMNS)
+        continuous += [c for c in CLINICAL_CONTINUOUS_COLUMNS if c in cols]
         categorical += [c for c in cols if c not in CLINICAL_CONTINUOUS_COLUMNS]
     imaging_groups = tuple(g for g in groups if g in IMAGING_FEATURE_GROUPS)
     if imaging_groups:
@@ -449,6 +480,20 @@ def add_tabular_groups(studies: pd.DataFrame, clinical: pd.DataFrame, cfg: Mappi
         notes.append(f"density coverage: {report}")
         if report["coverage"] < 0.5:
             notes.append("WARNING: density group covers <50% of studies; missing values are imputed fold-locally")
+    if "pathology" in groups:
+        path = cfg.get("clinical_features_file")
+        if not path:
+            raise CohortError("feature group pathology needs clinical_features_file")
+        try:
+            table, cols, dropped = target_registry.pathology_features(path, exclude=sorted(excluded))
+        except target_registry.TargetError as exc:
+            raise CohortError(str(exc)) from exc
+        if not cols:
+            raise CohortError(f"feature group pathology: every pathology predictor is excluded for target "
+                              f"{cfg.get('target')} ({dropped})")
+        frame = frame.merge(table, on=PATIENT_ID, how="left", validate="many_to_one")
+        categorical += cols
+        notes.append(f"pathology predictors {cols}" + (f"; left out for this target {dropped}" if dropped else ""))
     if "mricore" in groups:
         path = cfg.get("mricore_features_file")
         if not path:
@@ -476,47 +521,112 @@ class DukeCohortSource:
         profile = cfg.get("profile", "duke_legacy_3d")
         phase_count = int(cfg.get("phase_count", 5))
         phase_order = cfg.get("phase_order", "metadata")
-        label_def = label_definition(cfg.get("label_scheme", "oncotype_binary_18"), int(cfg.get("positive_class", 1)))
+        try:
+            spec = target_registry.require_active(cfg.get("target", target_registry.DEFAULT_TARGET))
+        except target_registry.TargetError as exc:
+            raise CohortError(str(exc)) from exc
         policy = policy_from_cfg(cfg)
 
         clinical = read_clinical_workbook(cfg["clinical_features_file"])
         metadata = read_metadata_digest(cfg["metadata_file"])
-        notes = [f"profile={profile}", f"label={label_def.to_json()}", f"predictor_policy={policy.describe()}"]
+        scored, unscored_reasons, target_notes = None, None, []
+        if spec.is_default:
+            label_def = label_definition(cfg.get("label_scheme", "oncotype_binary_18"), int(cfg.get("positive_class", 1)))
+        else:
+            label_def = spec.label_definition(int(cfg.get("positive_class", 1)))
+            scored, unscored_reasons, target_notes = _target_scored(cfg["clinical_features_file"], spec)
+        notes = [f"profile={profile}", f"label={label_def.to_json()}", f"predictor_policy={policy.describe()}",
+                 *target_notes]
         if profile == "duke_legacy_3d" and phase_order == "metadata":
-            studies, audit = select_studies_legacy(metadata, clinical, label_def, phase_count)
+            studies, audit = select_studies_legacy(metadata, clinical, label_def, phase_count, scored=scored,
+                                                   unscored_reasons=unscored_reasons)
             notes.append(LEGACY_ORDER_NOTE)
         elif profile == "duke_legacy_3d":
             raise CohortError("profile duke_legacy_3d reproduces metadata row order; use profile=general for phase_order=explicit")
         else:
-            studies, audit = select_studies_general(metadata, clinical, label_def, phase_count, phase_order)
+            studies, audit = select_studies_general(metadata, clinical, label_def, phase_count, phase_order,
+                                                    scored=scored, unscored_reasons=unscored_reasons)
             notes.append(f"general: phases selected by parsed phase index (phase_order={phase_order}), pre + {phase_count - 1} posts required")
         if studies.empty:
             raise CohortError("no eligible studies (see audit)")
         # legacy final inner join with the clinical table (many_to_one)
         studies = studies.loc[studies[PATIENT_ID].isin(set(clinical["patient_id"]))].reset_index(drop=True)
+        if not spec.is_default:
+            # the audit's score column holds the target's source value; name it for what it is
+            audit = audit.rename(columns={ONCOTYPE_SCORE: "target_value"})
+            audit.insert(2, "target", spec.key)
 
         continuous: list[str] = []
         categorical: list[str] = []
         if "tabular" in tuple(cfg.get("branches", ("image", "tabular"))):
-            studies, continuous, categorical, group_notes = add_tabular_groups(studies, clinical, cfg)
+            forbidden = target_forbidden(policy, cfg)
+            studies, continuous, categorical, group_notes = add_tabular_groups(studies, clinical, cfg,
+                                                                               exclude_columns=forbidden)
             notes += group_notes
-            policy.check([*continuous, *categorical], prediction_time=cfg.get("prediction_time", "mri"),
-                         include_sensitive=bool(cfg.get("include_sensitive", False)))
-            check_label_leakage(studies, [*continuous, *categorical], score=studies[ONCOTYPE_SCORE])
+            check_cfg(policy, [*continuous, *categorical], cfg)
+            check_label_leakage(studies, [*continuous, *categorical], score=studies[ONCOTYPE_SCORE],
+                                score_name="oncotype_score" if spec.is_default else "target_value")
             if "imaging_features_matched" in studies:
                 matched = dict(zip(studies[STUDY_ID], studies["imaging_features_matched"]))
                 audit["imaging_features_matched"] = audit[STUDY_ID].map(matched)
         studies = studies.drop(columns=[ONCOTYPE_SCORE, "imaging_features_matched"], errors="ignore")
+        extra_columns: list[str] = []
+        if cfg.get("split_scheme", "per_run") == "master":
+            studies, master_note = _attach_master_fold(studies, cfg)
+            notes.append(master_note)
+            extra_columns.append(MASTER_FOLD)
         labels_present = sorted(studies[LABEL].unique())
         notes.append(f"studies={len(studies)} patients={studies[PATIENT_ID].nunique()} "
                      f"class_counts={studies[LABEL].value_counts().sort_index().to_dict()}")
         if labels_present != list(range(label_def.num_classes)):
             notes.append(f"WARNING: labels present {labels_present} do not cover all {label_def.num_classes} classes")
         frame = studies[[PATIENT_ID, STUDY_ID, LABEL, SERIES_UIDS, *continuous, *categorical,
-                         *[c for c in studies.columns if c == "series_descriptions"]]].copy()
+                         *[c for c in studies.columns if c == "series_descriptions"], *extra_columns]].copy()
         frame[LABEL] = frame[LABEL].astype("int64")
         return CohortTable(frame=frame.reset_index(drop=True), continuous_columns=continuous,
                            categorical_columns=categorical, label=label_def, audit=audit.reset_index(drop=True), notes=notes)
+
+
+def _target_scored(path: str | Path, spec: "target_registry.TargetSpec"
+                   ) -> tuple[pd.DataFrame, dict[str, str], list[str]]:
+    """Labelled patients of ``spec`` in the shape of :func:`_scored_patients` + audit reasons of the others."""
+    try:
+        labels, table = target_registry.target_labels(path, spec)
+    except target_registry.TargetError as exc:
+        raise CohortError(str(exc)) from exc
+    known = labels[labels["label"].notna()]
+    scored = pd.DataFrame({"patient_id": known["patient_id"].astype(str).to_numpy(),
+                           ONCOTYPE_SCORE: known["target_value"].to_numpy(dtype=float),
+                           LABEL: known["label"].astype("int64").to_numpy()})
+    unknown = labels[labels["label"].isna()]
+    reasons = {str(p): f"target_{spec.key}:{r}" for p, r in zip(unknown["patient_id"], unknown["reason"])}
+    counts = known["label"].astype(int).value_counts().sort_index()
+    notes = [f"target={spec.key} ({spec.kind}, family {spec.family}, role {spec.role}, policy profile {spec.profile}): "
+             f"{len(known)} of {len(labels)} workbook patients labelled, classes "
+             f"{ {spec.class_names[int(k)]: int(v) for k, v in counts.items()} }; eligibility: {spec.eligibility}",
+             f"target sources (by header text): {table.describe()}",
+             "target excluded reasons: " + str(unknown["reason"].value_counts().to_dict())]
+    return scored, reasons, notes
+
+
+def _attach_master_fold(studies: pd.DataFrame, cfg: Mapping[str, Any]) -> tuple[pd.DataFrame, str]:
+    """``split_scheme=master``: outer fold of each patient from the master table of every workbook patient."""
+    from mribreast.protocol.splits import make_master_table, master_table_hash
+
+    try:
+        strata = target_registry.master_strata(cfg["clinical_features_file"])
+    except target_registry.TargetError as exc:
+        raise CohortError(str(exc)) from exc
+    table = make_master_table(strata, num_folds=int(cfg.get("num_folds", 5)), seed=int(cfg.get("seed", 42)))
+    folds = dict(zip(table[PATIENT_ID], table[MASTER_FOLD]))
+    missing = sorted(set(studies[PATIENT_ID]) - set(folds))
+    if missing:
+        raise CohortError(f"split_scheme=master: patients {missing[:5]} are not in the master table")
+    out = studies.copy()
+    out[MASTER_FOLD] = out[PATIENT_ID].map(folds).astype("int64")
+    return out, (f"split_scheme=master: {len(table)} workbook patients in {int(cfg.get('num_folds', 5))} folds "
+                 f"(seed {int(cfg.get('seed', 42))}, strata ER x grade 3 x has Oncotype), master table "
+                 f"{master_table_hash(table)}")
 
 
 def cohort_to_csv_frame(frame: pd.DataFrame) -> pd.DataFrame:

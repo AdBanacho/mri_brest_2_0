@@ -181,6 +181,26 @@ def test_paper_writes_an_external_check_table(duke_run, tmp_path):
     assert numbers["external_check"] and result["main_runs"] == [ref]
     assert "Not part of the Duke cross-validated" in (tmp_path / "paper" / "tables" /
                                                       "tableS_external_check.md").read_text(encoding="utf-8")
+    assert set(table["Role"]) == {"pre-specified reference"}
+    assert "figS4_external_check" in result["figures"]
+    assert (tmp_path / "paper" / "figures" / "figS4_external_check.png").is_file()
+    assert "Fig. S4 External check" in (tmp_path / "paper" / "paper_report.md").read_text(encoding="utf-8")
+
+
+def test_external_check_roles_and_figure_rows(duke_run):
+    from mribreast.reporting.paper import external_forest_rows, external_role
+
+    assert external_role("tr-a", "tr-a", ["tr-a"]) == "pre-specified reference"
+    assert external_role("tr-b", "tr-a", ["tr-a", "tr-b"]) == "main analysis"
+    assert external_role("tr-c", "tr-a", ["tr-a"]) == "exploratory"   # e.g. B11 checked after the v1 results
+    external = collect_external(duke_run["tmp"] / "val")
+    rows = external_forest_rows(external, {}, None)
+    auc = external[(external["model"] == "ensemble") & (external["analysis"] == "auc")]
+    assert len(rows) == int(np.isfinite(auc["estimate"].astype(float)).sum()) > 0
+    assert all(r["label"].startswith("TCGA: ") and r["lo"] <= r["estimate"] <= r["hi"] for r in rows)
+    assert {"TCGA: HR positive", "TCGA: HER2 positive"} <= {r["label"] for r in rows}
+    assert any(r["label"].startswith("TCGA: research RS > ") for r in rows)
+    assert external_forest_rows(external.iloc[0:0], {}, None) == []
 
 
 def test_surrogate_analyses_edge_cases():

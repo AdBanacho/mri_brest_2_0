@@ -18,6 +18,7 @@ summary_root	path	path			0	legacy	Summary and ranking output
 slurm_logs	path	path			0	legacy	Slurm stdout/stderr and frozen run snapshots (controller only)
 profile	train	choice	duke_legacy_3d	duke_legacy_3d|general	1	new	Protocol profile: legacy-compatible or general (stricter) protocol
 label_scheme	train	choice	oncotype_binary_18	oncotype_binary_18|oncotype_3class_18_31	1	new	<=18 -> 0 and >18 -> 1, or <=18 / (18,31] / >31
+target	train	choice	oncotype	oncotype|er_pos|pr_pos|hr_pos|her2_pos|triple_negative|luminal_a|subtype4|grade3|grade3_vs_1|node_pos|t_stage_2plus|multifocal|age_ge50|postmeno|scanner_ge|rs25_erpos|rs_age|pcr_duke|grade_ord|mitotic_high|nuclear_high|lobular|ki67_high|node_burden|rs_cont|drfs|rfs|os|pcr_pooled	1	new	What is predicted (src/mribreast/data/targets.tsv): oncotype = Oncotype label of label_scheme (default; existing ids unchanged); any other target derives its label from the Duke clinical workbook by header text and enters train_id; planned targets are rejected
 positive_class	train	int	1		1	new	Positive class index for binary metrics and thresholds
 branches	train	csv	image,tabular	image|tabular	1	new	Branches to fit: image, tabular, or both (late fusion)
 phase_count	train	int	5		1	legacy-constant	Series (phases) per study; legacy MAX_SERIES_PER_STUDY=5
@@ -52,13 +53,13 @@ box_local_size	train	ints	64 64 32		1	new	dual_stream local crop target in loade
 dual_stream_embed_dim	train	int	128		1	new	dual_stream embedding width per encoder
 box_missing_policy	train	choice	error	error|full_image|drop	1	new	Study without an eligible box: fail, use full image, or drop sample (audited in box_audit.csv)
 box_convention	train	choice	tcia	tcia|legacy	1	new	How Annotation_Boxes.xlsx numbers are read: tcia = data owner's 1-based rows/columns/slices, slice range flipped for series whose DICOM file 1 is the highest slice (converter sidecar); legacy = reference pipeline (0-based, no flip; reproduces v1 runs)
-feature_groups	train	csv	clinical	clinical|kinetic|morphology|heterogeneity|density|mricore	1	legacy	Tabular feature groups (comma list)
+feature_groups	train	csv	clinical	clinical|kinetic|morphology|heterogeneity|density|mricore|pathology	1	legacy	Tabular feature groups (comma list); pathology = ER/PR/HER2/Nottingham grade, prediction_time=post_biopsy only
 feature_model	train	choice	xgboost	xgboost|mlp	1	legacy	Tabular model
 feature_selector	train	choice	none	none|lasso	1	legacy	Fold-local feature selector
 imaging_patient_id_column	train	str	Patient ID		1	legacy	Patient id column in the imaging-features source
 allow_missing_imaging_features	train	bool	false		1	legacy	Allow studies without imaging-feature rows
 include_sensitive	train	bool	false		1	legacy	Include race_ethnicity (explicit opt-in)
-prediction_time	train	choice	mri	mri	1	new	Prediction moment for the allowed-predictor policy
+prediction_time	train	choice	mri	mri|post_biopsy	1	new	Prediction moment for the allowed-predictor policy: mri (default) or post_biopsy (receptors and grade known; feature group pathology; targets with policy profile post_biopsy and Oncotype comparators only)
 selector_preprocessing	train	choice	outer	outer|fold_local	1	new	outer = legacy (preprocess before selector CV); fold_local = refit inside each selector subfold
 mlp_early_stopping	train	choice	internal	internal|grouped|off	1	new	internal = legacy sklearn random 15%; grouped = patient-grouped holdout; off
 lasso_cv_folds	train	int	5		1	legacy	LASSO inner CV folds
@@ -85,6 +86,7 @@ trainer_extra_json	train	json	{}		1	legacy	Extra Lightning Trainer kwargs; callb
 num_folds	train	int	5		1	legacy	Outer StratifiedGroupKFold folds
 threshold_calibration_folds	train	int	5		1	legacy	Inner folds; first inner fold is the calibration split
 selection_split	train	choice	shared	shared|separate|outer	1	new	shared = calibration selects checkpoint and threshold (legacy fusion); separate = disjoint selection/threshold patients; outer = historical image-only
+split_scheme	train	choice	per_run	per_run|master	1	new	per_run = outer StratifiedGroupKFold of this run's cohort (default; existing ids unchanged); master = outer fold of each patient from one table of every workbook patient (seed, num_folds; strata ER x grade 3 x has Oncotype), so every target of a patient uses the same fold; enters train_id
 epoch	train	int	30		1	legacy	Max epochs
 batch_size	train	int	4		1	legacy	Batch size
 num_workers	train	int	4		0	legacy	DataLoader workers (not identity)

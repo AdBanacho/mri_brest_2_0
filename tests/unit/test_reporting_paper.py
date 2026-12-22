@@ -331,6 +331,9 @@ def test_summarize_writes_the_paper_with_source_data(campaign, tmp_path, capsys)
     assert t4.iloc[0].family == "primary (pre-specified)" and "A1 clinical" in t4.iloc[0].comparison
     s1 = pd.read_csv(out / "tables" / "tableS1_configurations.csv")
     assert any(c.startswith("B01_models") for c in s1.configuration)  # labels from experiment_id
+    # a training scored at several α: fused rows carry their α, so no two rows look alike
+    assert {"Fused (α = 0.5)"} <= set(s1.model) and not (s1.model == "Fused").any()
+    assert "box_convention" in s1.columns
     src = out / "source_data"
     assert (src / "cohort.csv").is_file() and (src / "cohort_audit.csv").is_file()
     slug = next(p.name[len("fig3_roc_"):-4] for p in src.glob("fig3_roc_*.csv"))
@@ -355,3 +358,53 @@ def test_summarize_paper_errors(campaign, tmp_path):
     assert (tmp_path / "s" / "ranked_configurations.csv").is_file()  # the summary was still written
     assert cli.main(base + ["--paper_primary_comparison", f"{B1};{A1}"]) != 0  # needs paper_reference
     assert cli.main(base + ["--paper_reference", B1, "--paper_n_boot", "10"]) != 0
+
+
+# ----------------------------------------------------------------------------- Duke box convention (v1 vs v2)
+def test_box_reading_flags_the_v1_convention():
+    from mribreast.reporting.paper import box_reading
+
+    assert box_reading({"use_annotation_boxes": False, "box_mode": "none"}) is None   # no box: nothing to flag
+    assert box_reading({"use_annotation_boxes": True, "box_mode": "none"}) == "legacy"  # v1 config: no field yet
+    assert box_reading({"use_annotation_boxes": False, "box_mode": "roi_crop", "box_convention": "legacy"}) == "legacy"
+    assert box_reading({"use_annotation_boxes": True, "box_convention": "tcia"}) == "tcia"
+    # inputs derived from the boxes: MRI-CORE embeddings (v1 A03) and MRI-CORE masks
+    assert box_reading({"feature_groups": ["clinical", "mricore"]}) == "legacy"
+    assert box_reading({"feature_groups": "clinical,mricore", "box_convention": "tcia"}) == "tcia"
+    assert box_reading({"mask_provider": "local_files", "mask_kind": "predicted"}) == "legacy"
+    assert box_reading({"mask_provider": "local_files", "mask_kind": "manual"}) is None    # expert masks
+
+
+def test_paper_warns_about_v1_box_runs(tmp_path):
+    root = tmp_path
+    cohort = make_fake_cohort(40, separation=1.0)
+    trainers = make_trainers()
+    fps = {"clinical_features_file": "sha256:c"}
+    run_training(make_cfg("train"), cohort, trainers, checkpoint_root=root / "ck", input_fingerprints=fps)
+    run_validation(make_cfg("validate", fusion_alpha=0.5, report_unit="patient"), cohort, trainers,
+                   checkpoint_root=root / "ck", validation_root=root / "val", input_fingerprints=fps)
+    run_dir = next((root / "val").glob("*/ev-*"))
+    config_path = run_dir / "validation_config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.update(use_annotation_boxes=True)
+    config.pop("box_convention", None)              # as in runs/archive/oncotype_v1
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    result = paper(root / "val", root / "paper", n_boot=100, formats=["png"])
+    assert any("box_convention=legacy" in w for w in result["warnings"])
+    assert "Superseded by box_convention=tcia" in (root / "paper" / "tables" / "tableS1_configurations.md").read_text(
+        encoding="utf-8")
+
+
+def test_fig2_reads_workbook_boxes_like_the_pipeline():
+    """Figure 2b draws the box the models saw: box_convention=tcia (1-based, slice flip), not the v1 reading."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "docs" / "article" / "figures" / "make_fig2.py"
+    spec = importlib.util.spec_from_file_location("make_fig2", path)
+    fig2 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fig2)
+    # workbook order: Start/End Row, Start/End Column, Start/End Slice -> (C0, C1, R0, R1, S0, S1), 0-based inclusive
+    assert fig2.workbook_to_array_box((10, 20, 30, 40, 5, 8), 60, False) == (29, 39, 9, 19, 4, 7)
+    # series whose file 1 is the highest slice: files 5..8 of 60 sit at array slices 52..55
+    assert fig2.workbook_to_array_box((10, 20, 30, 40, 5, 8), 60, True) == (29, 39, 9, 19, 52, 55)

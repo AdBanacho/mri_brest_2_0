@@ -7,7 +7,7 @@
 #   bash pipeline.sh status               # read-only: done / queued / failed per stage
 #
 # Options: --dry-run  --from STAGE  --only STAGE[,STAGE]  --datasets duke,ispy2,tcga_breast,mama_mia
-#          --campaign DIR (default configs/campaign)  --runs SPEC[,SPEC]  --force
+#          --campaign DIR (default configs/campaign)  --runs SPEC[,SPEC] (default: base.conf EXTCHECK_RUNS)  --force
 # Stages, in order (docs/slurm.md "One entry point"):
 #   env       login node: Bash, sbatch, campaign config check; reports the compute environment
 #   fetch     login node: external-fetch of the non-image files (Duke + selected datasets); links data/duke/*.xlsx
@@ -16,6 +16,8 @@
 #   mricore   MRI-CORE embeddings + segmentation (GPU jobs, after duke); fetches the mri_foundation repo + SAM weights
 #   warmup    run_experiment.sh --prepare for the first B01 row: builds the compute venv and the image cache once
 #   campaign  configs/campaign/submit.sh: train -> validate per run file -> summarize (+ paper), after warmup/mricore
+#   targets   configs/targets/submit.sh: multi-target campaign W1 (runs/targets_v1), after warmup; image runs only
+#             with FULL_COHORT_IMAGES=1 (configs/targets/README.md)
 #   external  external cohorts (prepare_external.slurm): select/check/download -> convert -> cohort.csv
 #   extcheck  validate --external_cohort_file for the --runs trainings, then a final summarize (external table)
 # A stage is skipped when its outputs exist; a job recorded in $STATE_DIR/jobs.tsv that is still in squeue is
@@ -26,6 +28,7 @@
 #   ACCOUNT PARTITION (CPU jobs of prepare_external.slurm; empty = Slurm default; GPU jobs use base.conf)
 #   SUBSET=pilot|full (I-SPY2)  SYNAPSE (MAMA-MIA token: interactive shell only; never reaches a job or a command line)
 #   MRI_FOUNDATION_REPO (default <project>/../mri_foundation)  CAMPAIGN_RUNS="B01 A01" (campaign run-file filter)
+#   TARGETS_RUNS="T01 T02" (targets run-file filter)  FULL_COHORT_IMAGES=0|1 (targets image runs, default 0)
 #   EXTCHECK_ALPHA (fusion_alpha of the external check, default 0.5; image branch only, so it labels the eval only)
 # Everything else (paths, accounts, GPU resources) comes from configs/campaign/base.conf and the existing scripts.
 set -euo pipefail
@@ -40,13 +43,13 @@ cd -- "$ROOT"
 SYNAPSE_TOKEN=${SYNAPSE:-}
 unset SYNAPSE STAGE FROM_STAGE DATASET
 
-STAGES=(env fetch duke mricore warmup campaign external extcheck)
+STAGES=(env fetch duke mricore warmup campaign targets external extcheck)
 KNOWN_DATASETS=(duke ispy2 tcga_breast mama_mia)
 MRI_FOUNDATION_GIT=https://github.com/mazurowski-lab/mri_foundation.git                  # docs/slurm.md
 SAM_URL=https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth             # mri_foundation README
 MRICORE_DRIVE='https://drive.google.com/file/d/1nPkTI3H0vsujlzwY8jxjKwAbOCTJv4yW/view'  # mri_foundation README
 
-usage() { sed -n '2,32p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,35p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------------ arguments
 command=${1:-}
@@ -57,7 +60,7 @@ case "$command" in
   *) fail "unknown command '$command' (plan|submit|status)" ;;
 esac
 DRY=false FORCE=false from= only= datasets=duke,ispy2,tcga_breast,mama_mia campaign=configs/campaign
-runs=B01_models:mri_model=densenet121
+runs=   # --runs; default: base.conf EXTCHECK_RUNS, else B1 (B01_models:mri_model=densenet121)
 while (($#)); do
   opt=$1 val=
   case "$opt" in
@@ -116,9 +119,9 @@ mapfile -t CV < <(
   source ./base.conf >/dev/null
   printf '%s\n' "$SCRATCH" "$PYTHON_VENV_ROOT" "${PATHS[clinical_features_file]}" "${PATHS[metadata_file]}" \
     "${PATHS[imaging_features_file]}" "${PATHS[annotation_boxes_file]}" "${PATHS[image_root]}" \
-    "${PATHS[checkpoint_root]}" "${PATHS[validation_root]}" "${PATHS[summary_root]}" "$MRICORE_EMBEDDINGS" "$MRICORE_MASKS"
+    "${PATHS[checkpoint_root]}" "${PATHS[validation_root]}" "${PATHS[summary_root]}" "$MRICORE_EMBEDDINGS" "$MRICORE_MASKS" "${EXTCHECK_RUNS:-}"
 )
-((${#CV[@]} == 12)) || fail "could not read $CAMPAIGN_DIR/base.conf"
+((${#CV[@]} == 13)) || fail "could not read $CAMPAIGN_DIR/base.conf"
 C_SCRATCH=${CV[0]}
 C_VENV=$(abs_from "$CAMPAIGN_DIR" "${CV[1]}")
 declare -A DUKE_INPUT=(
@@ -131,6 +134,8 @@ C_VALIDATION=$(abs_from "$CAMPAIGN_DIR" "${CV[8]}")
 C_SUMMARY=$(abs_from "$CAMPAIGN_DIR" "${CV[9]}")
 C_EMBEDDINGS=$(abs_from "$CAMPAIGN_DIR" "${CV[10]}")
 C_MASKS=$(abs_from "$CAMPAIGN_DIR" "${CV[11]}")
+RUNS_GIVEN=${runs:+1}
+runs=${runs:-${CV[12]:-B01_models:mri_model=densenet121}}   # trainings of the external check
 
 EXTERNAL_ROOT=${EXTERNAL_ROOT:-$C_SCRATCH/external}
 STATE_DIR=${STATE_DIR:-$C_SCRATCH/pipeline}
@@ -141,6 +146,18 @@ EXTCHECK_ALPHA=${EXTCHECK_ALPHA:-0.5}
 MRI_FOUNDATION_REPO=$(realpath -m -- "${MRI_FOUNDATION_REPO:-$ROOT/../mri_foundation}")
 DUKE_NIFTI=$EXTERNAL_ROOT/duke/nifti
 read -r -a CAMPAIGN_FILTERS <<< "${CAMPAIGN_RUNS:-}"
+read -r -a TARGETS_FILTERS <<< "${TARGETS_RUNS:-}"
+# Multi-target campaign (stage targets): its summary root comes from configs/targets/base.conf.
+TARGETS_DIR=$ROOT/configs/targets T_SUMMARY= T_VALIDATION= T_EXTCHECK=
+if [[ -f "$TARGETS_DIR/base.conf" && -f "$TARGETS_DIR/submit.sh" ]]; then
+  mapfile -t TV < <(set +u; cd -- "$TARGETS_DIR"; source ./base.conf >/dev/null
+    printf '%s
+' "${PATHS[summary_root]}" "${PATHS[validation_root]}" "${EXTCHECK_RUNS:-}")
+  T_SUMMARY=$(abs_from "$TARGETS_DIR" "${TV[0]}") T_VALIDATION=$(abs_from "$TARGETS_DIR" "${TV[1]}") T_EXTCHECK=${TV[2]:-}
+fi
+# External checks of the target campaign (real external validation on harmonised columns) need its image runs,
+# which only exist with FULL_COHORT_IMAGES=1; added to the default --runs then.
+if [[ -z "$RUNS_GIVEN" && "${FULL_COHORT_IMAGES:-0}" == 1 && -n "$T_EXTCHECK" ]]; then runs=$runs,$T_EXTCHECK; fi
 
 # Run files the campaign submits (same selection rule as submit.sh).
 CAMPAIGN_FILES=()
@@ -275,7 +292,7 @@ preflight() {
 
 # ------------------------------------------------------------------------------------------------ stages
 DEP_DUKE= E_DEP= S_DEP= DEP_WARM= CAMPAIGN_SUMMARY=
-declare -A CAMPAIGN_VALIDATE=() EXT_COHORT=()
+declare -A CAMPAIGN_VALIDATE=() TARGETS_VALIDATE=() EXT_COHORT=()
 
 stage_env() {
   header "env: login-node checks (no Python)"
@@ -456,6 +473,29 @@ stage_campaign() {
   record campaign.summarize "$id"; CAMPAIGN_SUMMARY=$id
 }
 
+stage_targets() {
+  header "targets: multi-target campaign W1, train -> validate per run file -> summarize (configs/targets/submit.sh)"
+  local id
+  if [[ -z "$T_SUMMARY" ]]; then say 'no configs/targets (base.conf, submit.sh): skipped'; return 0; fi
+  if [[ -f "$T_SUMMARY/targets/target_summary.csv" && $FORCE == false ]]; then
+    say "done: $T_SUMMARY/targets/target_summary.csv (--only targets --force resubmits)"; return 0
+  fi
+  id=$(queued targets.summarize)
+  if [[ -n "$id" ]]; then say "queued: summarize job $id"; return 0; fi
+  local -a cmd=(bash "$TARGETS_DIR/submit.sh")
+  [[ -z "$DEP_WARM" ]] || cmd+=("--after=$DEP_WARM")
+  is_dry && cmd+=(--dry-run)
+  capture "${cmd[@]}" ${TARGETS_FILTERS[@]+"${TARGETS_FILTERS[@]}"}
+  is_dry && return 0
+  local name t v
+  while read -r name t v; do record "targets.train.$name" "$t"; record "targets.validate.$name" "$v"
+    TARGETS_VALIDATE[$name]=$v
+  done < <(awk '$2 == "train" && $4 == "->" && $5 == "validate" {print $1, $3, $6}' <<< "$OUT")
+  id=$(slurm_id 'summarize.*: ')
+  [[ -n "$id" ]] || fail 'no summarize job id in the targets submit.sh output'
+  record targets.summarize "$id"
+}
+
 stage_external() {
   header "external: external cohorts -> <EXTERNAL_ROOT>/<dataset>/cohort.csv (prepare_external.slurm)"
   [[ $MAMA_SKIPPED == false ]] || say 'mama_mia: SKIPPED: $SYNAPSE is not set (export SYNAPSE=<token> in this shell to include it)'
@@ -480,15 +520,17 @@ stage_external() {
   done
 }
 
-run_file() { # prefix -> the one campaign run file it names
+run_file() { # prefix -> the one run file it names (Oncotype campaign A-D, or the target campaign T)
   local -a hits=()
-  for f in "$CAMPAIGN_DIR"/[A-D][0-9][0-9]_*.conf; do [[ "$(basename "$f" .conf)" == "$1"* ]] && hits+=("$f"); done
-  ((${#hits[@]} == 1)) || fail "--runs: '$1' must name exactly one run file in $CAMPAIGN_DIR (matches: ${#hits[@]})"
+  for f in "$CAMPAIGN_DIR"/[A-D][0-9][0-9]_*.conf "$TARGETS_DIR"/T[0-9][0-9]_*.conf; do
+    [[ -f "$f" && "$(basename "$f" .conf)" == "$1"* ]] && hits+=("$f")
+  done
+  ((${#hits[@]} == 1)) || fail "--runs: '$1' must name exactly one run file in $CAMPAIGN_DIR or $TARGETS_DIR (matches: ${#hits[@]})"
   printf '%s' "${hits[0]}"
 }
-ext_done() { # run_name dataset key=value... -> a COMPLETE external evaluation of that run exists
-  local name=$1 ds=$2 dir kv ok; shift 2
-  for dir in "$C_VALIDATION"/*/ext-"$ds"-*/; do
+ext_done() { # validation_root run_name dataset key=value... -> a COMPLETE external evaluation of that run exists
+  local root=$1 name=$2 ds=$3 dir kv ok; shift 3
+  for dir in "$root"/*/ext-"$ds"-*/; do
     [[ -f "$dir/COMPLETE" && -f "$dir/validation_config.json" ]] || continue
     grep -q "\"experiment_id\": \"$name\"" "$dir/validation_config.json" || continue
     ok=true
@@ -501,16 +543,19 @@ ext_done() { # run_name dataset key=value... -> a COMPLETE external evaluation o
 stage_extcheck() {
   header "extcheck: Duke trainings applied to the external cohorts (validate --external_cohort_file), then summarize"
   local -a specs=() kvs=() cohorts=() todo=() lines=() ids=() deps=()
-  local spec name file ds id unit kv cfg cohort_ids new_checks=false
+  local spec name file ds id unit kv cfg cohort_ids vroot vdep new_checks=false target_checks=false
+  local -a target_ids=()
   IFS=, read -r -a specs <<< "$runs"
   for spec in "${specs[@]}"; do
     IFS=: read -r -a kvs <<< "$spec"; name=${kvs[0]}; kvs=("${kvs[@]:1}")
     file=$(run_file "$name"); name=$(basename "$file" .conf)
+    if [[ "$file" == "$TARGETS_DIR"/* ]]; then vroot=$T_VALIDATION vdep=${TARGETS_VALIDATE[$name]:-}
+    else vroot=$C_VALIDATION vdep=${CAMPAIGN_VALIDATE[$name]:-}; fi
     unit=extcheck.$(printf '%s' "$spec" | tr -c 'A-Za-z0-9_.=-' '_')
     id=$(queued "$unit"); if [[ -n "$id" ]]; then say "$spec: queued: job $id"; ids+=("$id"); continue; fi
     todo=() cohort_ids=
     for ds in "${EXT[@]+"${EXT[@]}"}"; do
-      if ext_done "$name" "$ds" ${kvs[@]+"${kvs[@]}"} && [[ $FORCE == false ]]; then say "$spec on $ds: done"; continue; fi
+      if ext_done "$vroot" "$name" "$ds" ${kvs[@]+"${kvs[@]}"} && [[ $FORCE == false ]]; then say "$spec on $ds: done"; continue; fi
       if [[ -f "$EXTERNAL_ROOT/$ds/cohort.csv" || -n "${EXT_COHORT[$ds]:-}" ]]; then todo+=("$ds")
         [[ -z "${EXT_COHORT[$ds]:-}" ]] || cohort_ids+=:${EXT_COHORT[$ds]}
       else say "$spec on $ds: no cohort.csv and no cohort job (run the external stage first)"; fi
@@ -526,7 +571,7 @@ else unset 'VALIDATE_GRID[${kv%%=*}]'; VALIDATE[${kv%%=*}]=$(printf '%q' "${kv#*
     else lines+=("VALIDATE_GRID[external_cohort_file]=$(IFS='|'; printf '%q' "${cohorts[*]}")"); fi
     cfg=$(gen_config "${unit//./-}" "$file" "${lines[@]}")
     deps=()
-    [[ -z "${CAMPAIGN_VALIDATE[$name]:-}" ]] || deps+=("afterany:${CAMPAIGN_VALIDATE[$name]}")
+    [[ -z "$vdep" ]] || deps+=("afterany:$vdep")
     [[ -z "$cohort_ids" ]] || deps+=("afterany${cohort_ids}")
     local -a cmd=(bash "$ROOT/run_experiment.sh" --validate --config "$cfg")
     ((${#deps[@]} == 0)) || cmd+=(--dependency "$(join_dep "${deps[@]}")")
@@ -535,8 +580,17 @@ else unset 'VALIDATE_GRID[${kv%%=*}]'; VALIDATE[${kv%%=*}]=$(printf '%q' "${kv#*
     capture "${cmd[@]}"
     id=$(slurm_id); id=${id:-$(placeholder "$unit")}
     [[ -n "$id" ]] || fail "$spec: no job id from run_experiment.sh --validate"
-    record "$unit" "$id"; ids+=("$id"); new_checks=true
+    record "$unit" "$id"; new_checks=true
+    if [[ "$file" == "$TARGETS_DIR"/* ]]; then target_ids+=("$id"); target_checks=true; else ids+=("$id"); fi
   done
+  if [[ $target_checks == true ]]; then   # per-target tables (target_summary.csv, Table S6) with the external rows
+    local tfirst; tfirst=$(ls "$TARGETS_DIR"/T[0-9][0-9]_*.conf | head -n 1)
+    local -a tcmd=(bash "$ROOT/run_experiment.sh" --summarize --config "$tfirst"
+                   --dependency "afterany:$(IFS=:; printf '%s' "${target_ids[*]}")")
+    is_dry && tcmd+=(--dry-run)
+    capture "${tcmd[@]}"
+    id=$(slurm_id); [[ -n "$id" ]] && record targets.final.summarize "$id"
+  fi
   ((${#ids[@]})) || { say 'nothing to check'; return 0; }
   # Final summary: the campaign summary + external_evaluations.csv and the paper's external table.
   id=$(queued final.summarize)
@@ -563,6 +617,9 @@ adopt_queued() { # dependencies of stages that are not selected this time: jobs 
       id=$(queued "$unit"); [[ -z "$id" ]] || CAMPAIGN_VALIDATE[${unit#campaign.validate.}]=$id
     done < <(units_like campaign.validate.)
   }
+  selected targets || while IFS= read -r unit; do
+    id=$(queued "$unit"); [[ -z "$id" ]] || TARGETS_VALIDATE[${unit#targets.validate.}]=$id
+  done < <(units_like targets.validate.)
   selected external || for ds in "${EXT[@]+"${EXT[@]}"}"; do id=$(queued "ext.$ds.cohort"); [[ -z "$id" ]] || EXT_COHORT[$ds]=$id; done
   return 0
 }
@@ -600,6 +657,12 @@ do_status() {
     [[ "$state" != *FAIL* && "$state" != *TIMEOUT* && "$state" != *CANCEL* && "$state" != *OUT_OF_ME* ]] || { show campaign "${unit#campaign.}" FAILED "job $id $state"; bad=$((bad + 1)); }
   done < <(units_like campaign.train.; units_like campaign.validate.)
   ((bad)) || show campaign jobs 'no failed train/validate job recorded' ''
+  [[ -z "$T_SUMMARY" ]] || show targets summary "$([[ -f "$T_SUMMARY/targets/target_summary.csv" ]] && echo 'target_summary.csv present' || echo missing)" "$(jobline targets.summarize)"
+  bad=0
+  while IFS= read -r unit; do
+    id=$(last_job "$unit"); state=$(job_state "$id")
+    [[ "$state" != *FAIL* && "$state" != *TIMEOUT* && "$state" != *CANCEL* && "$state" != *OUT_OF_ME* ]] || { show targets "${unit#targets.}" FAILED "job $id $state"; bad=$((bad + 1)); }
+  done < <(units_like targets.train.; units_like targets.validate.)
   for ds in "${EXT[@]+"${EXT[@]}"}"; do
     f=$EXTERNAL_ROOT/$ds/cohort.csv
     show external "$ds" "$([[ -f "$f" ]] && echo "cohort.csv: $(rows "$f") studies" || echo 'cohort.csv missing')" "$(jobline "ext.$ds.cohort")"

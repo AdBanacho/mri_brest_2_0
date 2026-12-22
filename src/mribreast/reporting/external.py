@@ -14,6 +14,14 @@ score** (probability of the positive Oncotype class) with variables the cohort d
 Every table carries :data:`SURROGATE_NOTE`. Nothing is tuned on the external cohort: thresholds come from the Duke
 evaluation, the fold ensemble is the mean of the fold probabilities and its threshold the mean of the fold
 thresholds.
+
+**External validation of a target** (multi-target design): when the Duke model was trained on a target that has a
+harmonised external column (``targets.tsv`` column ``external``: ``er_pos`` <-> ``er``, ``her2_pos`` <-> ``her2``,
+``hr_pos``, ``grade3`` <-> ``grade == 3``, ``pcr``, ``subtype``, ``age >= 50`` ...), :func:`target_validation` adds
+rows with ``analysis`` starting ``target_``: AUC of the model's own positive-class probability for the same target
+(DeLong 95% CI, z-test against 0.5), Brier score, calibration-in-the-large and slope, and sensitivity/specificity at
+the Duke threshold (Wilson CI); multiclass targets get one-vs-rest AUCs and their macro mean. These are proper
+external validation metrics; the surrogate rows stay as they are.
 """
 
 from __future__ import annotations
@@ -38,6 +46,10 @@ GROUP_COLUMNS = ("subtype", "collection", "manufacturer")
 METRIC_COLUMNS = ("model", "surrogate", "analysis", "definition", "n", "n_positive", "estimate", "ci_low", "ci_high",
                   "p_value", "cutoff", "note")
 EXTERNAL_METRICS = "external_metrics.csv"
+TARGET_PREFIX = "target_"
+TARGET_NOTE = ("External validation: the Duke model's predicted probability for its own target, compared with the same "
+               "target harmonised in the external cohort (definitions may differ between cohorts; see "
+               "docs/datasets/external-contract.md). Thresholds come from the Duke evaluation; nothing is refitted.")
 EXTERNAL_PREFIX = "ext-"
 
 
@@ -68,6 +80,71 @@ def _spearman_row(surrogate: str, definition: str, x: np.ndarray, score: np.ndar
     z = math.atanh(max(min(rho, 0.999999), -0.999999))
     return {**row, "estimate": rho, "ci_low": math.tanh(z - 1.96 * se), "ci_high": math.tanh(z + 1.96 * se),
             "p_value": float(p), "note": ""}
+
+
+def surrogate_note(target: str = "oncotype") -> str:
+    """The Oncotype note is unchanged; other targets get a neutral wording."""
+    if target == "oncotype":
+        return SURROGATE_NOTE
+    return (f"Surrogate analysis: association of the Duke-trained {target} model score with other variables available "
+            "in the external cohort (not a validation of these variables).")
+
+
+def target_validation(units: pd.DataFrame, probs: np.ndarray, spec: Any, *, threshold: float | None,
+                      positive: int) -> pd.DataFrame:
+    """External validation rows for the model's own target (``spec``: ``mribreast.data.targets.TargetSpec``)."""
+    from mribreast.data.targets import external_labels
+
+    labels = external_labels(spec, units.reset_index(drop=True))
+    if labels is None:
+        return pd.DataFrame(columns=list(METRIC_COLUMNS[1:]))
+    probs = np.asarray(probs, dtype=float)
+    known = labels.notna().to_numpy() & np.isfinite(probs).all(axis=1)
+    y = labels.to_numpy()[known].astype(int)
+    p = probs[known]
+    name = spec.key
+    rows: list[dict[str, Any]] = []
+    if len(y) < 2:
+        rows.append({"surrogate": name, "analysis": "target_auc", "definition": f"{name} (external {spec.external})",
+                     "n": int(len(y)), "n_positive": None, "estimate": float("nan"),
+                     "note": "fewer than 2 evaluated units with a known external label"})
+    elif probs.shape[1] == 2:
+        event = (y == positive).astype(int)
+        score = p[:, positive]
+        row = _auc_row(name, f"{name} = {spec.class_names[positive]} (external {spec.external})", event, score)
+        rows.append({**row, "analysis": "target_auc", "note": (row.get("note") or "") or TARGET_NOTE})
+        rows.append({"surrogate": name, "analysis": "target_brier", "definition": "Brier score", "n": len(y),
+                     "n_positive": int(event.sum()), "estimate": stats.brier(event, score), "note": "lower is better"})
+        intercept, slope = stats.calibration_intercept_slope(event, score)
+        rows.append({"surrogate": name, "analysis": "target_calibration_intercept",
+                     "definition": "calibration-in-the-large (ideal 0)", "n": len(y), "n_positive": int(event.sum()),
+                     "estimate": intercept, "note": ""})
+        rows.append({"surrogate": name, "analysis": "target_calibration_slope", "definition": "calibration slope (ideal 1)",
+                     "n": len(y), "n_positive": int(event.sum()), "estimate": slope, "note": ""})
+        if threshold is not None:
+            decision = (score >= threshold).astype(int)
+            for analysis, mask, label in (("target_sensitivity", event == 1, "sensitivity"),
+                                          ("target_specificity", event == 0, "specificity")):
+                hits = int((decision[mask] == event[mask]).sum())
+                est, lo, hi = stats.wilson_ci(hits, int(mask.sum()))
+                rows.append({"surrogate": name, "analysis": analysis, "definition": f"{label} at the Duke threshold",
+                             "n": int(mask.sum()), "n_positive": hits, "estimate": est, "ci_low": lo, "ci_high": hi,
+                             "cutoff": threshold, "note": "Wilson 95% CI"})
+    else:
+        aucs = []
+        for k, class_name in enumerate(spec.class_names):
+            row = _auc_row(name, f"{class_name} vs rest (external {spec.external})", (y == k).astype(int), p[:, k])
+            rows.append({**row, "analysis": "target_ovr_auc"})
+            aucs.append(row["estimate"])
+        finite = [a for a in aucs if np.isfinite(a)]
+        rows.append({"surrogate": name, "analysis": "target_macro_auc", "definition": "macro one-vs-rest AUC",
+                     "n": len(y), "n_positive": None, "estimate": float(np.mean(finite)) if finite else float("nan"),
+                     "note": f"{len(finite)} of {len(aucs)} classes present"})
+    frame = pd.DataFrame(rows)
+    for column in METRIC_COLUMNS[1:]:
+        if column not in frame:
+            frame[column] = None if column not in ("estimate", "ci_low", "ci_high", "p_value") else np.nan
+    return frame[list(METRIC_COLUMNS[1:])]
 
 
 def surrogate_analyses(units: pd.DataFrame, *, score: str = "score", rs_cutoff: float | None = None) -> pd.DataFrame:
@@ -129,17 +206,26 @@ def external_report(manifest: Mapping[str, Any], metrics: pd.DataFrame, audit_co
             return ""
         return f"{v:.3f}" if isinstance(v, float) else str(v)
 
-    lines = [f"# External check `{manifest['run_id']}`", "", f"> {SURROGATE_NOTE}", "",
+    lines = [f"# External check `{manifest['run_id']}`", "", f"> {manifest.get('surrogate_note') or SURROGATE_NOTE}", "",
              f"- Duke training: `{manifest['train_id']}` ({manifest['num_folds']} folds), branch evaluated: "
              f"**{', '.join(manifest['branches_evaluated'])}** (no refitting; tabular/fusion not transferable)",
              f"- external cohort: `{manifest['dataset']}` ({manifest['external_cohort_file']}), "
              f"evaluated studies: {manifest['evaluated_studies']} of {manifest['candidate_studies']}",
              f"- thresholds: {manifest['thresholds_source']}",
-             f"- exclusions: " + (", ".join(f"{k}={v}" for k, v in sorted(audit_counts.items())) or "none"), "",
-             "## Fold ensemble", ""]
+             f"- exclusions: " + (", ".join(f"{k}={v}" for k, v in sorted(audit_counts.items())) or "none"), ""]
     shown = metrics[metrics["model"] == "ensemble"]
     columns = ["surrogate", "analysis", "definition", "n", "n_positive", "estimate", "ci_low", "ci_high", "p_value",
                "note"]
+    is_target = shown["analysis"].astype(str).str.startswith(TARGET_PREFIX)
+    if is_target.any():   # proper external validation of the model's own target first, then the surrogates
+        lines += [f"## External validation of the target `{(manifest.get('target') or {}).get('target', '')}` "
+                  "(fold ensemble)", "", f"> {TARGET_NOTE}", "",
+                  "| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
+        lines += ["| " + " | ".join(cell(r[c]) for c in columns) + " |" for r in shown[is_target].to_dict("records")]
+        lines += ["", "## Surrogate analyses (fold ensemble)", ""]
+        shown = shown[~is_target]
+    else:
+        lines += ["## Fold ensemble", ""]
     lines += ["| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
     lines += ["| " + " | ".join(cell(r[c]) for c in columns) + " |" for r in shown.to_dict("records")]
     lines += ["", "Per-fold rows are in `external_metrics.csv`; predictions in `external_predictions.csv`; exclusions "
@@ -206,5 +292,5 @@ def external_check_table(external: pd.DataFrame, train_labels: Mapping[str, str]
     return out.reset_index(drop=True)
 
 
-__all__ = ["SURROGATE_NOTE", "surrogate_analyses", "external_report", "discover_external", "collect_external",
+__all__ = ["SURROGATE_NOTE", "TARGET_NOTE", "TARGET_PREFIX", "surrogate_note", "target_validation", "surrogate_analyses", "external_report", "discover_external", "collect_external",
            "external_check_table", "EXTERNAL_METRICS", "EXTERNAL_PREFIX"]

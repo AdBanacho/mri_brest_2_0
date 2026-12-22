@@ -171,7 +171,11 @@ class ExternalCohortSource:
         phase_count = int(cfg.get("phase_count", 5))
         raw = read_cohort_csv(self.layout.cohort_file)
         frame = _typed(raw)
-        label_def = label_definition(cfg.get("label_scheme", "oncotype_binary_18"), int(cfg.get("positive_class", 1)))
+        from mribreast.data.targets import DEFAULT_TARGET, get_target
+
+        target = cfg.get("target", DEFAULT_TARGET)
+        label_def = (label_definition(cfg.get("label_scheme", "oncotype_binary_18"), int(cfg.get("positive_class", 1)))
+                     if target == DEFAULT_TARGET else get_target(target).label_definition(int(cfg.get("positive_class", 1))))
         rows, audit = [], []
         for record in frame.to_dict("records"):
             uids = tuple(u.strip() for u in str(record[SERIES_UIDS]).split("|"))

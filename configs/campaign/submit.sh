@@ -22,8 +22,11 @@ CAMPAIGN=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)   # the run files n
 ROOT=$(cd -- "$CAMPAIGN/../.." && pwd)
 cd -- "$ROOT"
 SCRATCH=/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0
-EMBEDDINGS=data/duke/mricore/mricore_embeddings.csv
-MASKS=$SCRATCH/segmentation/mri_core_zeroshot/mask_manifest.csv
+# MRI-CORE output paths come from base.conf (relative paths resolve against configs/campaign, as in the controller).
+mapfile -t _mc < <(set +u; cd -- "$CAMPAIGN"; source ./base.conf >/dev/null; printf '%s\n' "$MRICORE_EMBEDDINGS" "$MRICORE_MASKS")
+((${#_mc[@]} == 2)) || { echo "could not read MRICORE_EMBEDDINGS/MRICORE_MASKS from $CAMPAIGN/base.conf" >&2; exit 1; }
+abs_path() { if [[ $1 == /* || $1 =~ ^[A-Za-z]:[/\\] ]]; then printf '%s' "$1"; else realpath -m -- "$CAMPAIGN/$1"; fi; }
+EMBEDDINGS=$(abs_path "${_mc[0]}") MASKS=$(abs_path "${_mc[1]}")
 
 dry=false prereqs_only=false after= embed_dep= seg_dep=; filters=()
 for arg in "$@"; do
@@ -57,16 +60,16 @@ join_dep() { local out= d; for d in "$@"; do [[ -z $d ]] || out=${out:+$out,}$d;
 if [[ -n $embed_dep ]]; then echo "embeddings: given dependency $embed_dep"
 elif grep -l 'MRICORE_EMBEDDINGS' "${runs[@]}" >/dev/null 2>&1; then
   if [[ -f $EMBEDDINGS ]]; then echo "embeddings exist: $EMBEDDINGS"
-  elif [[ $dry == true ]]; then echo "would submit: sbatch run_mricore_embed.slurm${after:+ after $after}"; embed_dep=afterok:EMBED
+  elif [[ $dry == true ]]; then echo "would submit: sbatch --export=ALL,OUTPUT=$EMBEDDINGS run_mricore_embed.slurm${after:+ after $after}"; embed_dep=afterok:EMBED
   else
     mkdir -p "$SCRATCH/slurm"   # Slurm cannot create the --output directory itself
-    id=$(sbatch --parsable ${after:+"--dependency=$after"} run_mricore_embed.slurm); id=${id%%;*}; embed_dep=afterok:$id
+    id=$(sbatch --parsable --export="ALL,OUTPUT=$EMBEDDINGS" ${after:+"--dependency=$after"} run_mricore_embed.slurm); id=${id%%;*}; embed_dep=afterok:$id
     echo "MRI-CORE embeddings: Slurm ID $id"
   fi
 fi
 if [[ -n $seg_dep ]]; then echo "masks: given dependency $seg_dep"
 elif grep -l 'MRICORE_MASKS' "${runs[@]}" >/dev/null 2>&1; then
-  seg=(bash segment_mri_core.slurm); [[ -z $after ]] || seg+=(--dependency "$after")
+  seg=(bash segment_mri_core.slurm --output-dir "$(dirname -- "$MASKS")"); [[ -z $after ]] || seg+=(--dependency "$after")
   if [[ -f $MASKS ]]; then echo "masks exist: $MASKS"
   elif [[ $dry == true ]]; then "${seg[@]}" --dry-run | tail -2; seg_dep=afterok:SEG
   else

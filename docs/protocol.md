@@ -29,6 +29,19 @@ Test doubles for every area: `tests/fakes.py` (`FakeTrainer`, `make_fake_cohort`
   `selection_split`, fold count, class presence with the *current* labels), never regenerated. Labels that differ
   from the stored ones are counted in `train_manifest.json::split_label_changes`.
 
+### 1.1 Master split (`split_scheme=master`, opt-in, 2026-12-22)
+
+For comparing targets on the same patients. The cohort source adds `master_fold` from one table of **every
+workbook patient** (`splits.make_master_table`): patients sorted by id, stratum = ER (pos/neg/unknown) × grade 3
+(yes/no/unknown) × has an Oncotype score, strata smaller than `num_folds` pooled as `rare`,
+`StratifiedKFold(num_folds, shuffle=True, random_state=seed)` assigns folds 1..K. It depends on the patients,
+`num_folds` and `seed` only, never on a target, so a patient is in the same outer fold for every target; its hash
+(`master_table_hash`) is in the cohort notes. `make_split_plan` then takes the outer folds from `master_fold`
+(a fold without any study of the cohort is an error); the inner split, roles and validators are unchanged. Outer
+folds are not stratified by the target label: for rare targets check `check_plan_classes` errors (a fold without
+one class fails loudly). `master_fold` is never a predictor (forbidden by name in policy v2). The default
+`per_run` ignores the column and is byte-identical to before.
+
 ## 2. What data each decision uses
 
 | mode | fit (weights, preprocessing, selector, tabular model) | checkpoint selection / early stopping (`FoldData.selection`) | threshold tuning | evaluation |
@@ -119,6 +132,16 @@ warned about, ranked only with `include_incomplete`. Outputs: `all_validation_me
 `configuration_summary.csv`, `ranked_configurations.csv` (legacy column prefix), `best_configuration.json`,
 `validation_report.md`, `fusion_metric_comparison.png`, `branch_auc_comparison.png`.
 
+**Per target (2026-12-22).** The target of a run is `validation_config.json::target` (missing = `oncotype`). The
+files above hold the Oncotype runs only (layout unchanged). Every other target is summarised on its own in
+`targets/<target>/{all_validation_metrics,configuration_summary,ranked_configurations}.csv` (ranked within that
+target), plus `targets/target_summary.csv`, `targets/target_report.md` and `targets/tableS6_multi_target.{csv,md}`
+(`reporting.targets`: pooled out-of-fold AUC of the positive class with DeLong 95% CI per branch, fold mean, control
+flags: ER lower CI <= 0.55 "positive control not reached", HER2 image AUC > 0.60 "negative control predicted",
+scanner lower CI > 0.5 "acquisition readable"). Targets are never ranked together. `paper` loads Oncotype runs only
+(others are listed as warnings), writes `tables/tableS6_multi_target` when target runs exist and keeps their
+external checks out of Table S4.
+
 ## 8. Compatibility profile vs general protocol
 
 | # | Legacy / compatibility behaviour | New / general protocol | Test |
@@ -183,3 +206,16 @@ cutoff, note`), `external_cohort_audit.csv`, `external_geometry_audit.csv`, `ext
 `external_evaluations.csv` and a separate report section, and `paper` adds `tables/tableS_external_check.{csv,md}`
 (fold-ensemble rows of the main runs' trainings). Tests: `tests/unit/test_external_eval.py`,
 `tests/unit/test_external_config.py`, `tests/e2e/test_external_check.py`.
+
+**External validation of a target (2026-12-22, multi-target stage 1).** For a training on a non-Oncotype target
+whose registry row names a harmonised external column (`data/targets.tsv` column `external`: `er_pos` <-> `er`,
+`pr_pos` <-> `pr`, `hr_pos`, `her2_pos` <-> `her2`, `triple_negative`/`luminal_a` <-> `subtype`, `subtype4` <->
+`subtype` (4 levels), `grade3` <-> `grade == 3`, `grade3_vs_1`, `pcr_duke` <-> `pcr`, `age_ge50` <-> `age >= 50`,
+`scanner_ge` <-> `manufacturer`), the check also writes proper external validation rows before the surrogates
+(`reporting.external.target_validation`; `analysis` starts with `target_`): AUC of the model's positive-class
+probability (DeLong 95% CI, z-test vs 0.5), Brier score, calibration-in-the-large and slope, sensitivity and
+specificity at the Duke threshold (Wilson CI); multiclass: one-vs-rest AUC per class and their macro mean. Units with
+an unknown external value are left out of these rows only. The manifest records `target` and `target_validation`;
+the report puts the target section first and uses a target-neutral surrogate note (the Oncotype note is unchanged).
+Targets without an external column (`node_pos`, `t_stage_2plus`, `multifocal`, `postmeno`, `rs25_erpos`, `rs_age`)
+get the surrogates only. Test: `tests/unit/test_external_target.py`.

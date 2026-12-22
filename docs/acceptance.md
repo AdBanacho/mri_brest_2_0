@@ -304,6 +304,55 @@ the job record or a generated config. `bash pipeline.sh plan` also ran against t
 **Not verified:** anything on Helios: the login-node downloads, compute-node package installs, the real job chain,
 `squeue`/`sacct` output formats beyond the fakes, and the `git clone`/SAM download.
 
+## 4l. Manuscript figures and tables after the box fix (executed 2026-12-22, local PC, synthetic data only)
+`docs/article/figures-and-tables.md` (map with main/ESM slot and status per item). **Regenerated:** Figure 2
+(`docs/article/figures/make_fig2.py`, schematic; panel b still the synthetic phantom): Duke + external cohorts,
+preparation with the tcia box reading and reorientation, nested CV, external check. `--workbook_box` converts a
+workbook row with the pipeline's own `to_array_box`. **New:** ESM Table S5 datasets (`docs/article/tables/
+tableS5_datasets.*`, numbers from `docs/datasets/*.md`), ESM Fig. S4 `figS4_external_check` (forest of the
+external-check AUCs). **Changed in `paper`:** Table S4 (`tableS_external_check`, file name kept) now lists every
+external check with a `Role` column (before: only the main runs' trainings, which dropped B11), and integer
+`Positive`. Table S1 names fused rows `Fused (α = …)` and has a `box_convention` column. Runs that read boxes with
+the old convention, directly or through MRI-CORE embeddings/masks, get a warning and a Table S1 footnote (checked
+read-only on the v1 archive: 22 of 28 α = 0.5 evaluations flagged; not flagged: A01, A03 without MRI-CORE, B06 box_mode=none, C01). Table 5's "This study" row was emptied, because the v1
+numbers are superseded. No other numeric output or file name changed. Tests: `pytest tests/unit -k "paper or
+report or summar"` and `tests/unit/test_external_eval.py` (new: box-reading warning, α names, roles, Fig. S4
+rows, Figure 2 workbook-box conversion incl. a descending series). **Not verified:** any v2 or real external
+output. Every Duke number in the manuscript must come from `runs/campaign_v2`.
+
+## 4m. Campaign v2 configurations reviewed (executed 2026-12-22, local PC, controller dry runs only)
+`configs/campaign/README.md` "v2 review": all 30 v1 configurations kept, 8 phase-2 seed runs added
+(`A09_seeds_clinical`, `B18_seeds_reference`, `B20_seeds_resnet10`, `B22_seeds_lambda`); `base.conf` sets
+`box_convention=tcia` explicitly, `SUMMARIZE[paper_labels]`, `EXTCHECK_RUNS` (default of `pipeline.sh --runs`: B1 +
+B11) and new MRI-CORE output paths (`data/duke/mricore_v2/`, `$SCRATCH/segmentation/mri_core_v2/`), which
+`submit.sh` now reads from `base.conf` (it hard-coded the v1 paths, so v1's pre-fix embeddings/masks would have
+been reused for A03/C02/C03, and a re-run would have overwritten v1's inputs). Checked: `run_experiment.sh --train
+--dry-run --show-config` passes for all 23 run files (38 training rows, `box_convention tcia` everywhere);
+`--validate --dry-run` for B18; `submit.sh --dry-run` on the new files (submits the embeddings to the v2 path although
+the v1 file exists); `pipeline.sh plan --only extcheck` lists B01 and B11; a v1 wrapper (`TRAIN[box_convention]=legacy`,
+roots renamed) passes the dry run; eval ids of the current code equal v1's (`ev-a0.5-c3524c12`);
+`tests/slurm/test_pipeline.sh` 10/10 (updated for the v2 MRI-CORE paths and the two default external checks);
+`tests/unit/test_controller_cli_parity.py` + `tests/unit/test_controller_bash.py`: 48 passed (7 min).
+**Not verified:** that v1 train ids are reproduced from real data (the `image_root` listing now includes the
+converter sidecars), anything on Helios, and the GPU-hour estimate (from the smoke run only).
+
+## 4n. Multi-target stage 1 (executed 2026-12-22, local PC, synthetic data only)
+Target registry (`data/targets.tsv`, `data/targets.py`), `target`/`split_scheme` fields, predictor policy v2,
+master split, per-target summaries / Table S6, external validation per target, `configs/targets/` (W1) and the
+`pipeline.sh` stage `targets` (docs/research/multi-target-design.md "Implementation status"). Passed, run one file at
+a time: `tests/unit/test_targets.py` 35, `test_predictor_policy_v2.py` 31, `test_master_split.py` 3,
+`test_external_target.py` 2, `test_identity_stability.py` 34 (all 214 shipped Oncotype tasks keep the train/eval ids
+pinned before the change), `test_controller_cli_parity.py -k T0` 20 (the five targets run files),
+`test_external_eval.py` + `test_external_config.py` 19, `test_reporting_paper.py` + `test_reporting_summarize.py` +
+`test_external_eval.py` 39, `tests/e2e/test_targets_e2e.py` 4 (er_pos and grade3, tabular, CLI train -> validate ->
+summarize -> paper, master split shared by both targets), `bash tests/slurm/test_pipeline.sh` 10/10 (9 stages, 30
+jobs). The synthetic workbook was compared with the previous generator for two seeds: only the planted target
+columns differ; every other table and the returned studies/patients are identical. Controller dry runs pass for all
+`configs/targets/T*.conf`. **Not completed:** the full `pytest -m "not slow"` run was stopped by the session at about
+20 % because the PC ran low on memory (no failure up to then), and `tests/unit/test_controller_bash.py` was not run
+as a whole; both must be re-run. **Not verified:** the header patterns and codings on the real workbook (G0
+inventory), any count of the real cohort, anything on Helios, the GPU-hour estimate (scaled from B1, not measured).
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

@@ -79,9 +79,28 @@ image files (uid + size) and of `masks_manifest.csv` when masks are used, the tw
 `threshold_strategy` + `report_unit` (they select the Duke thresholds). `fusion_alpha`/`primary_branch` are not in
 it (image branch only). `<dataset>` = the cohort directory name, lower-case `[a-z0-9_]`.
 
+**Image-root fingerprint (2026-12-22).** Directory inputs are fingerprinted by their (name, size) listing;
+the converter's `_conversion/` sidecars are left out, so restoring them never moves a `train_id` (a tree
+without them hashes as before). Note that a fresh Duke conversion on scratch can differ in file sizes from the
+legacy NIfTI store, so image runs on the new store get new ids regardless; v1 ids are reproduced only on the
+v1 image store (configs/campaign/README.md, v1 recipe).
+
 **Box convention (2026-12-22).** `box_convention` (default `tcia`) enters the train identity only when boxes are
 used (`use_annotation_boxes` or `box_mode != none`) and the value is not `legacy`, so runs without boxes keep their
 ids and `legacy` reproduces v1 ids (`docs/imaging.md` §4).
+
+**Targets and master split (2026-12-22, multi-target stage 1).** Two train fields, `target` (default `oncotype`)
+and `split_scheme` (default `per_run`), enter the train identity only when they differ from their default
+(`schema.DEFAULT_OMITTED_IDENTITY_FIELDS`), so every shipped Oncotype configuration keeps its `train_id`/`eval_id`:
+`tests/unit/test_identity_stability.py` re-derives the ids of all 214 validate tasks of `experiment.conf`,
+`configs/*.conf`, `configs/campaign/*.conf` and `configs/smoke/*.conf` through the controller and compares them with
+`tests/fixtures/shipped_ids_pre_targets.json`, generated before the change. `LabelDefinition` gained a `rule` text
+(default = the Oncotype cutoff rule, so its JSON in every manifest is byte-identical); a target's label definition
+has scheme = target key, no cutoffs, the registry's class names and its rule. `label_scheme` stays the Oncotype
+selector and must be left at its default for any other target (`schema.validate_combinations`);
+`schema.label_scheme_name(cfg)` is the scheme the cohort must carry. The registry is
+`src/mribreast/data/targets.tsv` + `mribreast.data.targets` (docs/data-and-tabular.md §9); `fields.tsv` lists every
+registered key as a choice of `target`, planned targets are rejected with their reason.
 
 ## 4. Data schemas
 

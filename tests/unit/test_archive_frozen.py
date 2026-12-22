@@ -79,3 +79,18 @@ def test_archive_command(tmp_path, capsys):
     assert cli.main(["archive", "--source", str(src), "--dest", str(dest), "--label", "v1"]) == 0
     assert cli.main(["archive", "--verify", str(dest)]) == 0
     assert "intact" in capsys.readouterr().out
+
+
+def test_image_root_fingerprint_ignores_converter_sidecars(tmp_path):
+    """Restoring _conversion/ sidecars (box_convention=tcia) must not change train_ids of existing runs."""
+    from mribreast.artifacts import paths_fingerprint
+
+    root = tmp_path / "nifti"
+    root.mkdir()
+    (root / "1.2.3.nii.gz").write_bytes(b"x" * 10)
+    before = paths_fingerprint({"image_root": root})
+    (root / "_conversion").mkdir()
+    (root / "_conversion" / "1.2.3.json").write_text('{"files": []}')
+    assert paths_fingerprint({"image_root": root}) == before
+    (root / "1.2.4.nii.gz").write_bytes(b"y")
+    assert paths_fingerprint({"image_root": root}) != before          # real image changes still count

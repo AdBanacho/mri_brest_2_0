@@ -18,6 +18,7 @@
       <button type="button" role="tab" id="tab-pipeline" aria-controls="pipeline-view" aria-selected="true" class="view-tab">Pipeline</button>
       <button type="button" role="tab" id="tab-configs" aria-controls="config-view" aria-selected="false" class="view-tab" tabindex="-1">Configurations</button>
       <button type="button" role="tab" id="tab-results" aria-controls="results-view" aria-selected="false" class="view-tab" tabindex="-1">Results</button>
+      <button type="button" role="tab" id="tab-datasets" aria-controls="datasets-view" aria-selected="false" class="view-tab" tabindex="-1">Datasets</button>
       <button type="button" role="tab" id="tab-proposals" aria-controls="proposals-view" aria-selected="false" class="view-tab" tabindex="-1">Propositions</button>
     </nav>
     <div class="top-actions">
@@ -98,6 +99,15 @@
     <section id="sub-results-paper" class="sub" aria-label="Paper tables and figures" hidden></section>
   </main>
 
+  <main id="datasets-view" class="config-view datasets-view" role="tabpanel" aria-labelledby="tab-datasets" hidden>
+    <div class="subtabs" role="tablist" aria-label="Dataset views">
+      <button type="button" role="tab" class="subtab" data-sub="used" aria-selected="true">Used &amp; why</button>
+      <button type="button" role="tab" class="subtab" data-sub="notused" aria-selected="false" tabindex="-1">Not used &amp; why</button>
+    </div>
+    <section id="sub-ds-used" class="sub" aria-label="Datasets used"></section>
+    <section id="sub-ds-notused" class="sub" aria-label="Datasets not used" hidden></section>
+  </main>
+
   <main id="proposals-view" class="config-view proposals-view" role="tabpanel" aria-labelledby="tab-proposals" hidden>
     <div class="subtabs" role="tablist" aria-label="Proposition views">
       <button type="button" role="tab" class="subtab" data-sub="plan" aria-selected="true">Plan &amp; gates</button>
@@ -138,7 +148,7 @@
         <tr><td><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>Zoom in / out / fit</td></tr>
         <tr><td><kbd>D</kbd></td><td>Expand / collapse technical details</td></tr>
         <tr><td><kbd>O</kbd></td><td>Overview</td></tr>
-        <tr><td><kbd>V</kbd></td><td>Switch view: Pipeline → Configurations → Results → Propositions</td></tr>
+        <tr><td><kbd>V</kbd></td><td>Switch view: Pipeline → Configurations → Results → Datasets → Propositions</td></tr>
         <tr><td><kbd>T</kbd></td><td>Light / dark theme</td></tr>
         <tr><td><kbd>Esc</kbd></td><td>Close this dialog / clear selection</td></tr>
       </tbody>
@@ -152,6 +162,7 @@
   <script src="configs.js"></script>
   <script src="results-data.js" onerror="window.CAMPAIGN_RESULTS = null"></script>
   <script src="results.js"></script>
+  <script src="datasets.js"></script>
   <script src="proposals.js"></script>
 </body>
 </html>

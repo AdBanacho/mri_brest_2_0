@@ -1,6 +1,7 @@
 # Multi-target design: everything the Duke cohort can predict
 
-Status: **design only, 2026-12-22.** No pipeline code, config or test has been written. This document turns
+Status: **stage 1 implemented 2026-12-22 (local PC, synthetic data only; nothing run on Helios or on the real
+workbook).** See "Implementation status" below; the rest of the document is the design as written. This document turns
 `alternative-targets-proposal.md` (ranking and argument) and the three literature reviews
 (`lit-receptor-subtype-grade.md` [LR-R], `lit-pcr-neoadjuvant.md` [LR-P], `lit-nodes-recurrence-survival.md`
 [LR-N]) into a buildable design that covers **every usable target** in the Duke workbook.
@@ -10,6 +11,30 @@ Every count, column letter and coding in this file must be replaced by the inven
 implementation starts (design gate **G0**, §8).
 
 The workflow viewer shows the same content in its **Propositions** tab (`workflow-viewer/proposals.js`).
+
+### Implementation status (2026-12-22)
+
+Implemented (map items of §4 in brackets); verified with unit, e2e and Bash-controller tests on synthetic data only
+(`docs/acceptance.md` §4n):
+
+* **Target registry** [1] as a separate train field `target` (not by growing `label_scheme`, which stays the Oncotype
+  selector): `src/mribreast/data/targets.tsv` + `mribreast.data.targets`. Active: oncotype, er_pos, pr_pos, hr_pos,
+  her2_pos, triple_negative, luminal_a, subtype4, grade3, grade3_vs_1, node_pos, t_stage_2plus, multifocal,
+  age_ge50, postmeno, scanner_ge, rs25_erpos, rs_age, pcr_duke. Planned (rejected with their reason): grade_ord,
+  mitotic_high, nuclear_high, lobular, ki67_high, node_burden, rs_cont, drfs, rfs, os, pcr_pooled.
+  `LabelDefinition` JSON for Oncotype byte-identical.
+* **Config, identity, combination rules** [2]: `target` and `split_scheme` enter the train identity only when not
+  default; all 214 shipped Oncotype tasks keep their ids (pinned).
+* **Loader** [3] by header text with coding parse, per-target eligibility and audit (`target_value`).
+* **Synthetic workbook** [4] with planted target signals from a separate generator (existing outputs unchanged).
+* **Policy v2** [5] with profiles, `post_biopsy` and the `pathology` group; v1 unchanged for Oncotype.
+* **Master split** [7] `split_scheme=master` (opt-in).
+* **Reporting by target** [11]: per-target summaries, Table S6, external validation per target (§3.6).
+* **Campaign** [12] `configs/targets/` (W1) and the `pipeline.sh` stage `targets`.
+
+Not implemented: [6] logistic linear probe, [8] fold-wise pre-training, [9] auxiliary OOF features, [10]
+leave-scanner-out, [13] ordinal/regression heads, [14] survival, [15] MAMA-MIA cohort source; W0.2 (full-cohort
+images; the image run T03 is gated on it) and the G0 inventory (header patterns are unverified on the real workbook).
 
 ---
 
@@ -277,7 +302,7 @@ normalisation, crop margin, augmentation, learning rate, capacity, and an overfi
 
 ---
 
-## 4. Implementation map (no code written yet)
+## 4. Implementation map (stage 1 done 2026-12-22: items 1-5, 7, 11, 12; see Implementation status)
 
 Effort is for one developer who knows the repo. Items marked ★ touch coordinator-owned files and need
 `docs/architecture.md` and the matching area doc updated in the same change.

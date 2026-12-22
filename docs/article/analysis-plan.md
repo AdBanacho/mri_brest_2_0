@@ -52,11 +52,11 @@ clinical features, no feature selector).
 
 ```bash
 python -m mribreast paper \
-  --validation_root runs/campaign/validation --checkpoint_root <checkpoint_root> \
+  --validation_root runs/campaign_v2/validation --checkpoint_root <checkpoint_root> \
   --reference tr-<B1>/ev-a0.5 \
   --primary_comparison tr-<B1>/ev-a0.5:fusion tr-<A1 xgboost>/ev-a0.5:tabular \
   --label tr-<B1>/ev-a0.5="B1" tr-<A1 xgboost>/ev-a0.5="A1 clinical" \
-  --out runs/campaign/paper
+  --out runs/campaign_v2/paper   # v1 (frozen, superseded): runs/archive/oncotype_v1
 ```
 
 ## 4. Secondary analyses (Benjamini–Hochberg within the family)
@@ -104,7 +104,7 @@ As implemented in `python -m mribreast paper` (`figures-and-tables.md`, "Statist
 | Item | Status |
 |---|---|
 | Primary rule-out target sensitivity (90% or 95%) | **decided 2026-12-07: 95% primary, 90% secondary** (before any result) |
-| External or temporal validation cohort | open (`writing-guide.md` §1); without one it is limitation #1 |
+| External or temporal validation cohort | no external Oncotype cohort (limitation #1). **External surrogate check added 2026-12-22** (amendment below), after v1 results |
 | Table 1 variables and code translation | open (needs the Duke workbook legend) |
 
 ## Amendments
@@ -120,3 +120,30 @@ Format: date, what changed, why, and whether results had been seen.
 * **2026-12-07 — primary rule-out target fixed at 95% sensitivity** (§4, §7; was open). 90% stays as a
   secondary operating point. Reason: a rule-out test is judged first on how few high-RS patients it misses.
   No campaign result had been seen (no Duke run had started).
+* **2026-12-22 — v2 campaign: annotation boxes read correctly; the reference and the primary comparison are
+  unchanged.** The Duke annotation boxes were read 0-based and without the slice flip that ~10 % of the series need
+  (`docs/imaging.md` §4, `box_convention`). From v2 they are read as the data owner documents (`box_convention=tcia`).
+  B1 is still the configuration of §2 (background outside the Duke box erased during training); only the reading of
+  the box was corrected, so B1 gets a new `train_id`, as does every run that uses boxes or MRI-CORE outputs (which
+  are computed from the boxes). A1, α = 0.5, the comparison, the test, the bootstrap and the unit are unchanged. The
+  manuscript reports v2. **v1 results had been seen** (frozen in `runs/archive/oncotype_v1`: B1 fused AUC 0.53,
+  A1 0.58); the correction was triggered by a geometry check against expert masks, not by those results, and no
+  pre-specified element was changed after seeing them. v1 is reported, if at all, only as the uncorrected run.
+* **2026-12-22 — phase-2 seeds (sensitivity analysis).** `seed` draws the outer folds and the initialisation. B1 and
+  A1 are also trained with seeds 1 and 2 (`B18_seeds_reference`, `A09_seeds_clinical`), and the primary comparison
+  is repeated per seed; the primary result stays seed 42 (§2-3), the others are reported as its spread (supplement),
+  never as a choice among seeds. B11 (λ = 0.2) and B2 (resnet10) also get seeds 1 and 2 because they ranked first and
+  second in v1; they stay exploratory (§5). Chosen after v1 results had been seen.
+* **2026-12-22 — external surrogate check (§7).** The B1 image branch (fold ensemble, Duke thresholds, nothing
+  refitted) is applied to the external cohorts (I-SPY2, TCGA-BRCA, MAMA-MIA; `docs/protocol.md` §9) and its score
+  is related to Oncotype surrogates (receptor status, grade, the TCGA research recurrence score). Reported in
+  `tableS_external_check` as a surrogate check, never as Oncotype validation; the tabular branch and fusion (so the
+  primary comparison) cannot be transferred. B11 is checked too, as exploratory. Box-input models and the MRI-CORE
+  mask models cannot be transferred. Added after v1 results had been seen; no v2 or external result had been seen.
+* **2026-12-22 — multi-target analyses are secondary and exploratory.** Other Duke targets (receptors, grade, subtype,
+  nodes, pCR, Oncotype reframings, controls; `docs/research/multi-target-design.md`, `configs/targets/`) are trained
+  with the same pipeline into separate roots (`runs/targets_v1`). They are secondary/exploratory: they change nothing
+  in §1-7 (endpoint, reference, primary comparison, thresholds, statistics), are reported in a supplementary table
+  (Table S6, one row per target and branch, AUC with DeLong CI, positive/negative controls flagged), are never ranked
+  against each other or against the Oncotype models, and none of them can replace the primary hypothesis. No
+  multi-target result had been seen (nothing had been run).

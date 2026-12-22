@@ -24,7 +24,8 @@ from tests.slurm.bashenv import BASH, ROOT
 pytestmark = [pytest.mark.bash, pytest.mark.skipif(BASH is None, reason="bash (>= 4.3) not available")]
 
 CONTROLLER = ROOT / "run_experiment.slurm"
-CONFIGS = [ROOT / "experiment.conf", *sorted((ROOT / "configs").glob("*.conf"))]
+CONFIGS = [ROOT / "experiment.conf", *sorted((ROOT / "configs").glob("*.conf")),
+           *sorted((ROOT / "configs" / "targets").glob("T*.conf"))]   # multi-target campaign
 STAGES = ("prepare", "train", "validate", "summarize")
 
 

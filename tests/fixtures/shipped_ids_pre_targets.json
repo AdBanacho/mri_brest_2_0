@@ -1,0 +1,858 @@
+{
+ "configs/campaign/A01_tabular_clinical.conf#0": [
+  "tr-6e2333da7e51",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A01_tabular_clinical.conf#1": [
+  "tr-f5fae7724654",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A03_tabular_rich.conf#0": [
+  "tr-ff2308c7502c",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A03_tabular_rich.conf#1": [
+  "tr-313d752f9781",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A03_tabular_rich.conf#2": [
+  "tr-ea79eaa0cfc7",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A03_tabular_rich.conf#3": [
+  "tr-cf395807a845",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A03_tabular_rich.conf#4": [
+  "tr-05e7fde10c40",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A03_tabular_rich.conf#5": [
+  "tr-b394abe23d2e",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A09_seeds_clinical.conf#0": [
+  "tr-fbf1d12064c3",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/A09_seeds_clinical.conf#1": [
+  "tr-1aaae41c2aec",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B01_models.conf#0": [
+  "tr-4107e7038431",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B01_models.conf#1": [
+  "tr-4107e7038431",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B01_models.conf#10": [
+  "tr-ca77c8c67488",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B01_models.conf#11": [
+  "tr-ca77c8c67488",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B01_models.conf#12": [
+  "tr-ca77c8c67488",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B01_models.conf#13": [
+  "tr-ca77c8c67488",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B01_models.conf#14": [
+  "tr-ca77c8c67488",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B01_models.conf#2": [
+  "tr-4107e7038431",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B01_models.conf#3": [
+  "tr-4107e7038431",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B01_models.conf#4": [
+  "tr-4107e7038431",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B01_models.conf#5": [
+  "tr-5fd027eeb367",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B01_models.conf#6": [
+  "tr-5fd027eeb367",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B01_models.conf#7": [
+  "tr-5fd027eeb367",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B01_models.conf#8": [
+  "tr-5fd027eeb367",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B01_models.conf#9": [
+  "tr-5fd027eeb367",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B04_subtraction.conf#0": [
+  "tr-b97f252044cd",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B04_subtraction.conf#1": [
+  "tr-b97f252044cd",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B04_subtraction.conf#2": [
+  "tr-b97f252044cd",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B04_subtraction.conf#3": [
+  "tr-b97f252044cd",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B04_subtraction.conf#4": [
+  "tr-b97f252044cd",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B04_subtraction.conf#5": [
+  "tr-9f226f091dd0",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B04_subtraction.conf#6": [
+  "tr-9f226f091dd0",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B04_subtraction.conf#7": [
+  "tr-9f226f091dd0",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B04_subtraction.conf#8": [
+  "tr-9f226f091dd0",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B04_subtraction.conf#9": [
+  "tr-9f226f091dd0",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B06_no_erasing.conf#0": [
+  "tr-131cafead4ff",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B06_no_erasing.conf#1": [
+  "tr-131cafead4ff",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B06_no_erasing.conf#2": [
+  "tr-131cafead4ff",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B06_no_erasing.conf#3": [
+  "tr-131cafead4ff",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B06_no_erasing.conf#4": [
+  "tr-131cafead4ff",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B06_no_erasing.conf#5": [
+  "tr-dfc1fc292ed5",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B06_no_erasing.conf#6": [
+  "tr-dfc1fc292ed5",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B06_no_erasing.conf#7": [
+  "tr-dfc1fc292ed5",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B06_no_erasing.conf#8": [
+  "tr-dfc1fc292ed5",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B06_no_erasing.conf#9": [
+  "tr-dfc1fc292ed5",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B08_box_inputs.conf#0": [
+  "tr-d83b74a33c7f",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B08_box_inputs.conf#1": [
+  "tr-d83b74a33c7f",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B08_box_inputs.conf#2": [
+  "tr-d83b74a33c7f",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B08_box_inputs.conf#3": [
+  "tr-d83b74a33c7f",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B08_box_inputs.conf#4": [
+  "tr-d83b74a33c7f",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B08_box_inputs.conf#5": [
+  "tr-be412a8a4bc5",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B08_box_inputs.conf#6": [
+  "tr-be412a8a4bc5",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B08_box_inputs.conf#7": [
+  "tr-be412a8a4bc5",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B08_box_inputs.conf#8": [
+  "tr-be412a8a4bc5",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B08_box_inputs.conf#9": [
+  "tr-be412a8a4bc5",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B10_loss_ce.conf#0": [
+  "tr-2757edf1813a",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B10_loss_ce.conf#1": [
+  "tr-2757edf1813a",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B10_loss_ce.conf#2": [
+  "tr-2757edf1813a",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B10_loss_ce.conf#3": [
+  "tr-2757edf1813a",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B10_loss_ce.conf#4": [
+  "tr-2757edf1813a",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B11_lambda.conf#0": [
+  "tr-d7708860a023",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B11_lambda.conf#1": [
+  "tr-d7708860a023",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B11_lambda.conf#2": [
+  "tr-d7708860a023",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B11_lambda.conf#3": [
+  "tr-d7708860a023",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B11_lambda.conf#4": [
+  "tr-d7708860a023",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B12_recipe.conf#0": [
+  "tr-41090aa752c2",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B12_recipe.conf#1": [
+  "tr-41090aa752c2",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B12_recipe.conf#2": [
+  "tr-41090aa752c2",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B12_recipe.conf#3": [
+  "tr-41090aa752c2",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B12_recipe.conf#4": [
+  "tr-41090aa752c2",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B13_selection_separate.conf#0": [
+  "tr-09a2480d5aea",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B13_selection_separate.conf#1": [
+  "tr-09a2480d5aea",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B13_selection_separate.conf#2": [
+  "tr-09a2480d5aea",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B13_selection_separate.conf#3": [
+  "tr-09a2480d5aea",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B13_selection_separate.conf#4": [
+  "tr-09a2480d5aea",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B14_roi_crop_subtraction.conf#0": [
+  "tr-a9dfee53b851",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B14_roi_crop_subtraction.conf#1": [
+  "tr-a9dfee53b851",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B14_roi_crop_subtraction.conf#2": [
+  "tr-a9dfee53b851",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B14_roi_crop_subtraction.conf#3": [
+  "tr-a9dfee53b851",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B14_roi_crop_subtraction.conf#4": [
+  "tr-a9dfee53b851",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B15_dual_stream_subtraction.conf#0": [
+  "tr-1f003bd73c02",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B15_dual_stream_subtraction.conf#1": [
+  "tr-1f003bd73c02",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B15_dual_stream_subtraction.conf#2": [
+  "tr-1f003bd73c02",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B15_dual_stream_subtraction.conf#3": [
+  "tr-1f003bd73c02",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B15_dual_stream_subtraction.conf#4": [
+  "tr-1f003bd73c02",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B16_box_channel_resnet18.conf#0": [
+  "tr-7ddd22e1c9fc",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B16_box_channel_resnet18.conf#1": [
+  "tr-7ddd22e1c9fc",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B16_box_channel_resnet18.conf#2": [
+  "tr-7ddd22e1c9fc",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B16_box_channel_resnet18.conf#3": [
+  "tr-7ddd22e1c9fc",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B16_box_channel_resnet18.conf#4": [
+  "tr-7ddd22e1c9fc",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B17_roi_crop_resnet10.conf#0": [
+  "tr-69d93af911d3",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B17_roi_crop_resnet10.conf#1": [
+  "tr-69d93af911d3",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B17_roi_crop_resnet10.conf#2": [
+  "tr-69d93af911d3",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B17_roi_crop_resnet10.conf#3": [
+  "tr-69d93af911d3",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B17_roi_crop_resnet10.conf#4": [
+  "tr-69d93af911d3",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#0": [
+  "tr-dce59a47bfba",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#1": [
+  "tr-dce59a47bfba",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#2": [
+  "tr-dce59a47bfba",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#3": [
+  "tr-dce59a47bfba",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#4": [
+  "tr-dce59a47bfba",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#5": [
+  "tr-f5f23ed00db2",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#6": [
+  "tr-f5f23ed00db2",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#7": [
+  "tr-f5f23ed00db2",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#8": [
+  "tr-f5f23ed00db2",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B18_seeds_reference.conf#9": [
+  "tr-f5f23ed00db2",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#0": [
+  "tr-a251ad834dd0",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#1": [
+  "tr-a251ad834dd0",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#2": [
+  "tr-a251ad834dd0",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#3": [
+  "tr-a251ad834dd0",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#4": [
+  "tr-a251ad834dd0",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#5": [
+  "tr-f438db680edd",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#6": [
+  "tr-f438db680edd",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#7": [
+  "tr-f438db680edd",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#8": [
+  "tr-f438db680edd",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B20_seeds_resnet10.conf#9": [
+  "tr-f438db680edd",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#0": [
+  "tr-c6817e39ba46",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#1": [
+  "tr-c6817e39ba46",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#2": [
+  "tr-c6817e39ba46",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#3": [
+  "tr-c6817e39ba46",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#4": [
+  "tr-c6817e39ba46",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#5": [
+  "tr-b919a4e808a4",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#6": [
+  "tr-b919a4e808a4",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#7": [
+  "tr-b919a4e808a4",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#8": [
+  "tr-b919a4e808a4",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/B22_seeds_lambda.conf#9": [
+  "tr-b919a4e808a4",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/C01_2d_center.conf#0": [
+  "tr-46572e54dbed",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/C01_2d_center.conf#1": [
+  "tr-46572e54dbed",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/C01_2d_center.conf#2": [
+  "tr-46572e54dbed",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/C01_2d_center.conf#3": [
+  "tr-46572e54dbed",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/C01_2d_center.conf#4": [
+  "tr-46572e54dbed",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/C02_2d_mricore_roi_crop.conf#0": [
+  "tr-1525d339b8dd",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/C02_2d_mricore_roi_crop.conf#1": [
+  "tr-1525d339b8dd",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/C02_2d_mricore_roi_crop.conf#2": [
+  "tr-1525d339b8dd",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/C02_2d_mricore_roi_crop.conf#3": [
+  "tr-1525d339b8dd",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/C02_2d_mricore_roi_crop.conf#4": [
+  "tr-1525d339b8dd",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/C03_2d_mricore_channel.conf#0": [
+  "tr-6986f6e5cc56",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/C03_2d_mricore_channel.conf#1": [
+  "tr-6986f6e5cc56",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/C03_2d_mricore_channel.conf#2": [
+  "tr-6986f6e5cc56",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/C03_2d_mricore_channel.conf#3": [
+  "tr-6986f6e5cc56",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/C03_2d_mricore_channel.conf#4": [
+  "tr-6986f6e5cc56",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/D01_legacy_order.conf#0": [
+  "tr-02258590f359",
+  "ev-a0-cb73eaf7"
+ ],
+ "configs/campaign/D01_legacy_order.conf#1": [
+  "tr-02258590f359",
+  "ev-a0.25-55b0b931"
+ ],
+ "configs/campaign/D01_legacy_order.conf#2": [
+  "tr-02258590f359",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/campaign/D01_legacy_order.conf#3": [
+  "tr-02258590f359",
+  "ev-a0.75-ec02a0bd"
+ ],
+ "configs/campaign/D01_legacy_order.conf#4": [
+  "tr-02258590f359",
+  "ev-a1-fb067ca7"
+ ],
+ "configs/campaign/D02_three_class.conf#0": [
+  "tr-993b698db415",
+  "ev-a0-7e6bb108"
+ ],
+ "configs/campaign/D02_three_class.conf#1": [
+  "tr-993b698db415",
+  "ev-a0.25-33e27bfd"
+ ],
+ "configs/campaign/D02_three_class.conf#2": [
+  "tr-993b698db415",
+  "ev-a0.5-93c04404"
+ ],
+ "configs/campaign/D02_three_class.conf#3": [
+  "tr-993b698db415",
+  "ev-a0.75-708728d1"
+ ],
+ "configs/campaign/D02_three_class.conf#4": [
+  "tr-993b698db415",
+  "ev-a1-fa4e646c"
+ ],
+ "configs/duke_2d_mask.conf#0": [
+  "tr-5025ffdf5817",
+  "ev-a0.25-c3121c3c"
+ ],
+ "configs/duke_2d_mask.conf#1": [
+  "tr-5025ffdf5817",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/duke_2d_mask.conf#10": [
+  "tr-3f36f1c936b1",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/duke_2d_mask.conf#11": [
+  "tr-3f36f1c936b1",
+  "ev-a0.75-b7c766a5"
+ ],
+ "configs/duke_2d_mask.conf#2": [
+  "tr-5025ffdf5817",
+  "ev-a0.75-b7c766a5"
+ ],
+ "configs/duke_2d_mask.conf#3": [
+  "tr-cbab08d9ee27",
+  "ev-a0.25-c3121c3c"
+ ],
+ "configs/duke_2d_mask.conf#4": [
+  "tr-cbab08d9ee27",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/duke_2d_mask.conf#5": [
+  "tr-cbab08d9ee27",
+  "ev-a0.75-b7c766a5"
+ ],
+ "configs/duke_2d_mask.conf#6": [
+  "tr-c6133faa8380",
+  "ev-a0.25-c3121c3c"
+ ],
+ "configs/duke_2d_mask.conf#7": [
+  "tr-c6133faa8380",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/duke_2d_mask.conf#8": [
+  "tr-c6133faa8380",
+  "ev-a0.75-b7c766a5"
+ ],
+ "configs/duke_2d_mask.conf#9": [
+  "tr-3f36f1c936b1",
+  "ev-a0.25-c3121c3c"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#0": [
+  "tr-6d46557a6304",
+  "ev-a0.25-c3121c3c"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#1": [
+  "tr-6d46557a6304",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#10": [
+  "tr-2f6e5ca82298",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#11": [
+  "tr-2f6e5ca82298",
+  "ev-a0.75-b7c766a5"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#2": [
+  "tr-6d46557a6304",
+  "ev-a0.75-b7c766a5"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#3": [
+  "tr-2184b73aae79",
+  "ev-a0.25-c3121c3c"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#4": [
+  "tr-2184b73aae79",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#5": [
+  "tr-2184b73aae79",
+  "ev-a0.75-b7c766a5"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#6": [
+  "tr-fc8ffc380809",
+  "ev-a0.25-c3121c3c"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#7": [
+  "tr-fc8ffc380809",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#8": [
+  "tr-fc8ffc380809",
+  "ev-a0.75-b7c766a5"
+ ],
+ "configs/duke_2d_mri_core_mask.conf#9": [
+  "tr-2f6e5ca82298",
+  "ev-a0.25-c3121c3c"
+ ],
+ "configs/smoke/A01.conf#0": [
+  "tr-f9064392388a",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/smoke/B01.conf#0": [
+  "tr-9fd1af2744a4",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/smoke/B01_gpuval.conf#0": [
+  "tr-9fd1af2744a4",
+  "ev-a0.5-c3524c12"
+ ],
+ "configs/synthetic_cpu_2d.conf#0": [
+  "tr-f002dc5f5c02",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/synthetic_cpu_2d.conf#1": [
+  "tr-f002dc5f5c02",
+  "ev-a1-3cb3cf31"
+ ],
+ "configs/synthetic_cpu_2d.conf#2": [
+  "tr-ad1515f9b144",
+  "ev-a0.5-c80e681b"
+ ],
+ "configs/synthetic_cpu_2d.conf#3": [
+  "tr-ad1515f9b144",
+  "ev-a1-3cb3cf31"
+ ],
+ "configs/synthetic_cpu_3d.conf#0": [
+  "tr-fb8ce6eef799",
+  "ev-a0-1a30fb8a"
+ ],
+ "configs/synthetic_cpu_3d.conf#1": [
+  "tr-fb8ce6eef799",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "configs/synthetic_cpu_3d.conf#2": [
+  "tr-fb8ce6eef799",
+  "ev-a1-bfccb2eb"
+ ],
+ "configs/synthetic_cpu_3d.conf#3": [
+  "tr-57f75c20a410",
+  "ev-a0-1a30fb8a"
+ ],
+ "configs/synthetic_cpu_3d.conf#4": [
+  "tr-57f75c20a410",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "configs/synthetic_cpu_3d.conf#5": [
+  "tr-57f75c20a410",
+  "ev-a1-bfccb2eb"
+ ],
+ "configs/synthetic_cpu_3d_box_box_channel.conf#0": [
+  "tr-9e91913c5181",
+  "ev-a0.5-365baeb9"
+ ],
+ "configs/synthetic_cpu_3d_box_dual_stream.conf#0": [
+  "tr-29c621df43bb",
+  "ev-a0.5-365baeb9"
+ ],
+ "configs/synthetic_cpu_3d_box_roi_crop.conf#0": [
+  "tr-e322c1b6f3fc",
+  "ev-a0.5-365baeb9"
+ ],
+ "experiment.conf#0": [
+  "tr-e6cbc912f0a3",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#1": [
+  "tr-dd43b6ec904b",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#10": [
+  "tr-4a6140681df9",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#11": [
+  "tr-263f70d3ce84",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#12": [
+  "tr-4107e7038431",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#13": [
+  "tr-d7708860a023",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#14": [
+  "tr-5fd027eeb367",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#15": [
+  "tr-8c01442f551c",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#16": [
+  "tr-ca77c8c67488",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#17": [
+  "tr-5f6b9f338e71",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#18": [
+  "tr-77607c9d8854",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#19": [
+  "tr-06a41c012601",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#2": [
+  "tr-079973a2327c",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#20": [
+  "tr-0c93ede6d95e",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#21": [
+  "tr-dce6a74700c9",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#22": [
+  "tr-1103a63c4de3",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#23": [
+  "tr-953498afbee0",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#3": [
+  "tr-4a20170a0f41",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#4": [
+  "tr-389963e06e25",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#5": [
+  "tr-c26e7e947650",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#6": [
+  "tr-720ee4ccb59b",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#7": [
+  "tr-ef6052b73293",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#8": [
+  "tr-4c1fff2bbf8b",
+  "ev-a0.5-aa2a1cd5"
+ ],
+ "experiment.conf#9": [
+  "tr-2d08985df9ba",
+  "ev-a0.5-aa2a1cd5"
+ ]
+}

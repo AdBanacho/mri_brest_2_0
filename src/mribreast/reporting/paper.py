@@ -44,13 +44,15 @@ from mribreast.reporting import paper_figures as figs
 from mribreast.reporting import stats
 from mribreast.reporting.external import SURROGATE_NOTE, collect_external, external_check_table
 from mribreast.reporting.report import GENERALISATION_NOTE
-from mribreast.reporting.summarize import discover_runs
+from mribreast.reporting.summarize import collect_results, discover_runs
+from mribreast.reporting.targets import (DEFAULT_TARGET, TABLE_S6_COLUMNS, run_target, target_results,
+                                         write_table_s6)
 
 log = logging.getLogger(__name__)
 
 #: Config keys used to describe how configurations differ (auto labels, configuration table).
 DESCRIBE_KEYS = ("branches", "image_dim", "mri_model", "subtraction_mode", "use_annotation_boxes", "box_mode",
-                 "mask_mode", "mask_provider", "slice_selection", "feature_groups", "feature_model",
+                 "box_convention", "mask_mode", "mask_provider", "slice_selection", "feature_groups", "feature_model",
                  "feature_selector", "loss", "sensitivity_lambda", "optimizer", "scheduler", "early_stopping", "lr",
                  "batch_size", "target_size", "selection_split", "threshold_strategy", "label_scheme", "phase_order",
                  "phase_count", "profile", "seed", "report_unit")
@@ -71,6 +73,27 @@ WITHIN_RUN_PAIRS = (("fusion", "tabular"), ("image", "tabular"), ("fusion", "ima
 BRANCHES = ("image", "tabular", "fusion")
 LOWER_NAMES = {"image": "MRI", "tabular": "tabular", "fusion": "fused"}
 DEFAULT_TARGETS = (0.90, 0.95)
+#: The Duke box reading of the v1 campaign (``runs/archive/oncotype_v1``): 0-based, no slice flip. About 10% of the
+#: series start at their highest slice, so their boxes missed the lesion (docs/imaging.md section 4).
+LEGACY_BOX_NOTE = ("Duke annotation boxes read with the v1 convention (box_convention=legacy or unset: 0-based, no "
+                   "slice flip; about 10% of series mislocated, docs/imaging.md section 4). Superseded by "
+                   "box_convention=tcia: do not report these box-based results in the manuscript")
+
+
+def box_reading(config: Mapping[str, Any]) -> str | None:
+    """How a run read the Duke annotation boxes: ``tcia``, ``legacy`` (also runs from before the field existed), or
+    ``None`` when the run uses no box. Box use is direct (background erasing, ``box_mode``) or through inputs
+    derived from the boxes: MRI-CORE embeddings (ROI-pooled in the box) and predicted masks (MRI-CORE prompted
+    with the box)."""
+    groups = config.get("feature_groups") or []
+    groups = groups.split(",") if isinstance(groups, str) else list(groups)
+    uses = (str(config.get("use_annotation_boxes", "")).lower() in ("true", "1")
+            or str(config.get("box_mode") or "none") != "none"
+            or "mricore" in [str(g).strip() for g in groups]
+            or (config.get("mask_provider") == "local_files" and config.get("mask_kind") == "predicted"))
+    if not uses:
+        return None
+    return str(config.get("box_convention") or "legacy")
 
 
 # ============================================================================ loading
@@ -142,7 +165,10 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def load_runs(validation_root: Path, include_incomplete: bool = False) -> tuple[list[Run], list[str]]:
-    """Every binary evaluation below ``validation_root`` that has out-of-fold predictions."""
+    """Every binary Oncotype evaluation below ``validation_root`` that has out-of-fold predictions.
+
+    Evaluations of other targets (``validation_config.json::target``) are skipped with a warning: they are reported
+    only in Table S6 (:func:`multi_target_table`)."""
     runs: list[Run] = []
     warnings: list[str] = []
     root = Path(validation_root)
@@ -157,6 +183,9 @@ def load_runs(validation_root: Path, include_incomplete: bool = False) -> tuple[
             continue
         manifest = _read_json(run_dir / "evaluation_manifest.json")
         config = _read_json(run_dir / "validation_config.json")
+        if run_target(config) != DEFAULT_TARGET:
+            warnings.append(f"{run_id}: target {run_target(config)}, reported only in Table S6 (multi-target)")
+            continue
         num_classes = int(manifest.get("num_classes", config.get("num_classes", 2)))
         if num_classes != 2:
             warnings.append(f"{run_id}: {num_classes}-class evaluation, not part of the binary manuscript analyses")
@@ -168,10 +197,24 @@ def load_runs(validation_root: Path, include_incomplete: bool = False) -> tuple[
                         calibration=(pd.read_csv(cal_path, dtype={"patient_id": str, "study_id": str})
                                      if cal_path.is_file() else pd.DataFrame()),
                         fold_metrics=pd.read_csv(metrics_path) if metrics_path.is_file() else pd.DataFrame()))
+        if box_reading(config) == "legacy":
+            warnings.append(f"{run_id}: {LEGACY_BOX_NOTE}")
         if manifest.get("selection_uses_outer_eval"):
             warnings.append(f"{run_id}: selection_split=outer - checkpoint and threshold were chosen on the evaluated "
                             "fold; its metrics are optimistic and must not be reported as unbiased")
     return runs, warnings
+
+
+def multi_target_table(validation_root: Path, include_incomplete: bool = False) -> pd.DataFrame:
+    """Table S6 rows (one per non-Oncotype evaluation and branch); empty when there are none."""
+    try:
+        _, configurations, _ = collect_results(Path(validation_root), expected_folds=2)
+    except (FileNotFoundError, RuntimeError):
+        return pd.DataFrame(columns=list(TABLE_S6_COLUMNS))
+    rows = target_results(Path(validation_root), configurations)
+    if not include_incomplete:
+        rows = rows[rows["is_complete"].astype(bool)]
+    return rows.drop(columns="is_complete").reset_index(drop=True)
 
 
 def _config_matches(actual: Any, wanted: str) -> bool:
@@ -570,6 +613,12 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
     for d in (tables_dir, figures_dir, source_dir):
         d.mkdir(parents=True, exist_ok=True)
     all_runs, warnings = load_runs(Path(validation_root), include_incomplete)
+    s6 = multi_target_table(Path(validation_root), include_incomplete)
+    if not s6.empty:
+        write_table_s6(tables_dir, s6)
+    if not all_runs and not s6.empty:
+        return {"out_dir": str(out_dir), "runs": 0, "models": 0, "main_runs": [], "figures": {},
+                "warnings": warnings, "multi_target_rows": int(len(s6))}
     if not all_runs:
         raise FileNotFoundError(f"no binary evaluations with predictions below {validation_root}\n" + "\n".join(warnings))
     ref = match_run(all_runs, reference) if reference else None
@@ -804,7 +853,9 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
     s1_rows = []
     for m in models:
         x = metrics[m.key]
-        row = {"configuration": m.run.label, "model": m.name, "fusion_alpha": m.run.alpha if m.branch == "fusion" else None,
+        # α in the name: one training is scored at several α, and "Fused" alone left identical-looking rows
+        name = f"{m.name} (α = {m.run.alpha:g})" if m.branch == "fusion" else m.name
+        row = {"configuration": m.run.label, "model": name, "fusion_alpha": m.run.alpha if m.branch == "fusion" else None,
                "run_id": m.run.run_id, "train_id": m.run.train_id, "branch": m.branch,
                **{k: _value_text(m.run.config.get(k)) for k in DESCRIBE_KEYS},
                "Evaluated": _evaluated(x, m.run), "High RS": x["n_events"],
@@ -829,6 +880,7 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
         s1["p"] = s1["p_vs_reference"].astype(float).map(lambda p: stats.format_p(p) if np.isfinite(p) else "")
         s1["q (FDR)"] = s1["q_vs_reference"].astype(float).map(lambda p: stats.format_p(p) if np.isfinite(p) else "")
     s1 = s1.sort_values(["branch", "configuration", "fusion_alpha"], na_position="first", kind="mergesort")
+    legacy_box = sorted({m.run.label for m in models if box_reading(m.run.config) == "legacy"})
     report.append(_write_table(
         tables_dir, "tableS1_configurations", s1,
         ["configuration", "model", "Evaluated", "High RS", "AUC (95% CI)", "Brier", "ΔAUC vs reference (95% CI)", "p",
@@ -836,7 +888,8 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
         title="Table S1 All evaluated configurations (sensitivity analyses)",
         footnotes=["Each row is one distinct set of out-of-fold predictions. Comparisons are against the same model "
                    f"type of the pre-specified reference configuration ({ref.label if ref else 'none given'}), paired "
-                   "DeLong on common patients, Benjamini–Hochberg over the whole table. " + GENERALISATION_NOTE]))
+                   "DeLong on common patients, Benjamini–Hochberg over the whole table. " + GENERALISATION_NOTE]
+        + ([f"Configurations {', '.join(legacy_box)}: {LEGACY_BOX_NOTE}."] if legacy_box else [])))
 
     # ------------------------------------------------------------------ Table S2 / Figure S1: fusion weight
     groups: dict[str, list[Run]] = {}
@@ -948,22 +1001,41 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
                                               "Table 2 are primary."]))
 
     # ------------------------------------------------------------------ external checks (own table, never pooled)
+    # Every external check below the root, the pre-specified reference first: the campaign also checks exploratory
+    # trainings (e.g. B11), which are labelled as such instead of being dropped.
     external = collect_external(Path(validation_root), include_incomplete)
+    if not external.empty:   # Oncotype trainings only; a target's external validation stays in its own report
+        external = external[external["train_id"].isin({r.train_id for r in all_runs})]
     if not external.empty:
         train_labels: dict[str, str] = {}
         for r in all_runs:
             train_labels.setdefault(r.train_id, r.label)
-        ext_table = external_check_table(external, train_labels, sorted({r.train_id for r in main}) if main else None)
+        ext_table = external_check_table(external, train_labels)
         if not ext_table.empty:
+            main_trains = [r.train_id for r in main]
+            train_of = ext_table["run_id"].str.split("/").str[0]
+            ext_table["Positive"] = [("" if pd.isna(v) else str(int(v))) for v in ext_table["Positive"]]
+            ext_table.insert(1, "Role", [external_role(t, ref.train_id if ref else None, main_trains) for t in train_of])
+            order = train_of.map(lambda t: (0 if ref is not None and t == ref.train_id else
+                                            1 if t in main_trains else 2))
+            ext_table = (ext_table.assign(_order=order).sort_values("_order", kind="mergesort")
+                         .drop(columns="_order").reset_index(drop=True))
             report.append(_write_table(
                 tables_dir, "tableS_external_check", ext_table,
                 md_columns=[c for c in ext_table.columns if c != "run_id"],
-                title="Table S External check of Duke-trained MRI models (surrogate analyses)",
+                title="Table S4 External check of Duke-trained MRI models (surrogate analyses)",
                 footnotes=[SURROGATE_NOTE,
                            "Fold ensemble (mean probability of the outer-fold models, no refitting) of the MRI branch; "
                            "AUC with DeLong 95% CI, Spearman rho with Fisher-z CI, per-fold rows in the "
-                           "evaluation's external_metrics.csv. Not part of the Duke cross-validated estimates."]))
+                           "evaluation's external_metrics.csv. Not part of the Duke cross-validated estimates. "
+                           "Role 'exploratory': a training chosen after the Duke results were seen; its external "
+                           "estimates are descriptive only."]))
             numbers["external_check"] = ext_table.to_dict("records")
+            rows = external_forest_rows(external, train_labels, ref.train_id if ref else None)
+            if rows:
+                written["figS4_external_check"] = figs.forest(
+                    figures_dir / "figS4_external_check", rows, None, formats,
+                    xlabel="AUC (95% CI) of the Duke-trained MRI score for the external variable")
 
     # ------------------------------------------------------------------ report + numbers
     write_json_atomic(out_dir / "numbers.json", _json_clean(numbers))
@@ -971,6 +1043,53 @@ def paper(validation_root: Path, out_dir: Path, *, reference: str | None = None,
                                                            warnings, n_boot, seed, targets, numbers))
     return {"out_dir": str(out_dir), "runs": len(all_runs), "models": len(models), "main_runs": [r.run_id for r in main],
             "figures": written, "warnings": warnings}
+
+
+#: Display names for Fig. S4 (the table keeps the definitions written by the external check).
+EXTERNAL_DATASETS = {"tcga_breast": "TCGA", "ispy2": "I-SPY2", "mama_mia": "MAMA-MIA"}
+EXTERNAL_VARIABLES = {"er": "ER positive", "pr": "PR positive", "her2": "HER2 positive", "hr_pos": "HR positive",
+                      "pcr": "pCR", "grade": "grade 3 vs 1–2"}
+
+
+def _external_variable(surrogate: str, definition: str, cutoff: Any) -> str:
+    if surrogate == "rs_research":
+        how = "median" if "median" in str(definition) else "fixed"
+        return f"research RS > {float(cutoff):g} ({how})" if pd.notna(cutoff) else "research RS above cutoff"
+    return EXTERNAL_VARIABLES.get(surrogate, definition)
+
+
+def external_role(train_id: str, reference_train: str | None, main_trains: Sequence[str]) -> str:
+    if reference_train is not None and train_id == reference_train:
+        return "pre-specified reference"
+    return "main analysis" if train_id in main_trains else "exploratory"
+
+
+def external_forest_rows(external: pd.DataFrame, train_labels: Mapping[str, str],
+                         reference_train: str | None) -> list[dict[str, Any]]:
+    """Fig. S4 rows: fold-ensemble AUCs of every external check (binary surrogates, grade 3, research RS above the
+    cutoff), grouped by cohort; the reference training first. Spearman rows stay in Table S4 (another scale)."""
+    if external.empty:
+        return []
+    rows = external[(external["model"] == "ensemble") & (external["analysis"] == "auc")].copy()
+    rows = rows[np.isfinite(pd.to_numeric(rows["estimate"], errors="coerce"))]
+    if rows.empty:
+        return []
+    several = rows["train_id"].nunique() > 1
+    rows["_ref"] = rows["train_id"].ne(reference_train or "")
+    rows = rows.sort_values(["_ref", "train_id", "dataset", "definition"], kind="mergesort")
+    out = []
+    for r in rows.to_dict("records"):
+        label = (f"{EXTERNAL_DATASETS.get(r['dataset'], r['dataset'])}: "
+                 f"{_external_variable(r['surrogate'], r['definition'], r.get('cutoff'))}")
+        if several:
+            label = f"{train_labels.get(r['train_id'], r['train_id'])} · {label}"
+        lo, hi = float(r.get("ci_low", np.nan)), float(r.get("ci_high", np.nan))
+        right = stats.format_ci(float(r["estimate"]), lo, hi) + f"  n {int(r['n'])}"
+        if pd.notna(r.get("n_positive")):
+            right += f" ({int(r['n_positive'])} pos.)"
+        out.append({"label": label, "estimate": float(r["estimate"]), "lo": lo, "hi": hi, "is_reference": False,
+                    "right": right})
+    return out
 
 
 def _write_figure_source(source_dir: Path, slug: str, series: Sequence[tuple[Run, str, str, str]],
@@ -1032,6 +1151,13 @@ CAPTIONS = {
                           "marks its AUC and the dotted line chance. q: Benjamini–Hochberg-adjusted DeLong p-value "
                           "versus the reference.",
     "figS3_forest_tabular": "Fig. S3 As Fig. S2, for the tabular model configurations.",
+    "figS4_external_check": "Fig. S4 External check of the Duke-trained MRI models (surrogate analysis). Area under "
+                            "the ROC curve, with DeLong 95% confidence interval, of the fold-ensemble MRI score for "
+                            "variables available in each external cohort (hormone-receptor and HER2 status, "
+                            "pathological complete response, grade 3, TCGA research recurrence score above its "
+                            "median). No external cohort has a clinical Oncotype DX result; the dotted line is "
+                            "chance, and an AUC below 0.5 means a higher score in the variable's negative group. "
+                            "n, evaluated patients (pos., positive group).",
 }
 
 
@@ -1107,7 +1233,9 @@ def _report(tables_md: Sequence[str], main: Sequence[Run], metrics: Mapping[str,
     lines += ["## Figures (draft captions; captions must stand alone)", ""]
     for stem, files in written.items():
         lines.append(f"- `figures/{files[0]}` ({', '.join(files[1:])}): {_caption(stem)}")
-    lines += ["", "Figure 2 (pipeline overview with an example case) and the graphical abstract are drawn by hand.",
+    lines += ["", "Hand-made items (docs/article/figures-and-tables.md): Figure 2 (pipeline overview with an example "
+              "case, docs/article/figures/make_fig2.py), Table 5 (prior studies), Table S5 (datasets) and the "
+              "graphical abstract.",
               "", "## Tables", ""]
     for md in tables_md:
         lines += [md, ""]

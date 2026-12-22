@@ -178,7 +178,7 @@ def _variants(base: dict[str, Any], v: dict[str, str]) -> tuple[int, list[dict[s
         for r in range(1, len(groups) + 1):
             for combo in itertools.combinations(groups, r):
                 n_groups += 2 if "clinical" in combo else 1  # include_sensitive only matters with clinical
-        part("feature_groups x include_sensitive", n_groups, "non-empty subsets of 5 groups; include_sensitive only with clinical")
+        part("feature_groups x include_sensitive", n_groups, f"non-empty subsets of {len(groups)} groups; include_sensitive only with clinical")
         n_model = sum(1 if m == "xgboost" else len(schema.FIELDS["mlp_early_stopping"].choices)
                       for m in schema.FIELDS["feature_model"].choices)
         part("feature_model x mlp_early_stopping", n_model, "mlp_early_stopping only for mlp")
@@ -234,9 +234,11 @@ def stage_notes(v: dict[str, str]) -> dict[str, str]:
 
 # ----------------------------------------------------------------------------- field catalogue
 GROUPS = [
-    ("Pipeline shape", "resolve_config", lambda k: k in ("branches", "profile", "label_scheme", "positive_class")),
+    ("Pipeline shape", "resolve_config", lambda k: k in ("branches", "profile", "label_scheme", "positive_class",
+                                                         "target")),
     ("Cohort & data", "build_cohort", lambda k: k in ("phase_count", "phase_order", "seed", "experiment_id")),
-    ("Splits", "split_plan", lambda k: k in ("num_folds", "threshold_calibration_folds", "selection_split")),
+    ("Splits", "split_plan", lambda k: k in ("num_folds", "threshold_calibration_folds", "selection_split",
+                                                 "split_scheme")),
     ("Imaging", "image_preprocess", lambda k: k in ("image_dim", "image_source", "subtraction_mode", "target_size",
                                                      "target_size_2d", "slice_axis", "slice_selection",
                                                      "slices_per_study", "aggregation", "loss_unit", "resize_backend",
@@ -281,10 +283,14 @@ def _resolved_text(path: Path) -> str:
     text = path.read_text(encoding="utf-8")
     if not re.search(r"^\s*(source|\.)\s", text, re.M):
         return text
+    import shutil
     import subprocess
 
     script = 'source "$1" >/dev/null; declare -p TRAIN TRAIN_GRID VALIDATE VALIDATE_GRID PATHS 2>/dev/null; true'
-    return subprocess.run(["bash", "-c", script, "bash", str(path)], cwd=path.parent, capture_output=True,
+    # shutil.which follows PATH; a bare "bash" on Windows resolves to System32\bash.exe (WSL) first,
+    # which does not receive "$1" and cannot read Windows paths.
+    bash = shutil.which("bash") or "bash"
+    return subprocess.run([bash, "-c", script, "bash", str(path)], cwd=path.parent, capture_output=True,
                           text=True, check=True, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}).stdout
 
 
@@ -317,7 +323,8 @@ def structural_key(values: dict[str, str]) -> tuple:
 def shipped_configs(index_of: dict[tuple, int]) -> list[dict[str, Any]]:
     out = []
     files = [PROJECT / "experiment.conf", *sorted((PROJECT / "configs").glob("*.conf")),
-             *sorted(f for f in (PROJECT / "configs" / "campaign").glob("*.conf") if f.name != "base.conf")]
+             *sorted(f for f in (PROJECT / "configs" / "campaign").glob("*.conf") if f.name != "base.conf"),
+             *sorted((PROJECT / "configs" / "targets").glob("T*.conf"))]  # multi-target campaign W1
     for path in files:
         b = parse_conf(path)
         train, grid = b.get("TRAIN", {}), b.get("TRAIN_GRID", {})
@@ -342,7 +349,8 @@ def shipped_configs(index_of: dict[tuple, int]) -> list[dict[str, Any]]:
             rows.append({"values": row, "structural": sidx, "error": error})
         out.append({
             "file": path.relative_to(PROJECT).as_posix(),
-            "fixed": {k: v for k, v in train.items() if k in DIM_KEYS or k in ("mri_model", "feature_groups", "feature_model")},
+            "fixed": {k: v for k, v in train.items() if k in DIM_KEYS or k in ("mri_model", "feature_groups", "feature_model",
+                                                                                  "target", "split_scheme", "prediction_time")},
             "axes": axes,
             "validateGrid": {k: v.split("|") for k, v in vgrid.items()},
             "rows": rows,
@@ -397,7 +405,8 @@ def build() -> dict[str, Any]:
                and f.key not in DIM_KEYS]
     return {
         "source": ["src/mribreast/config/fields.tsv", "src/mribreast/config/schema.py:validate_combinations",
-                   "src/mribreast/cli.py:required_inputs", "experiment.conf", "configs/*.conf", "configs/campaign/*.conf"],
+                   "src/mribreast/cli.py:required_inputs", "experiment.conf", "configs/*.conf", "configs/campaign/*.conf",
+                   "configs/targets/T*.conf"],
         "dims": dims,
         "pathKeys": path_keys,
         "rowFormat": ["dimension value indexes (-1 = n/a)", "categorical variants", "shared[] index: variant parts",

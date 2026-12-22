@@ -22,11 +22,12 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 | `env` | Bash/sbatch, checkout state, `run_experiment.sh --dry-run` on the campaign base | login node (no Python) | | never (read-only) |
 | `fetch` | `prepare_external.slurm fetch` for Duke + datasets; links `data/duke/*.xlsx` to `<EXTERNAL_ROOT>/duke/meta` | login node | | `meta/FETCHED.csv` lists every file as present |
 | `duke` | Duke select/check/download, then `convert` (writes the `_conversion` sidecars `box_convention=tcia` needs); links `data/duke/nifti` to `<EXTERNAL_ROOT>/duke/nifti` | download: login node (`COMPUTE_INTERNET=0`, default) or CPU jobs (`=1`); convert: CPU job | fetch | `data/duke/nifti/_conversion/conversion_report.csv` exists |
-| `mricore` | `configs/campaign/submit.sh --prereqs-only`: MRI-CORE embeddings + segmentation. Clones the `mri_foundation` repo and fetches the SAM weights if missing | GPU jobs | duke convert (`afterany`) | embeddings CSV / mask manifest exist, or not used by the selected runs |
+| `mricore` | `configs/campaign/submit.sh --prereqs-only`: MRI-CORE embeddings + segmentation. Clones the `mri_foundation` repo and fetches the SAM weights if missing | GPU jobs | duke convert (`afterany`) | embeddings CSV / mask manifest exist (paths: `MRICORE_EMBEDDINGS`/`MRICORE_MASKS` in `base.conf`; v2 uses new paths so v1's outputs are neither reused nor overwritten), or not used by the selected runs |
 | `warmup` | `run_experiment.sh --prepare` for the first B01 row: builds the compute venv and the image cache once | CPU job (GH200 partition, as `JOB_PREPARE`) | duke convert (`afterany`) | a `_prepare/*/prepare_manifest.json` exists |
 | `campaign` | `configs/campaign/submit.sh`: train -> validate per run file -> one summarize (+ `paper`) | GPU jobs | warmup (`afterok`), MRI-CORE (`afterok`, runs that use it) | `runs/campaign_v2/summary/ranked_configurations.csv` exists |
+| `targets` | `configs/targets/submit.sh`: multi-target campaign W1 (train -> validate per run file -> one summarize; roots `targets_v1`); the image run T03 only with `FULL_COHORT_IMAGES=1` (`configs/targets/README.md`) | GPU partition (T01/T02/T04/T05 are CPU work) | warmup (`afterok`) | `runs/targets_v1/summary/targets/target_summary.csv` exists, or no `configs/targets` |
 | `external` | `prepare_external.slurm` per dataset -> `cohort.csv` | download as `duke`; MAMA-MIA download always on the login node | fetch | `<EXTERNAL_ROOT>/<ds>/cohort.csv` exists |
-| `extcheck` | `validate --external_cohort_file` for `--runs` (default `B01_models:mri_model=densenet121`), then a final summarize with the external table | GPU jobs | that run's Duke validation + cohort jobs (`afterany`) | a `COMPLETE` `ext-<ds>-*` evaluation of that run exists |
+| `extcheck` | `validate --external_cohort_file` for `--runs` (default: `EXTCHECK_RUNS` in the campaign `base.conf`, the paper's B1 + B11; without it `B01_models:mri_model=densenet121`), then a final summarize with the external table | GPU jobs | that run's Duke validation + cohort jobs (`afterany`) | a `COMPLETE` `ext-<ds>-*` evaluation of that run exists |
 
 * **Resume.** Every stage is skipped from its outputs. Job ids are recorded in `$STATE_DIR/jobs.tsv` (default
   `<SCRATCH>/pipeline`); a recorded job still in `squeue` is reused as the dependency, never submitted twice.
@@ -35,7 +36,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 * **Options:** `--datasets duke,ispy2,tcga_breast,mama_mia` (Duke is always prepared), `--runs B01:mri_model=densenet121,...`
   (run-file prefix + `key=value` fixes), `--campaign DIR`, `--dry-run` (= `plan`). Settings (environment):
   `EXTERNAL_ROOT`, `STATE_DIR`, `COMPUTE_INTERNET`, `ACCOUNT`/`PARTITION` (CPU jobs of `prepare_external.slurm`),
-  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `EXTCHECK_ALPHA`. Paths, GPU accounts
+  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`. Paths, GPU accounts
   and resources come from `configs/campaign/base.conf` and the existing scripts.
 * **Order.** `external` runs after `campaign` so that, with login-node downloads, the GPU work is queued before the
   external downloads start.

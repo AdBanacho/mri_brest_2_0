@@ -16,6 +16,11 @@ Compatibility guarantees (see docs/protocol.md):
 The plan is a long table (one row per (fold, study)) with columns
 :data:`SPLIT_COLUMNS`. It is frozen on disk (``split_manifest.csv``) and its
 content hash (:func:`split_hash`) identifies it in every manifest.
+
+``split_scheme=master`` (opt-in, multi-target design section 3.1): the outer fold of
+each patient comes from the cohort column ``master_fold`` (one table of every workbook
+patient, :func:`make_master_table`), so every target of a patient uses the same fold;
+the inner split stays per run, exactly as above.
 """
 
 from __future__ import annotations
@@ -37,6 +42,10 @@ SPLIT_COLUMNS = (FOLD, PATIENT_ID, STUDY_ID, LABEL, ROLE) + SPLIT_META_COLUMNS
 SELECTION_SPLITS = ("shared", "separate", "outer")
 #: Offset added to ``seed + fold`` for the second (selection/threshold) split in ``separate`` mode.
 SEPARATE_SEED_OFFSET = 1000
+#: Cohort column with the master-split outer fold (split_scheme=master).
+MASTER_FOLD = "master_fold"
+#: Strata with fewer patients than folds are pooled under this name before StratifiedKFold.
+RARE_STRATUM = "rare"
 #: Role order inside one fold of the written manifest.
 _ROLE_ORDER = {role: index for index, role in enumerate(("fit", "calibration", "selection", "threshold", "outer_eval"))}
 
@@ -158,9 +167,16 @@ def make_split_plan(frame: pd.DataFrame, cfg: Mapping[str, Any]) -> pd.DataFrame
     groups = frame[PATIENT_ID].astype(str).to_numpy()
     studies = frame[STUDY_ID].astype(str).to_numpy()
 
-    outer = StratifiedGroupKFold(n_splits=num_folds, shuffle=True, random_state=seed)
+    scheme = cfg.get("split_scheme", "per_run")
+    if scheme == "master":
+        outer_splits = _master_outer_splits(frame, num_folds)
+    elif scheme == "per_run":
+        outer_splits = StratifiedGroupKFold(n_splits=num_folds, shuffle=True, random_state=seed).split(
+            frame, labels, groups)
+    else:
+        raise SplitError(f"unknown split_scheme {scheme!r}")
     parts: list[pd.DataFrame] = []
-    for fold, (train_idx, eval_idx) in enumerate(outer.split(frame, labels, groups), start=1):
+    for fold, (train_idx, eval_idx) in enumerate(outer_splits, start=1):
         roles: list[tuple[str, np.ndarray]] = []
         inner_seed = seed + fold
         if mode == "outer":
@@ -199,6 +215,66 @@ def make_split_plan(frame: pd.DataFrame, cfg: Mapping[str, Any]) -> pd.DataFrame
     plan = pd.concat(parts, ignore_index=True)[list(SPLIT_COLUMNS)]
     validate_split_plan(plan, frame)
     return plan
+
+
+# --------------------------------------------------------------------------- master split
+def make_master_table(strata: pd.DataFrame, *, num_folds: int, seed: int) -> pd.DataFrame:
+    """One outer fold per patient for every patient of ``strata`` (``patient_id``, ``stratum``).
+
+    Patients are sorted by id (independent of any cohort's row order), strata smaller than ``num_folds`` are pooled
+    (:data:`RARE_STRATUM`), and ``StratifiedKFold(num_folds, shuffle=True, random_state=seed)`` assigns folds 1..K.
+    The table depends only on the patients, their strata, ``num_folds`` and ``seed``: never on a target.
+    """
+    if num_folds < 2:
+        raise SplitError("num_folds must be at least 2")
+    table = pd.DataFrame({PATIENT_ID: strata[PATIENT_ID].astype(str).to_numpy(),
+                          "stratum": strata["stratum"].astype(str).to_numpy()})
+    if table[PATIENT_ID].duplicated().any():
+        raise SplitError(f"master table: duplicate patients {table.loc[table[PATIENT_ID].duplicated(), PATIENT_ID].tolist()[:5]}")
+    if len(table) < num_folds:
+        raise SplitError(f"master table: {len(table)} patients for {num_folds} folds")
+    table = table.sort_values(PATIENT_ID, kind="mergesort").reset_index(drop=True)
+    counts = table["stratum"].value_counts()
+    rare = set(counts[counts < num_folds].index)
+    table["stratum"] = table["stratum"].where(~table["stratum"].isin(rare), RARE_STRATUM)
+    if (table["stratum"] == RARE_STRATUM).sum() and (table["stratum"] == RARE_STRATUM).sum() < num_folds:
+        # pooled rare patients still too few: merge them into the largest stratum
+        table.loc[table["stratum"] == RARE_STRATUM, "stratum"] = counts.idxmax()
+    table[MASTER_FOLD] = 0
+    splitter = StratifiedKFold(n_splits=num_folds, shuffle=True, random_state=seed)
+    for fold, (_, eval_idx) in enumerate(splitter.split(np.zeros(len(table)), table["stratum"]), start=1):
+        table.loc[eval_idx, MASTER_FOLD] = fold
+    table[MASTER_FOLD] = table[MASTER_FOLD].astype(np.int64)
+    return table[[PATIENT_ID, MASTER_FOLD, "stratum"]]
+
+
+def master_table_hash(table: pd.DataFrame) -> str:
+    """``sha256:<hex>`` of the canonical ``patient_id,master_fold`` CSV."""
+    buffer = io.StringIO()
+    table[[PATIENT_ID, MASTER_FOLD]].to_csv(buffer, index=False, lineterminator="\n")
+    return "sha256:" + hashlib.sha256(buffer.getvalue().encode("utf-8")).hexdigest()
+
+
+def _master_outer_splits(frame: pd.DataFrame, num_folds: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """(train, eval) row indices per fold from ``frame[master_fold]`` (cohort order kept inside each part)."""
+    if MASTER_FOLD not in frame.columns:
+        raise SplitError(f"split_scheme=master needs the cohort column {MASTER_FOLD!r} (set by the cohort source)")
+    folds = pd.to_numeric(frame[MASTER_FOLD], errors="coerce")
+    if folds.isna().any():
+        raise SplitError("split_scheme=master: some studies have no master fold")
+    per_patient = frame.assign(_f=folds).groupby(frame[PATIENT_ID].astype(str))["_f"].nunique()
+    if (per_patient > 1).any():
+        raise SplitError(f"split_scheme=master: patients in several folds {per_patient[per_patient > 1].index.tolist()[:5]}")
+    values = folds.astype(int).to_numpy()
+    if set(values) - set(range(1, num_folds + 1)):
+        raise SplitError(f"split_scheme=master: folds {sorted(set(values))} do not fit num_folds={num_folds}")
+    out = []
+    for fold in range(1, num_folds + 1):
+        eval_idx = np.flatnonzero(values == fold)
+        if not len(eval_idx):
+            raise SplitError(f"split_scheme=master: outer fold {fold} has no study of this cohort")
+        out.append((np.flatnonzero(values != fold), eval_idx))
+    return out
 
 
 # --------------------------------------------------------------------------- validation

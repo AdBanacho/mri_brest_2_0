@@ -21,7 +21,7 @@ import pandas as pd
 from mribreast import MANIFEST_SCHEMA_VERSION
 from mribreast.artifacts.core import write_json_atomic, write_text_atomic, read_json
 from mribreast.contracts import LABEL, PATIENT_ID, FoldData, check_probabilities
-from mribreast.data.predictor_policy import PredictorPolicy, policy_from_cfg
+from mribreast.data.predictor_policy import PredictorPolicy, check_cfg, policy_from_cfg
 from mribreast.tabular.lasso import (
     FEATURE_GROUP_COLORS, LassoFeatureSelector, feature_group, save_lasso_feature_importance_chart,
 )
@@ -154,9 +154,8 @@ class TabularBranch:
         self.categorical_columns = list(categorical_columns)
         self.num_classes = int(num_classes)
         self.policy = policy or policy_from_cfg(self.cfg)
-        self.policy_groups = self.policy.check([*self.continuous_columns, *self.categorical_columns],
-                                               prediction_time=self.cfg.get("prediction_time", "mri"),
-                                               include_sensitive=bool(self.cfg.get("include_sensitive", False)))
+        # target-aware (policy v2): the target's own columns and its profile's columns are rejected here too
+        self.policy_groups = check_cfg(self.policy, [*self.continuous_columns, *self.categorical_columns], self.cfg)
         if self.cfg.get("feature_model", "xgboost") == "mlp":
             require_mlp_sample_weight()
 

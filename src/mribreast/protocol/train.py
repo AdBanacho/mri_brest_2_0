@@ -121,8 +121,8 @@ def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[
     train_dir = Path(checkpoint_root) / tid
     train_dir.mkdir(parents=True, exist_ok=True)
     frame = prepared_frame(cohort, num_classes)
-    if cohort.label.scheme != cfg["label_scheme"]:
-        raise ValueError(f"cohort label scheme {cohort.label.scheme!r} != config {cfg['label_scheme']!r}")
+    if cohort.label.scheme != schema.label_scheme_name(cfg):
+        raise ValueError(f"cohort label scheme {cohort.label.scheme!r} != config {schema.label_scheme_name(cfg)!r}")
     cohort_text = cohort_csv_text(frame)
     cohort_fp = text_fingerprint(cohort_text)
     label_def = cohort.label.to_json()

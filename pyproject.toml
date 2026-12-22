@@ -46,7 +46,7 @@ mribreast = "mribreast.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-mribreast = ["config/*.tsv", "config/*.json", "data/*.json"]
+mribreast = ["config/*.tsv", "config/*.json", "data/*.json", "data/*.tsv"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

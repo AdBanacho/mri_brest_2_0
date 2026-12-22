@@ -18,6 +18,7 @@ from typing import Any, Iterator, Mapping
 from mribreast import MANIFEST_SCHEMA_VERSION, __version__
 
 COMPLETE_FLAG = "COMPLETE"
+FINGERPRINT_SKIP_DIRS = frozenset({"_conversion"})   # dicom_to_nifti.SIDE_CAR_DIR: metadata, not image content
 TRACKED_PACKAGES = ("numpy", "pandas", "scipy", "scikit-learn", "xgboost", "torch", "monai",
                     "pytorch-lightning", "torchmetrics", "nibabel", "openpyxl", "joblib", "pillow", "tifffile")
 
@@ -131,7 +132,9 @@ def paths_fingerprint(paths: Mapping[str, str | os.PathLike | None], *, director
 
     Files -> content hash. Directories -> hash of sorted (relative name, size) listing
     (contents of large imaging trees are not hashed; caches are keyed separately).
-    Missing/empty -> "absent".
+    Missing/empty -> "absent". Converter sidecars (``_conversion/``, metadata written next to the NIfTI and
+    restorable later) are left out, so adding them never changes a ``train_id``; a tree without them hashes
+    exactly as before. What the sidecars change (the box reading) enters the identity via ``box_convention``.
     """
     out: dict[str, str] = {}
     for key, value in paths.items():
@@ -143,7 +146,8 @@ def paths_fingerprint(paths: Mapping[str, str | os.PathLike | None], *, director
             out[key] = file_fingerprint(path)
         elif path.is_dir():
             digest = hashlib.sha256()
-            for child in sorted(p for p in path.rglob("*") if p.is_file()):
+            for child in sorted(p for p in path.rglob("*")
+                                if p.is_file() and p.relative_to(path).parts[0] not in FINGERPRINT_SKIP_DIRS):
                 digest.update(f"{child.relative_to(path).as_posix()}\0{child.stat().st_size}\0".encode())
             out[key] = "dir-listing:" + digest.hexdigest()
         else:

@@ -1,0 +1,31 @@
+target	status	family	kind	role	classes	sources	rule	eligibility	profile	external	design_id	note
+oncotype	active	oncotype	label_scheme	continuity		oncotype_score	oncotype	numeric Oncotype score	default		rs18|rs3	Default target. label_scheme chooses the binary (<=18 / >18) or 3-class Oncotype label; existing train_id/eval_id unchanged
+er_pos	active	receptor	binary	control+	er_neg|er_pos	er	er_pos	ER coded pos or neg (any other code excluded)	default	er	er_pos	Positive control (Saha 2018: 0.649 with the 529 features)
+pr_pos	active	receptor	binary	secondary	pr_neg|pr_pos	pr	pr_pos	PR coded pos or neg	default	pr	pr_pos	Saha 2018: 0.622
+hr_pos	active	receptor	binary	secondary	hr_neg|hr_pos	er|pr	hr_pos	HR+ = ER+ or PR+; HR- = ER- and PR-; otherwise excluded	default	hr_pos	hr_pos	BreastDCEDL harmonised definition (external I-SPY check)
+her2_pos	active	receptor	binary	control-	her2_neg|her2_pos	her2	her2_pos	HER2 coded pos or neg; borderline (and any other code) excluded	default	her2	her2_pos	Negative control: an image AUC > 0.60 triggers a leakage review
+triple_negative	active	receptor	binary	primary	not_tn|tn	er|pr|her2	triple_negative	TN = ER-, PR-, HER2-; not TN = any receptor positive; HER2 borderline with ER-/PR- excluded	default	subtype==triple_negative	tn	Family primary of the receptor targets
+luminal_a	active	receptor	binary	secondary	not_luminal_a|luminal_a	er|pr|her2	luminal_a	luminal A = HR+ and HER2-; rest = any other known receptor combination	default	subtype==luminal_a	luminal_a	Duke luminal A is receptor-defined (not Ki-67)
+subtype4	active	receptor	multiclass	exploratory	luminal_a|hr_pos_her2_pos|her2_enriched|triple_negative	er|pr|her2	subtype4	all three receptors known (HER2 borderline excluded)	default	subtype	subtype4	Duke "LumB" is HR+/HER2+ (named hr_pos_her2_pos); external luminal_b is mapped to it
+grade3	active	pathology	binary	primary	grade_1_2|grade_3	nottingham_grade	grade3	Nottingham grade 1, 2 or 3	default	grade==3	grade3	Primary target of the multi-target design
+grade3_vs_1	active	pathology	binary	secondary	grade_1|grade_3	nottingham_grade	grade3_vs_1	Nottingham grade 1 or 3 (grade 2 excluded)	default	grade3_vs_1	grade3_vs_1	Hadidchi 2026: 0.82 test
+node_pos	active	staging	binary	secondary	n0|n_pos	staging_n	node_pos	N stage 0..3 known (Nx coded -1 excluded)	node		node_pos	G0: blocked for claims until the inventory shows the N field is pathological (a clinical N contains the MRI read)
+t_stage_2plus	active	staging	binary	sanity	t1|t2_plus	staging_t	t_stage_2plus	T stage 1..4 (T0/Tis/-1 excluded)	size_control		t_stage_2plus	Needs a size-preserving input: box_mode=roi_crop is rejected
+multifocal	active	staging	binary	sanity	no|yes	multifocal	multifocal	MRI finding multicentric/multifocal coded 0 or 1	size_control		multifocal	MRI read itself: sanity target only; leaves the tabular branch
+age_ge50	active	control	binary	sanity	age_lt50|age_ge50	date_of_birth	age_ge50	age at diagnosis known	age_control	age>=50	age_ge50	Image pipeline check without pathology; age and menopause leave the tabular branch
+postmeno	active	control	binary	sanity	pre|post	menopause	postmeno	menopause coded pre or post (N/A excluded)	age_control		postmeno	Same idea as age_ge50
+scanner_ge	active	control	binary	confound	other|ge	manufacturer	scanner_ge	manufacturer known	default	manufacturer~ge	scanner_ge	Confound probe, not a scientific target: how much site signal the inputs carry
+rs25_erpos	active	oncotype	binary	secondary	rs_le25|rs_gt25	oncotype_score|er|her2	rs25_erpos	numeric Oncotype score and ER+ and HER2- (HER2 borderline excluded)	default		rs25_erpos	TAILORx threshold; ER and HER2 are eligibility only, never predictors
+rs_age	active	oncotype	binary	exploratory	low|high	oncotype_score|er|her2|date_of_birth	rs_age	as rs25_erpos and age known; high = RS > 25 if age > 50, RS > 15 if age <= 50	age_control		rs_age	The label uses age, so age and menopause leave the tabular branch
+pcr_duke	active	nat	binary	secondary	no_pcr|pcr	pcr_response	pcr_duke	pathologic response after neoadjuvant therapy coded complete or not complete / DCIS only; LCIS only and unavailable excluded	post_biopsy	pcr	pcr_duke	Duke (Cain 2019) pCR = no invasive and no in-situ disease; mandatory baseline subtype + age (prediction_time=post_biopsy)
+grade_ord	planned	pathology	ordinal	exploratory	grade_1|grade_2|grade_3	nottingham_grade				grade	grade_ord	Ordinal task kind (wave 3): needs an ordinal head and metrics
+mitotic_high	planned	pathology	binary	exploratory	mitotic_1_2|mitotic_3	mitotic_score					mitotic_high	Grade-component headers not verified (G0 inventory)
+nuclear_high	planned	pathology	binary	exploratory	nuclear_1_2|nuclear_3	nuclear_score					nuclear_high	Grade-component headers not verified (G0 inventory)
+lobular	planned	pathology	binary	exploratory	other|lobular	histologic_type					lobular	Histologic type codes not verified (G0 inventory)
+ki67_high	planned	pathology	binary	exploratory	low|high	ki67					ki67_high	Column may be absent from the public workbook (G0 inventory)
+node_burden	planned	staging	ordinal	exploratory	n0|n1|n2_3	staging_n				node	node_burden	Ordinal task kind (wave 3)
+rs_cont	planned	oncotype	regression	exploratory		oncotype_score					rs_cont	Regression task kind (wave 4): needs FittedScorer
+drfs	planned	outcome	survival	exploratory		recurrence				post_biopsy	drfs	Survival task kind (wave 4)
+rfs	planned	outcome	survival	exploratory		recurrence				post_biopsy	rfs	Survival task kind (wave 4)
+os	planned	outcome	survival	exploratory		death				post_biopsy	os	Survival task kind (wave 4); report only
+pcr_pooled	planned	nat	binary	exploratory	no_pcr|pcr	pcr_response				post_biopsy	pcr_pooled	Needs a MAMA-MIA cohort source and leave-collection-out (wave 4)

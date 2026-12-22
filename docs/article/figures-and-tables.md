@@ -8,12 +8,22 @@ is evaluated exactly once. Code: `src/mribreast/reporting/{stats,paper,paper_fig
 
 ## Running it
 
-**On Helios (campaign):** nothing to run by hand. The campaign's summarize job (`configs/campaign/submit.sh`)
-also runs `paper`, because `configs/campaign/base.conf` sets `SUMMARIZE[paper_reference]` and
-`SUMMARIZE[paper_primary_comparison]` to the pre-specified B1 and A1 (`analysis-plan.md`). Output:
-`runs/campaign/summary/paper/`. To regenerate it (e.g. after the phase-2 seeds or a label change), resubmit only
-`bash run_experiment.sh --summarize --config configs/campaign/B01_models.conf`. The login node has no
-suitable Python, so a by-hand `python -m mribreast paper` belongs in a compute job.
+**On Helios (campaign v2):** nothing to run by hand. `bash pipeline.sh submit` runs the campaign
+(`configs/campaign/submit.sh`), whose summarize job also runs `paper`, because `configs/campaign/base.conf` sets
+`SUMMARIZE[paper_reference]` and `SUMMARIZE[paper_primary_comparison]` to the pre-specified B1 and A1
+(`analysis-plan.md`). After the external checks (`pipeline.sh` stage `extcheck`) a final summarize rewrites the
+paper with Table S4 / Fig. S4. Output: **`runs/campaign_v2/summary/paper/`** (validation in
+`runs/campaign_v2/validation/`). To regenerate it (e.g. after the phase-2 seeds), resubmit only
+`bash run_experiment.sh --summarize --config configs/campaign/B01_models.conf`. The login node has no suitable
+Python, so a by-hand `python -m mribreast paper` belongs in a compute job.
+
+**v1 results (frozen, read only).** The first campaign is archived in `runs/archive/oncotype_v1/`
+(`summary/paper/` = its tables and figures, `validation/` = its predictions; `docs/acceptance.md` §4e). Its
+box-based runs read the Duke annotation boxes with the old convention (0-based, no slice flip; ~10% of series
+mislocated, `docs/imaging.md` §4). That includes the **reference B1** (background erasing uses the box) and
+B06 roi_crop, B08, B14–B17. **No v1 number goes into the manuscript**; Table 5's "This study" row and the
+abstract draft must be filled from v2. `paper` warns about such runs ("box_convention=legacy") and footnotes
+them in Table S1. Never write below `runs/archive/`.
 
 **Selecting runs.** `--reference`, `--runs`, `--label` and `--primary_comparison` take a run id
 (`tr-x/ev-a0.5`), a unique prefix, or a selector `key=value,key=value` matched against the evaluation's
@@ -29,13 +39,13 @@ that vary within it (`B01_models; mri_model=resnet10`).
 ```bash
 # after train + validate (e.g. the screening campaign, configs/campaign/README.md)
 python -m mribreast paper \
-  --validation_root runs/campaign/validation \
+  --validation_root runs/campaign_v2/validation \
   --checkpoint_root <checkpoint_root> \            # for Table 1 + Figure 1 (cohort.csv, cohort_audit.csv)
   --reference tr-<B1 train_id>/ev-a0.5 \           # the PRE-SPECIFIED configuration (run id or unique prefix)
   --primary_comparison tr-<B1>/ev-a0.5:fusion tr-<A1>/ev-a0.5:tabular \  # pre-specified H1 (analysis-plan.md)
   --runs tr-<...>/ev-a0.5 tr-<...>/ev-a1 \         # optional: more main configurations (default: the reference)
   --label tr-<...>/ev-a0.5="3D DenseNet, box crop" \
-  --out runs/campaign/paper                        # tables/, figures/, paper_report.md, numbers.json
+  --out runs/campaign_v2/paper                     # tables/, figures/, paper_report.md, numbers.json
 ```
 
 Options: `--n_boot` (default 2000, minimum 100), `--seed`, `--targets 0.90 0.95` (rule-out
@@ -58,23 +68,35 @@ forest plots. Picking it as "the best of the grid" makes its outer-fold AUC opti
 
 ## Map to the manuscript (Eur Radiol: ≤ 5 tables, ≤ 6 figures)
 
-| Manuscript slot | File | Content |
-|---|---|---|
-| **Figure 1** (mandatory flowchart) | `figures/fig1_flowchart.{pdf,png}`, `tables/flowchart_counts.csv` | Source → exclusions by reason → cohort → analysed. Patients and studies, plus the **RS class of excluded patients** where the score was known (writing guide: report the class balance of exclusions) |
-| Figure 2 | `docs/article/figures/fig2_pipeline.{pdf,png}` (by hand: `python docs/article/figures/make_fig2.py`) | **a** pipeline overview, **b** example case (4 DCE phases + post 1 − pre, lesion box, out-of-fold predictions). Panel b is a **synthetic phantom** until the script is run with a Duke case (`--phases --box --patient --predictions`) where the images are |
-| **Figure 3** | `figures/fig3_roc_<run>.*` | ROC for the clinical, MRI and fused models, with pointwise 95% bootstrap bands and a marker at the pre-specified operating point |
-| **Figure 4** | `figures/fig4_calibration_dca_<run>.*` | **a** calibration (quantile bins + Wilson CIs, logistic recalibration curve, prediction histogram), **b** decision curve against treat all / treat none |
-| **Table 1** | `tables/table1_patient_characteristics.*` | One row per patient, by RS group: median (IQR) + Mann–Whitney, or n (%) + χ²/Fisher. Duke workbook codes are kept as codes: **translate them before submission** |
-| **Table 2** | `tables/table2_discrimination.*` | Per model: AUC (bootstrap CI), sensitivity/specificity/PPV/NPV as % (n/N; Wilson CI) at the per-fold pre-specified threshold, Brier (CI), calibration intercept and slope |
-| **Table 3** | `tables/table3_rule_out.*` | "Who could skip the assay" (Nguyen 2026 framing): specificity, NPV, % classified low risk and missed high-risk patients at 90/95% target sensitivity. Thresholds come per fold from threshold patients; the pooled out-of-fold variant sits next to them and is labelled optimistic |
-| **Table 4** | `tables/table4_model_comparisons.*` | The pre-specified primary comparison (unadjusted, possibly across configurations, e.g. B1 fused vs A1 clinical-only: "does MRI add to clinicopathology?"), then the secondary within-configuration comparisons with BH-FDR *q*: fused vs tabular, MRI vs tabular, fused vs MRI |
-| Table 5 | `docs/article/tables/table5_prior_studies.{md,csv}` (by hand) | Comparison with prior MRI–Oncotype studies (`related-work.md`); † rows come from abstracts/search summaries and must be checked against the full text |
-| ESM Table S1 | `tables/tableS1_configurations.*` | Every distinct model (sensitivity analyses: lesion modes, 2D/3D, architectures, feature groups), ΔAUC vs the reference with FDR over the whole table |
-| ESM Table S2 / Fig. S1 | `tables/tableS2_fusion_weight.*`, `figures/figS1_fusion_weight.*` | AUC across α = 0…1: where the signal comes from (the analogue of Janse 2025's ensemble weights) |
-| ESM Fig. S2 / S3 | `figures/figS2_forest_image.*`, `figS3_forest_tabular.*` | Forest plots of all MRI and all clinical configurations, with the reference as a diamond |
-| ESM Table S3 | `tables/tableS3_folds.*` | Rows per role and fold, events, per-fold AUC and thresholds (CLAIM: data partitions) |
-| Source data | `source_data/fig3_roc_<run>.csv`, `fig4a_calibration_bins_<run>.csv`, `fig4a_recalibration_<run>.csv`, `fig4b_decision_curve_<run>.csv`, `cohort.csv`, `cohort_audit.csv` | The numbers behind Figures 3–4 (ROC with bootstrap band and operating points; calibration bins with Wilson CIs; recalibration curve; net benefit incl. treat all / none), for redrawing or the journal's source-data request. The cohort files are copies of the reference training's, so `--cohort_dir <out>/source_data` rebuilds Table 1 and Figure 1 after scratch is purged. Figure 1, S1 and S2–S3 data are in `flowchart_counts`, Table S2 and Table S1 |
-| Text | `paper_report.md`, `numbers.json` | Draft statistics paragraph (with software versions taken from the manifest), draft result sentences in journal style, draft captions, warnings |
+Main text uses 5 of 5 tables and 4 of 6 figures; two figure slots stay free (candidates: Fig. S4 external check
+if a reviewer asks for it in the main text, and representative cases / Grad-CAM, not generated). Status as of
+2026-12-22: **code ready** = generated and tested on synthetic data; every Duke number still has to come from v2.
+
+| Manuscript slot | Main / ESM | File | Content | Status after the box fix |
+|---|---|---|---|---|
+| **Figure 1** (mandatory flowchart) | main | `figures/fig1_flowchart.{pdf,png}`, `tables/flowchart_counts.csv` | Source → exclusions by reason → cohort → analysed. Patients and studies, plus the **RS class of excluded patients** where the score was known | code ready; **needs v2** (the tcia box reading adds exclusion reasons such as `missing_slice_order`, so counts may differ from v1's 257) |
+| Figure 2 | main | `docs/article/figures/fig2_pipeline.{pdf,png}` (by hand: `python docs/article/figures/make_fig2.py`) | **a** flow (updated 2026-12-22): Duke and external cohorts → preparation on the HPC cluster (DICOM → NIfTI with slice order, boxes read with the data owner's convention, external series reoriented, cache) → tabular and MRI branches inside the patient-grouped nested CV → fusion → decision; external check of the frozen MRI models below. **b** example case (4 DCE phases + post 1 − pre, lesion box, out-of-fold predictions) | panel a regenerated; panel b is a **synthetic phantom** until run on Helios with a Duke case and the v2 predictions (`--phases --workbook_box --image_root --series_uid --patient --predictions`; `--workbook_box` applies the tcia reading, so the drawn box is the one the model saw). Optional `--n_patients` from Figure 1 |
+| **Figure 3** | main | `figures/fig3_roc_<run>.*` | ROC for the clinical, MRI and fused models, with pointwise 95% bootstrap bands and a marker at the pre-specified operating point | code ready; **needs v2** (v1 reference used the old box reading) |
+| **Figure 4** | main | `figures/fig4_calibration_dca_<run>.*` | **a** calibration (quantile bins + Wilson CIs, logistic recalibration curve, prediction histogram), **b** decision curve against treat all / treat none | code ready; **needs v2** |
+| **Table 1** | main | `tables/table1_patient_characteristics.*` | One row per patient, by RS group: median (IQR) + Mann–Whitney, or n (%) + χ²/Fisher. Duke workbook codes are kept as codes: **translate them before submission** | code ready; needs v2 cohort (no image dependence, but exclusions may change) and the code translation |
+| **Table 2** | main | `tables/table2_discrimination.*` | Per model: AUC (bootstrap CI), sensitivity/specificity/PPV/NPV as % (n/N; Wilson CI) at the per-fold pre-specified threshold, Brier (CI), calibration intercept and slope | code ready; **needs v2** |
+| **Table 3** | main | `tables/table3_rule_out.*` | "Who could skip the assay" (Nguyen 2026 framing): specificity, NPV, % classified low risk and missed high-risk patients at 90/95% target sensitivity (95% primary). Thresholds come per fold from threshold patients; the pooled out-of-fold variant sits next to them and is labelled optimistic | code ready; **needs v2** |
+| **Table 4** | main | `tables/table4_model_comparisons.*` | The pre-specified primary comparison (unadjusted, possibly across configurations, e.g. B1 fused vs A1 clinical-only: "does MRI add to clinicopathology?"), then the secondary within-configuration comparisons with BH-FDR *q*: fused vs tabular, MRI vs tabular, fused vs MRI | code ready; **needs v2** (A1 is box-free, B1 is not) |
+| Table 5 | main | `docs/article/tables/table5_prior_studies.{md,csv}` (by hand) | Comparison with prior MRI–Oncotype studies (`related-work.md`); † rows come from abstracts/search summaries and must be checked against the full text | updated 2026-12-22: "This study" row emptied (v1 numbers superseded) and a note on TCGA's research RS added; **fill from v2** |
+| ESM Table S1 | ESM | `tables/tableS1_configurations.*` | Every distinct model (sensitivity analyses: lesion modes, 2D/3D, architectures, feature groups, seeds), ΔAUC vs the reference with FDR over the whole table. Fused rows carry their α; CSV column `box_convention` | code ready; needs v2. Runs with the old box reading are footnoted |
+| ESM Table S2 / Fig. S1 | ESM | `tables/tableS2_fusion_weight.*`, `figures/figS1_fusion_weight.*` | AUC across α = 0…1: where the signal comes from (the analogue of Janse 2025's ensemble weights) | code ready; needs v2 |
+| ESM Fig. S2 / S3 | ESM | `figures/figS2_forest_image.*`, `figS3_forest_tabular.*` | Forest plots of all MRI and all clinical configurations, with the reference as a diamond | code ready; needs v2 |
+| ESM Table S3 | ESM | `tables/tableS3_folds.*` | Rows per role and fold, events, per-fold AUC and thresholds (CLAIM: data partitions) | code ready; needs v2 |
+| ESM Table S4 | ESM | `tables/tableS_external_check.*` (file name kept) | External check of the Duke-trained MRI models (fold ensemble, image branch): AUC for HR, HER2, pCR, grade 3 and TCGA research RS > median; Spearman rho with the research RS, grade and age; Kruskal–Wallis by subtype/site/scanner. Column **Role**: pre-specified reference (B1), main analysis, or exploratory (e.g. B11, chosen after the v1 results) | code ready (synthetic); **needs v2 + external cohorts on Helios**. Surrogate analysis only, never "Oncotype validation" (`docs/protocol.md` §9) |
+| ESM Fig. S4 | ESM | `figures/figS4_external_check.*` | Forest plot of the Table S4 AUCs per cohort and variable (n, positives), chance line at 0.5 | new 2026-12-22, code ready (synthetic); needs v2 + external cohorts |
+| ESM Table S5 | ESM | `docs/article/tables/tableS5_datasets.{md,csv}` (by hand) | Datasets: Duke, TCGA-BRCA, I-SPY2, MAMA-MIA: patients available → selected, vendors, field strength, DCE protocol, labels, clinical RS, use, licence | new 2026-12-22 from `docs/datasets/*.md`; external evaluated n and field strengths to fill after conversion on Helios |
+| Source data | – | `source_data/fig3_roc_<run>.csv`, `fig4a_calibration_bins_<run>.csv`, `fig4a_recalibration_<run>.csv`, `fig4b_decision_curve_<run>.csv`, `cohort.csv`, `cohort_audit.csv` | The numbers behind Figures 3–4 (ROC with bootstrap band and operating points; calibration bins with Wilson CIs; recalibration curve; net benefit incl. treat all / none), for redrawing or the journal's source-data request. The cohort files are copies of the reference training's, so `--cohort_dir <out>/source_data` rebuilds Table 1 and Figure 1 after scratch is purged. Figure 1, S1, S2–S3 and S4 data are in `flowchart_counts`, Table S2, Table S1 and Table S4 | code ready |
+| Text | – | `paper_report.md`, `numbers.json` | Draft statistics paragraph (with software versions taken from the manifest), draft result sentences in journal style, draft captions, warnings (incl. old box reading, `selection_split=outer`) | code ready |
+
+**Planned, not implemented (no slot reserved yet).** The multi-target extension
+(`docs/research/multi-target-design.md`: receptor status, pCR, nodes as model targets) would add, at most, one ESM
+table of per-target AUCs and one ESM forest plot. Nothing is generated for it until it is implemented and
+pre-specified in `analysis-plan.md`.
 
 Tables are CSV (raw numbers + formatted columns) and Markdown (formatted columns only, no colour,
 footnotes included) so they can be pasted into Word. Figures are vector PDF plus a 600 dpi PNG,
@@ -114,7 +136,9 @@ Limits that the paper should state:
   `contracts.label_definition`), retraining, then `paper` on those runs. Not implemented.
 * **Scanner / field-strength subgroups** (writing guide §2, Results item 5). The cohort table does not
   carry scanner metadata. It would need the NBIA digest columns joined into `cohort.csv`.
-* **Grad-CAM / representative cases** (Figure 6 option), the pipeline figure, the graphical abstract
-  and the literature comparison table.
-* **External or temporal validation.** Run `paper` on those evaluations once they exist. The code
-  is agnostic to where the predictions come from.
+* **Grad-CAM / representative cases** (Figure 5/6 option) and the graphical abstract (mandatory at revision;
+  EURA-GA template). The pipeline figure (Figure 2), the literature table (Table 5) and the datasets table
+  (Table S5) are hand-made (see the map).
+* **External validation of Oncotype prediction.** Not possible with the public cohorts: none has the clinical
+  test (TCGA's RS is a research re-implementation). The external check (Table S4, Fig. S4) is a surrogate
+  analysis and is written up as such. A temporal or partner-site Duke-like cohort remains limitation #1.

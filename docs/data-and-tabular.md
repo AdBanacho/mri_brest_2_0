@@ -318,3 +318,44 @@ policy (`allowed_predictors_v2`) of the multi-target design and are not part of 
 Synthetic data: `mribreast.synthetic.external.write_external_cohort` writes a contract-shaped cohort (NIfTI, optional
 masks) whose lesion enhancement follows a latent class that also drives `rs_research` and `hr_pos`, with options for
 short studies, axis-swapped studies and Duke patient ids.
+
+## 9. Targets (`mribreast.data.targets`, multi-target stage 1, added 2026-12-22)
+
+`target` (train field, default `oncotype` = everything above, unchanged) selects what the cohort's label is.
+The registry is `src/mribreast/data/targets.tsv` (one row per target: `status` active/planned, `family`, `kind`,
+`role` primary/secondary/exploratory/control+/control-/sanity/confound, `classes`, `sources`, `rule`, `eligibility`,
+policy `profile`, harmonised `external` column, design id, note); `targets.py` holds the source columns and one
+encoder per rule. Planned rows (ordinal grade, mitotic/nuclear score, histology, Ki-67, node burden, continuous RS,
+survival, pooled pCR) say why they are not implemented and are rejected by `validate_combinations`.
+
+* **Columns by header text, never by letter.** `SOURCE_COLUMNS` maps each source (ER, PR, HER2, Oncotype score,
+  Nottingham grade, staging T/N, multifocal, date of birth, menopause, manufacturer, pathologic response to NAT) to a
+  regex on the second header row of sheet `Data`; it must match exactly one column, else `TargetError` names the
+  source, the pattern, the expected letter and every match. Codes are parsed from the third header row
+  (`{0 = neg, 1 = pos, 2 = borderline}`); a value whose code has no readable coding is an error. The patterns are
+  verified on the synthetic workbook only: run the G0 inventory on the real workbook before trusting any count.
+* **Eligibility** is per target; every other workbook patient is audited (`cohort_audit.csv`: columns `target`,
+  `target_value` instead of `oncotype_score`; reason `target_<key>:<why>`, e.g. `missing_er`, `grade_2_excluded`,
+  `nx_unknown`, `receptor_unknown_or_her2_borderline`, `not_er_pos_her2_neg`, `excluded_code_pcr_response=4`).
+  Selection of studies, phases and the final clinical join is the same code path as for Oncotype.
+* **Predictor policy v2** (`allowed_predictors_v2.json`, `duke_multitarget_allowed_predictors` 2.0), used for every
+  non-Oncotype target and for `prediction_time=post_biopsy`; Oncotype at `mri` keeps v1 (byte-identical behaviour).
+  `mri` groups are those of v1. `post_biopsy` adds group `pathology` (`pathology_er/pr/her2/grade`, exempt from the
+  forbidden tokens only there). Profiles forbid extra columns: `node` (`suspicious_lymph_nodes`), `age_control`
+  (age, menopause), `size_control` (`multicentric_multifocal`), `post_biopsy`/`default` nothing. On top, every
+  predictor derived from the target's own sources is forbidden (`target_forbidden`), `oncotype_score`,
+  `target_value`, `master_fold`, `label` and pCR/scanner tokens are forbidden by name. The loader leaves such
+  columns out of the clinical/pathology groups (noted), then `check_cfg` and `check_label_leakage(score=target_value)`
+  run in the loader and again in `TabularBranch`. Tests: `tests/unit/test_predictor_policy_v2.py` (every active
+  target, every profile).
+* **Feature group `pathology`** (needs `prediction_time=post_biopsy`, allowed only for the Oncotype family and
+  `profile=post_biopsy` targets): biopsy receptors and grade as categorical predictors, minus the target's sources.
+  A comparator ("what the biopsy already tells"), never an MRI result.
+* **Config rules** (`schema.validate_combinations`): `label_scheme` must stay default for another target;
+  `profile=duke_legacy_3d` is Oncotype-only; size targets (`size_control`) reject `box_mode`/`mask_mode=roi_crop`
+  with an image branch (the crop removes absolute size); multiclass targets (`subtype4`) need `fixed_0.5`.
+* **`split_scheme=master`**: `master_strata` (ER × grade 3 × has Oncotype, from the workbook) feeds
+  `protocol.splits.make_master_table`; the cohort carries `master_fold` (docs/protocol.md §1.1).
+* **Synthetic workbook**: `write_duke_tables` adds Manufacturer (C), Mol Subtype (AA), staging T/N/M (AC-AE) and the
+  NAT response (BQ) and fills ER/PR/HER2/grade with planted signals from a separate generator, so every other value
+  and table is unchanged (checked against the previous version for two seeds).

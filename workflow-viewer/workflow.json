@@ -2,34 +2,39 @@
   "meta": {
     "project": "mribreast 2.0 (folder mri_brest_2_0)",
     "title": "MRI breast pipeline: Oncotype DX risk from MRI + tabular data",
-    "analysedOn": "2026-11-25",
+    "analysedOn": "2026-12-22",
     "schemaVersion": 1,
     "oneLiner": "Predicts whether a breast cancer patient's Oncotype DX recurrence score is high (>18) or low (<=18) from DCE-MRI images and tabular features, using patient-grouped nested cross-validation and late fusion of an image model and a tabular model.",
-    "howToRead": "Read the columns from left to right. Data preparation (optional) produces input files. The controller turns a config file into one command per experiment. Train fits one image model and one tabular model per cross-validation fold. Validate scores the held-out patients, fuses the two models and tunes decision thresholds. Summarize ranks all configurations.",
+    "howToRead": "Read the columns from left to right. On Helios, pipeline.sh runs every stage from one login-node command: it fetches the non-image files, downloads and converts the Duke images, computes MRI-CORE masks and embeddings, warms the image cache, then submits the screening campaign and the multi-target campaign (targets_v1). The controller turns each campaign config into one command per experiment. Train fits one image model and one tabular model per cross-validation fold. Validate scores the held-out patients, fuses the two models and tunes decision thresholds. The external-cohort column prepares I-SPY2, TCGA and MAMA-MIA and applies a finished Duke image model to them unchanged. Summarize ranks all configurations and lists external checks apart.",
     "entryPoints": [
+      { "command": "bash pipeline.sh plan | submit | status [--from STAGE] [--only a,b] [--datasets ...] [--runs ...]", "file": "pipeline.sh", "role": "One entry point on the Helios login node (inside tmux): env -> fetch -> duke -> mricore -> warmup -> campaign -> targets -> external -> extcheck. Each stage is skipped when its outputs exist; re-run to resume" },
       { "command": "bash run_experiment.sh --train|--validate|--summarize|--prepare [--local] [--config FILE]", "file": "run_experiment.sh -> run_experiment.slurm", "role": "Bash controller (Slurm arrays, or --local on this machine)" },
       { "command": "python -m mribreast {prepare,train,validate,summarize,make-synthetic,import-legacy,prepare-data,fields} --<key> <value>", "file": "src/mribreast/cli.py", "role": "Python composition root; the only place that builds concrete sources, mask providers and branch trainers" },
-      { "command": "python -m mribreast prepare-data {nbia-download,dicom-to-nifti,nifti-info,mama-mia-download,mama-mia-map,segment-mri-core,mricore-embed}", "file": "src/mribreast/prepare/cli.py", "role": "Separate data-preparation tools with their own optional dependencies (.[prepare], .[segment])" },
+      { "command": "python -m mribreast prepare-data {nbia-download,dicom-to-nifti,nifti-info,mama-mia-*,segment-mri-core,mricore-embed}  |  python -m mribreast.prepare.external {external-fetch,-select,-check,-download,-reorient,-cohort}", "file": "src/mribreast/prepare/cli.py", "role": "Separate data-preparation tools with their own optional dependencies (.[prepare], .[segment])" },
       { "command": "experiment.conf, configs/*.conf", "file": "experiment.conf", "role": "Bash-readable configuration: PATHS, TRAIN, TRAIN_GRID, VALIDATE, VALIDATE_GRID, SUMMARIZE" },
-      { "command": "bash configs/campaign/submit.sh [--dry-run] [A01 B01 ...]", "file": "configs/campaign/README.md", "role": "30-run screening campaign: shared baseline + one-factor variations; submits MRI-CORE prerequisites, train -> validate per run, one summary" },
-      { "command": "src/mribreast/config/fields.tsv", "file": "src/mribreast/config/fields.tsv", "role": "Single field registry read by both Bash and Python (key, section, type, default, choices, identity)" }
+      { "command": "bash configs/campaign/submit.sh [--dry-run] [A01 B01 ...]", "file": "configs/campaign/README.md", "role": "Screening campaign (v2 roots runs/campaign_v2, $SCRATCH/campaign_v2): submits MRI-CORE prerequisites, train -> validate per run file, one summarize (+ paper). pipeline.sh calls it with --after/--embed-dep/--seg-dep/--prereqs-only" },
+      { "command": "bash configs/targets/submit.sh [--dry-run] [--after=SPEC] [T01 T04 ...]", "file": "configs/targets/README.md", "role": "Multi-target campaign W1 (roots runs/targets_v1, $SCRATCH/targets_v1, split_scheme=master): train -> validate per run file T01-T05, one summarize (per-target tables, Table S6). T03 (image) only with FULL_COHORT_IMAGES=1. pipeline.sh stage targets" },
+      { "command": "src/mribreast/config/fields.tsv", "file": "src/mribreast/config/fields.tsv", "role": "Single field registry read by both Bash and Python (key, section, type, default, choices, identity)" },
+      { "command": "DATASET=ispy2|tcga_breast|mama_mia|duke bash prepare_external.slurm fetch | submit | run", "file": "prepare_external.slurm", "role": "One CPU job chain per dataset: fetch -> select -> check -> download -> convert -> cohort (reorient + cohort.csv). Called by pipeline.sh; usable alone" },
+      { "command": "python -m mribreast archive --source DIR --dest NEW [--freeze_source] | --verify NEW", "file": "src/mribreast/cli.py", "role": "Copies a results tree with a SHA-256 manifest and writes FROZEN; every stage refuses to write below a FROZEN file" }
     ],
     "labelNote": "Label: Oncotype DX recurrence score <=18 -> class 0, >18 -> class 1 (optional 3-class <=18 / (18,31] / >31). These cut-offs are research definitions of this project, not clinical guidance. oncotype_score is never used as a predictor.",
     "placeholderNote": "All examples in this viewer are illustrative placeholders (IDs such as PLACEHOLDER-P001). No real patient data is shown or was read to build it.",
-    "sources": ["README.md", "CLAUDE.md", "docs/architecture.md", "docs/protocol.md", "docs/imaging.md", "docs/slurm.md", "docs/segmentation-mri-core.md", "docs/acceptance.md", "src/mribreast/**"]
+    "sources": ["configs/targets/README.md", "src/mribreast/data/targets.tsv", "src/mribreast/data/allowed_predictors_v2.json", "docs/research/multi-target-design.md", "README.md", "CLAUDE.md", "docs/architecture.md", "docs/protocol.md", "docs/imaging.md", "docs/slurm.md", "docs/segmentation-mri-core.md", "docs/acceptance.md", "src/mribreast/**", "pipeline.sh", "prepare_external.slurm", "configs/campaign/README.md", "configs/datasets/*.selection.csv", "docs/datasets/external-contract.md", "docs/datasets/ispy2.md", "docs/datasets/tcga-breast-radiogenomics.md", "docs/datasets/mama-mia.md", "docs/datasets/tcia-scout.md"]
   },
   "lanes": [
-    { "id": "prep", "title": "1. Data preparation", "subtitle": "optional, run once", "col": 0, "span": 1 },
-    { "id": "orchestrate", "title": "2. Orchestration", "subtitle": "config -> commands", "col": 1, "span": 1 },
+    { "id": "prep", "title": "1. Data preparation", "subtitle": "Helios, pipeline.sh, run once", "col": 0, "span": 1 },
+    { "id": "orchestrate", "title": "2. Orchestration", "subtitle": "campaign -> commands", "col": 1, "span": 1 },
     { "id": "train", "title": "3. Train", "subtitle": "per outer fold", "col": 2, "span": 2 },
     { "id": "validate", "title": "4. Validate", "subtitle": "per outer fold", "col": 4, "span": 1 },
-    { "id": "summarize", "title": "5. Summarize", "subtitle": "across runs", "col": 5, "span": 1 }
+    { "id": "external", "title": "5. External cohorts", "subtitle": "Helios only, test-only", "col": 5, "span": 1 },
+    { "id": "summarize", "title": "6. Summarize", "subtitle": "across runs", "col": 6, "span": 1 }
   ],
   "stages": [
     {
       "id": "make_synthetic",
       "name": "Make synthetic data",
-      "lane": "prep", "col": 0, "row": 0, "kind": "alternative",
+      "lane": "prep", "col": 0, "row": 6, "kind": "alternative",
       "command": "python -m mribreast make-synthetic --out runs/synthetic/data",
       "summary": "Creates a small, completely made-up dataset that has the same file formats as the real Duke data. This lets you run and test the whole pipeline on a laptop without any patient data.",
       "purpose": "Stand-in for the real Duke inputs in CPU acceptance runs and tests.",
@@ -57,56 +62,67 @@
         { "file": "src/mribreast/synthetic/imaging.py", "symbol": "write_nifti_series / write_2d_dataset / write_masks" }
       ],
       "details": [
-        "Alternative to stages 'Download DICOM' + 'DICOM -> NIfTI': point experiment.conf PATHS (or configs/synthetic_cpu_*.conf) at runs/synthetic/data.",
-        "Used by the CPU acceptance configs configs/synthetic_cpu_2d.conf and synthetic_cpu_3d*.conf and by tests/e2e."
+        "Alternative to the Helios data stages: point experiment.conf PATHS (or configs/synthetic_cpu_*.conf) at runs/synthetic/data.",
+        "Used by the CPU acceptance configs configs/synthetic_cpu_2d.conf and synthetic_cpu_3d*.conf and by tests/e2e (including the external-check e2e test).",
+        "Synthetic boxes follow the Duke convention with about 1/4 of patients stored top-down, so every box test exercises the slice flip."
       ],
       "example": "PLACEHOLDER output: runs/synthetic/data/nifti/PLACEHOLDER-SERIES-UID.nii.gz (24x24x12 voxels, synthetic).",
       "uncertain": []
     },
     {
       "id": "nbia_download",
-      "name": "Download DICOM (NBIA/TCIA)",
-      "lane": "prep", "col": 0, "row": 1, "kind": "optional",
-      "command": "python -m mribreast prepare-data nbia-download --metadata_file ... --clinical_features_file ... --dest ...",
-      "summary": "Downloads the raw MRI scans (DICOM files) of the Duke Breast Cancer MRI collection from the public TCIA/NBIA archive, only for patients that have an Oncotype score.",
-      "purpose": "Fetch raw DICOM series for the outcome cohort.",
+      "name": "Duke images: select & download",
+      "lane": "prep", "col": 0, "row": 2, "kind": "core",
+      "command": "bash pipeline.sh (stage duke)  ->  DATASET=duke prepare_external.slurm: external-select, external-check, external-download",
+      "summary": "Works out exactly which Duke MRI series the experiments need (the 261 patients with an Oncotype score, the phases the campaign profiles read), checks that list against the committed selection, and downloads only those series from the public TCIA archive.",
+      "purpose": "Derive the Duke download list from configs/datasets/duke.selection.csv and fetch it on Helios.",
       "inputs": [
-        { "name": "NBIA metadata digest (.xlsx/.csv)", "description": "lists Patient ID, Study/Series Instance UIDs" },
-        { "name": "Clinical workbook", "description": "needed for --cohort outcome (patients with an Oncotype score)" }
+        { "name": "meta/ (from Fetch)", "description": "NBIA digest Duke-Breast-Cancer-MRI_v2_20220609 + Clinical_and_Other_Features.xlsx" },
+        { "name": "configs/datasets/duke.selection.csv", "description": "cohort=outcome (261 patients); profiles general:explicit:4 | duke_legacy_3d:metadata:5" }
       ],
       "outputs": [
-        { "name": "<dest>/<SeriesInstanceUID>/", "description": "DICOM files per series, plus a download manifest" }
+        { "name": "<EXTERNAL_ROOT>/duke/download_list.csv, check_report.csv", "description": "series to download; external-check fails on anything outside the selection" },
+        { "name": "<EXTERNAL_ROOT>/duke/download/<SeriesUID>/", "description": "DICOM of the selected series only" }
       ],
       "parameters": [
-        { "key": "--cohort", "default": "outcome" },
-        { "key": "--collection", "default": "Duke-Breast-Cancer-MRI" },
-        { "key": "--limit", "default": "0", "note": "0 = all" },
-        { "key": "--dry_run", "default": "off" }
+        { "key": "COMPUTE_INTERNET", "default": "0", "note": "0: download on the login node (tmux); 1: as Slurm jobs (compute-node HTTPS unverified)" },
+        { "key": "expected", "default": "1,380 series / 101.5 GB", "note": "union of both profiles; general:explicit:4 alone 1,028 series / 85.0 GB" },
+        { "key": "--cohort all", "default": "not used", "note": "368 GB, used by no experiment" }
       ],
       "libraries": ["urllib (stdlib)", "zipfile", "pandas"],
       "source": [
-        { "file": "src/mribreast/prepare/cli.py", "symbol": "_nbia_download", "line": 26 },
+        { "file": "pipeline.sh", "symbol": "stage_duke", "line": 332 },
+        { "file": "src/mribreast/prepare/external.py", "symbol": "select", "line": 549 },
+        { "file": "src/mribreast/prepare/external.py", "symbol": "check", "line": 576 },
+        { "file": "src/mribreast/prepare/external.py", "symbol": "download", "line": 632 },
         { "file": "src/mribreast/prepare/nbia.py", "symbol": "download_studies", "line": 190 }
       ],
       "details": [
-        "Separate stage with its own optional dependencies (pip install -e .[prepare]); train/validate never import prepare/.",
+        "The download list is derived from the committed selection, never hand-written.",
+        "Old nbia-download --cohort outcome fetched whole studies: 1,458 series / 103.9 GB, of which 78 series (2.4 GB) are never used (docs/slurm.md, Duke audit).",
+        "Skipped by pipeline.sh when data/duke/nifti/_conversion/conversion_report.csv exists.",
         "Zip members are checked for unsafe paths before extraction (_safe_members)."
       ],
-      "example": "PLACEHOLDER: downloads/PLACEHOLDER-SERIES-UID/*.dcm",
-      "uncertain": ["Only exercised against local fakes; real TCIA downloads have not been run (docs/acceptance.md §5)."]
+      "example": "PLACEHOLDER: download/PLACEHOLDER-SERIES-UID/1-001.dcm ... 1-160.dcm",
+      "uncertain": [
+        "Selection checked on the real digest locally (1,380 series); the Helios download itself has not run (fake Slurm only, docs/acceptance.md §4h, §4k)."
+      ]
     },
     {
       "id": "dicom_to_nifti",
-      "name": "DICOM -> NIfTI",
-      "lane": "prep", "col": 0, "row": 2, "kind": "optional",
-      "command": "python -m mribreast prepare-data dicom-to-nifti --download_root ... --image_root ...",
-      "summary": "Converts each downloaded scan from many DICOM slice files into one 3D NIfTI file, after checking that the scan ID and the slice geometry are consistent.",
-      "purpose": "Produce <image_root>/<SeriesInstanceUID>.nii.gz, the image format the pipeline reads.",
+      "name": "DICOM -> NIfTI + sidecars",
+      "lane": "prep", "col": 0, "row": 3, "kind": "core",
+      "command": "pipeline.sh (stage duke, CPU job)  ->  python -m mribreast prepare-data dicom-to-nifti --download_root ... --image_root ...",
+      "summary": "Converts each downloaded scan from many DICOM slice files into one 3D NIfTI file and writes a small sidecar per series that records the order of the DICOM files. The corrected box reading needs that sidecar to know whether a series was stored top-down.",
+      "purpose": "Produce <image_root>/<SeriesInstanceUID>.nii.gz plus _conversion/<uid>.json sidecars.",
       "inputs": [
         { "name": "DICOM series directories", "description": "from the download stage" }
       ],
       "outputs": [
-        { "name": "<image_root>/<SeriesInstanceUID>.nii.gz", "description": "one 3D volume per MRI series (phase)" }
+        { "name": "<image_root>/<SeriesInstanceUID>.nii.gz", "description": "one 3D volume per MRI series (phase)" },
+        { "name": "<image_root>/_conversion/<uid>.json", "description": "sidecar: DICOM files in ascending slice position (needed by box_convention=tcia)" },
+        { "name": "_conversion/conversion_report.csv", "description": "per-series status; pipeline.sh skips the stage when it exists" },
+        { "name": "data/duke/nifti -> <EXTERNAL_ROOT>/duke/nifti", "description": "link made by pipeline.sh; a link to the legacy tciaNifti store without sidecars is refused" }
       ],
       "parameters": [
         { "key": "--backend", "default": "nibabel", "note": "or sitk" },
@@ -116,20 +132,24 @@
       "source": [
         { "file": "src/mribreast/prepare/cli.py", "symbol": "_dicom_to_nifti", "line": 46 },
         { "file": "src/mribreast/prepare/dicom_to_nifti.py", "symbol": "convert_tree", "line": 236 },
-        { "file": "src/mribreast/prepare/dicom_to_nifti.py", "symbol": "inspect_series", "line": 100 }
+        { "file": "src/mribreast/prepare/dicom_to_nifti.py", "symbol": "inspect_series", "line": 100 },
+        { "file": "pipeline.sh", "symbol": "stage_duke", "line": 332 }
       ],
       "details": [
         "Raises SeriesUidMismatch / GeometryError instead of writing a doubtful volume.",
+        "Re-running on existing NIfTI skips the pixels and writes only missing sidecars from the DICOM headers (reconstructed_from_headers: true); needs the DICOM download.",
         "Matches the legacy SimpleITK path on synthetic oblique series: voxels exact, affine within 1e-4 mm (docs/acceptance.md)."
       ],
       "example": "PLACEHOLDER: nifti/PLACEHOLDER-SERIES-UID.nii.gz",
-      "uncertain": ["Tested on synthetic series only; enhanced / multi-frame MR (if present in Duke) has not been tried."]
+      "uncertain": [
+        "Tested on synthetic series only; sidecar presence on the real Duke NIfTI on Helios not yet verified (docs/acceptance.md §4g)."
+      ]
     },
     {
       "id": "segment_mri_core",
       "name": "Lesion masks (MRI-CORE/SAM)",
-      "lane": "prep", "col": 0, "row": 3, "kind": "optional",
-      "command": "python -m mribreast prepare-data segment-mri-core --clinical_features_file ... --metadata_file ... --annotation_boxes_file ... --image_root ... --mri_foundation_repo ... --output_dir ...",
+      "lane": "prep", "col": 0, "row": 4, "kind": "optional",
+      "command": "pipeline.sh (stage mricore) -> configs/campaign/submit.sh --prereqs-only -> segment_mri_core.slurm -> prepare-data segment-mri-core ...",
       "summary": "Uses a pretrained segmentation model (MRI-CORE, based on SAM) to draw a lesion outline inside each radiologist's bounding box. The result is a mask file per study that the image model can later use to focus on the tumour.",
       "purpose": "Box-prompted lesion segmentation -> mask manifest for mask_provider=local_files.",
       "inputs": [
@@ -164,19 +184,22 @@
         "Per slice: square context window around the box, percentile clipping [0.5, 99.5], min-max to uint8, 3 channels, resize to 1024^2, ImageNet normalisation, box prompt, 3 masks, choose best IoU, threshold logits, paste back, clip to box +- margin.",
         "Resumable: a study is skipped when its sidecar settings_fingerprint matches; files published with os.replace; manifest and COMPLETE written last.",
         "Never use the repo's num_cls=1 setup zero-shot (random mask tokens); the project's own loader reproduces the num_cls=3 build.",
-        "Masks only exist where a Duke box exists, so a classifier using them needs the box at inference (requires_box_at_inference=true)."
+        "Masks only exist where a Duke box exists, so a classifier using them needs the box at inference (requires_box_at_inference=true).",
+        "GPU job after the Duke conversion (afterany). pipeline.sh clones the mri_foundation repo and fetches the SAM ViT-B weights if missing; the MRI-CORE checkpoint must be copied to Helios by hand (submit stops before anything starts when it is missing).",
+        "Takes --box_convention: masks are reused only for the same array box, so they are recomputed after the box fix.",
+        "v2 output: $SCRATCH/segmentation/mri_core_v2/mask_manifest.csv (base.conf MRICORE_MASKS)."
       ],
       "example": "PLACEHOLDER: masks/PLACEHOLDER-STUDY-001.nii.gz, coverage 'eligible'",
       "uncertain": [
-        "Not verified on any real Duke slice: mask quality and the box axis convention of the prompts are unchecked (docs/acceptance.md §4b).",
+        "Not verified on any real Duke slice: mask quality unchecked (docs/acceptance.md §4b).",
         "Zero-shot quality measured on toy 2D images only; MRI-CORE pretraining overlap with Duke unknown."
       ]
     },
     {
       "id": "mricore_embed",
       "name": "MRI-CORE embeddings",
-      "lane": "prep", "col": 0, "row": 4, "kind": "optional",
-      "command": "python -m mribreast.prepare mricore-embed --clinical_features_file ... --metadata_file ... --annotation_boxes_file ... --image_root ... --mricore_repo ... --checkpoint ... --output ...   (Helios: sbatch run_mricore_embed.slurm)",
+      "lane": "prep", "col": 0, "row": 5, "kind": "optional",
+      "command": "pipeline.sh (stage mricore) -> configs/campaign/submit.sh --prereqs-only -> prepare-data mricore-embed ...",
       "summary": "Runs a frozen, pretrained MRI foundation model (MRI-CORE) over the slices inside each radiologist's lesion box and turns them into a list of numbers (an embedding) per study. These numbers can then be used by the tabular model as an extra feature group, next to the clinical data.",
       "purpose": "Frozen-encoder study embeddings -> CSV for feature group mricore (PATHS[mricore_features_file]).",
       "inputs": [
@@ -211,7 +234,9 @@
         "Per volume: clip to [0.5, 99.5] percentiles, scale to [0, 1]; per slice: resize to --image_size, 3 channels, ImageNet normalisation (MRI-CORE normalize_type=ours).",
         "Frozen ViT-B image encoder, no adapters, weights loaded strictly; 768-d patch tokens average-pooled over the box (roi) and/or the whole slice (global), then averaged over slices.",
         "Label-free and applied to each study independently, so the features carry no fold information and are computed once for the whole cohort.",
-        "Studies without a row (no NIfTI, or no box with --pool roi) get NaN and are imputed fold-locally like any predictor; predictor policy allows the mricore_ prefix."
+        "Studies without a row (no NIfTI, or no box with --pool roi) get NaN and are imputed fold-locally like any predictor; predictor policy allows the mricore_ prefix.",
+        "Cached per study and resumable (cache review 2026-12-22); takes --box_convention, so the embeddings are recomputed after the box fix.",
+        "v2 output: data/duke/mricore_v2/mricore_embeddings.csv (base.conf MRICORE_EMBEDDINGS)."
       ],
       "example": "PLACEHOLDER: PLACEHOLDER-P001, PLACEHOLDER-STUDY-001, mricore_roi_000=PLACEHOLDER ... mricore_roi_767=PLACEHOLDER",
       "uncertain": [
@@ -222,7 +247,7 @@
     {
       "id": "controller",
       "name": "Experiment controller",
-      "lane": "orchestrate", "col": 1, "row": 0, "kind": "core",
+      "lane": "orchestrate", "col": 1, "row": 1, "kind": "core",
       "command": "bash run_experiment.sh --train [--local] [--dry-run] [--show-config] [--config experiment.conf]",
       "summary": "Reads the experiment settings file, expands the grid of settings to try (for example 3 network types x 2 feature sets x 2 tabular models x 2 loss weights = 24 runs), and launches one job per combination, either on the Slurm cluster or one after another on this computer.",
       "purpose": "Turn experiment.conf + fields.tsv into one exact Python command line per grid row, frozen in a snapshot.",
@@ -256,16 +281,19 @@
         "Grid keys are sorted; the last sorted key varies fastest (legacy select_grid). Verified identical to the reference controller for all 24 rows.",
         "Validation task i = training row i / |VALIDATE_GRID|, validation row i % |VALIDATE_GRID| (24 tasks for one alpha, 72 for three).",
         "The controller never computes train_id / eval_id; Python is authoritative.",
-        "Stages are chained with --dependency afterok:<id> on Slurm (train -> validate -> summarize)."
+        "Stages are chained with --dependency afterok:<id> on Slurm (train -> validate -> summarize).",
+        "Refuses CLEAN_BEFORE_* on a directory below a FROZEN file (frozen v1 results)."
       ],
       "loop": "One task per grid row (train, validate) or one task (summarize).",
       "example": "PLACEHOLDER task: python -m mribreast train --mri_model resnet10 --feature_model xgboost --sensitivity_lambda 0.05 ...",
-      "uncertain": ["Helios GH200 runtime (sbatch, module load ML-bundle, real flock, ARM venv bootstrap) has not been exercised (docs/acceptance.md §5)."]
+      "uncertain": [
+        "Helios GH200 smoke-tested 2026-12-08 (2 folds, 1 epoch); a full-length campaign driven by pipeline.sh has not run there yet (docs/acceptance.md §4d, §4k)."
+      ]
     },
     {
       "id": "resolve_config",
       "name": "Resolve config & IDs",
-      "lane": "orchestrate", "col": 1, "row": 1, "kind": "core",
+      "lane": "orchestrate", "col": 1, "row": 2, "kind": "core",
       "command": "python -m mribreast <stage> --key value ...  (cli._resolve_cfg)",
       "summary": "Checks every setting against the registry, rejects combinations that do not make sense, confirms the input files exist, and computes short IDs (train_id, eval_id) that uniquely name this exact experiment, so results are never mixed up.",
       "purpose": "Typed, validated configuration plus deterministic identities for artifacts.",
@@ -301,10 +329,10 @@
     },
     {
       "id": "prepare_audit",
-      "name": "Prepare: audit & cache warm-up",
-      "lane": "orchestrate", "col": 1, "row": 2, "kind": "optional",
-      "command": "bash run_experiment.sh --prepare  |  python -m mribreast prepare ...",
-      "summary": "An optional dry run before training: it builds the patient list, writes reports of who was included or excluded and why, and pre-computes the resized images so training does not have to.",
+      "name": "Warm-up: audit & cache build",
+      "lane": "orchestrate", "col": 1, "row": 3, "kind": "core",
+      "command": "pipeline.sh (stage warmup) -> bash run_experiment.sh --prepare (first B01 row)  |  python -m mribreast prepare ...",
+      "summary": "Before the campaign starts, one CPU job builds the compute environment once, writes the reports of which patients are included or excluded and why, and fills the shared image cache so the training jobs only read it.",
       "purpose": "Cohort audit + deterministic image-cache warm-up, no training.",
       "inputs": [
         { "name": "Resolved cfg", "description": "same as train" },
@@ -320,11 +348,13 @@
       ],
       "libraries": ["pandas", "nibabel", "torch"],
       "source": [
+        { "file": "pipeline.sh", "symbol": "stage_warmup", "line": 400 },
         { "file": "src/mribreast/cli.py", "symbol": "cmd_prepare", "line": 124 },
         { "file": "src/mribreast/imaging/cache.py", "symbol": "VolumeCache", "line": 143 }
       ],
       "details": [
-        "Cache key = sha256 of {cache schema, source UIDs + file fingerprints, target_size, normalisation, resize backend}; writers take an exclusive lock and publish with os.replace.",
+        "pipeline.sh runs it for the first B01 row on the GH200 partition (JOB_PREPARE) after the Duke conversion; skipped when a _prepare/*/prepare_manifest.json exists.",
+        "The existing $SCRATCH/duke/prepared cache is rebuilt once under cache schema 2 (docs/acceptance.md §4f).",
         "Augmentations are never cached."
       ],
       "example": "PLACEHOLDER: cohort_audit.csv row -> PLACEHOLDER-P007, reason 'fewer_than_2_unique_series'",
@@ -348,6 +378,7 @@
       "parameters": [
         { "key": "profile", "default": "duke_legacy_3d", "note": "shipped Duke configs and campaign: general" },
         { "key": "label_scheme", "default": "oncotype_binary_18", "note": "or oncotype_3class_18_31" },
+        { "key": "target", "default": "oncotype", "note": "any other registered target (targets.tsv) derives its label from the workbook by header text" },
         { "key": "phase_count", "default": "5", "note": "shipped Duke configs: 4 (pre + 3 posts)" },
         { "key": "phase_order", "default": "metadata", "note": "shipped Duke configs: explicit (requires profile=general)" },
         { "key": "positive_class", "default": "1" }
@@ -363,12 +394,12 @@
         "duke_legacy_3d: series = the first phase_count series of each study in metadata row order (bit-compatible with the legacy repo). On the real Duke digest this puts the non-DCE 'ax t1' series into 220/261 studies in arbitrary order; use it only to reproduce legacy numbers.",
         "general: phases parsed from series descriptions; an unlabelled pre-contrast series named like its posts without the phase token ('ax 3d dyn' next to 'Ph1/ax 3d dyn') becomes phase 0. Requires pre-contrast + consecutive post-contrast phases, otherwise the study is excluded with a reason.",
         "Real Duke data (checked 2026-11-25): general / explicit / phase_count=4 keeps 257 of 261 scored studies (159 / 98), one geometry across phases, every annotation box inside the volume.",
-        "Final inner join with the clinical table; oncotype_score is dropped before anything is written."
+        "Final inner join with the clinical table; oncotype_score is dropped before anything is written.",
+        "target != oncotype (2026-12-22): label from the target's source columns (found by header text; a missing or ambiguous header stops the run), per-target eligibility, audit column target_value; label_scheme must stay at its default."
       ],
       "example": "PLACEHOLDER row: patient_id=PLACEHOLDER-P001, study_id=PLACEHOLDER-S001, label=1, series_uids=UID-A|UID-B|UID-C|UID-D|UID-E",
       "uncertain": [
-        "The NBIA digest is not in either repository; its column names were inferred from legacy code (they load correctly on the real digest).",
-        "No training or evaluation has been run on real Duke data."
+        "The NBIA digest is not in either repository; its column names were inferred from legacy code (they load correctly on the real digest)."
       ]
     },
     {
@@ -383,13 +414,15 @@
         { "name": "Imaging_Features.xlsx", "description": "kinetic / morphology / heterogeneity groups (optional)" },
         { "name": "Density workbook", "description": "radiologist density (optional group)" },
         { "name": "MRI-CORE embeddings CSV", "description": "mricore_features_file from mricore-embed (optional group mricore)" },
-        { "name": "allowed_predictors_v1.json", "description": "packaged predictor policy" }
+        { "name": "allowed_predictors_v1.json", "description": "packaged predictor policy (Oncotype at prediction_time=mri, unchanged)" },
+        { "name": "allowed_predictors_v2.json", "description": "target-aware policy for every other target and for post_biopsy: profiles, pathology group, the target's own sources always forbidden" }
       ],
       "outputs": [
         { "name": "Cohort frame + predictor columns", "description": "continuous_columns and categorical_columns lists" }
       ],
       "parameters": [
-        { "key": "feature_groups", "default": "clinical", "note": "clinical|kinetic|morphology|heterogeneity|density|mricore" },
+        { "key": "feature_groups", "default": "clinical", "note": "clinical|kinetic|morphology|heterogeneity|density|mricore|pathology (post_biopsy only)" },
+        { "key": "prediction_time", "default": "mri", "note": "or post_biopsy (receptors and grade known)" },
         { "key": "include_sensitive", "default": "false", "note": "race_ethnicity excluded by default" },
         { "key": "imaging_patient_id_column", "default": "Patient ID" },
         { "key": "allow_missing_imaging_features", "default": "false" }
@@ -405,7 +438,9 @@
         "Density with <50% coverage adds a warning; missing values are imputed fold-locally later."
       ],
       "example": "PLACEHOLDER columns: age_at_diagnosis_years=PLACEHOLDER, tumor_grade=PLACEHOLDER",
-      "uncertain": ["The data-based label-leak check catches only exact copies of the score (documented limitation, docs/acceptance.md §4)."]
+      "uncertain": [
+        "The data-based label-leak check catches only exact copies of the score (documented limitation, docs/acceptance.md §4)."
+      ]
     },
     {
       "id": "split_plan",
@@ -426,14 +461,16 @@
         { "key": "num_folds", "default": "5" },
         { "key": "threshold_calibration_folds", "default": "5", "note": "first inner fold is held out as calibration" },
         { "key": "seed", "default": "42", "note": "outer seed; inner seed = seed + fold" },
-        { "key": "selection_split", "default": "shared", "note": "shared | separate | outer" }
+        { "key": "selection_split", "default": "shared", "note": "shared | separate | outer" },
+        { "key": "split_scheme", "default": "per_run", "note": "master: outer fold from the cohort column master_fold (same fold per patient for every target)" }
       ],
       "libraries": ["scikit-learn StratifiedGroupKFold", "numpy", "pandas"],
       "source": [
         { "file": "src/mribreast/protocol/train.py", "symbol": "run_training", "line": 108 },
         { "file": "src/mribreast/protocol/splits.py", "symbol": "make_split_plan", "line": 140 },
         { "file": "src/mribreast/protocol/splits.py", "symbol": "make_inner_calibration_split", "line": 49 },
-        { "file": "src/mribreast/protocol/splits.py", "symbol": "validate_split_plan", "line": 205 }
+        { "file": "src/mribreast/protocol/splits.py", "symbol": "validate_split_plan", "line": 205 },
+        { "file": "src/mribreast/protocol/splits.py", "symbol": "make_master_table", "line": 221 }
       ],
       "details": [
         "shared (legacy fusion): calibration patients pick the checkpoint AND tune thresholds.",
@@ -448,7 +485,7 @@
     {
       "id": "image_preprocess",
       "name": "Image loading & preprocessing",
-      "lane": "train", "col": 3, "row": 0, "kind": "core",
+      "lane": "train", "col": 3, "row": 1, "kind": "core",
       "command": "models/image_branch.py ImageBranch.fit -> ItemBuilder.build + ImageDataset",
       "summary": "Loads the MRI phases of each study, normalises their brightness, resizes them to a fixed size and stacks them as channels. Depending on the settings it can also crop to the tumour, add a mask channel, or cut 2D slices. During training it randomly blanks a patch of background as data augmentation.",
       "purpose": "Turn studies into model-ready tensors [C, D, H, W] (3D) or [C, H, W] (2D items).",
@@ -485,18 +522,17 @@
         "subtraction_mode=none: load -> z-score whole volume (population std, no epsilon) -> trilinear resize (align_corners=False). Normalisation before resize, as in legacy MONAI.",
         "Subtraction: verify same grid -> resize raw phases -> minuend - subtrahend -> z-score with +1e-5. Channels: phase_count (5) or phase_count - 1 (4); +1 for mask_channel.",
         "Crops (mask roi_crop, box roi_crop/dual_stream) are computed on the NATIVE grid before resizing, so small lesions are not lost.",
-        "Erasing: one background cuboid of side dim//4, up to 8 draws, rejected if it touches the lesion box; fit rows only; RNG = default_rng([seed, epoch, item]).",
-        "Mask policies (missing/empty/invalid): error | full_image | drop; every decision is audited."
+        "Mask policies (missing/empty/invalid): error | full_image | drop; every decision is audited.",
+        "Erasing: one background cuboid of side dim//4, up to 8 draws, rejected if it touches the lesion box (read with box_convention, see the Duke boxes stage); fit rows only; RNG = default_rng([seed, epoch, item]).",
+        "Reads target-grid volumes from the content-keyed cache (schema 2); native-grid crops are recomputed from the source one phase at a time, so RAM does not grow with the cohort."
       ],
       "example": "PLACEHOLDER tensor: 4 channels x 256 x 256 x 64 (pre + 3 post-contrast phases, shipped Duke configs)",
-      "uncertain": [
-        "Annotation-box convention (0-based inclusive, column/row/slice -> array axes 0/1/2) is reproduced from legacy code only and has not been checked against real DICOM overlays. Treat box-based results as provisional (docs/imaging.md §4)."
-      ]
+      "uncertain": []
     },
     {
       "id": "image_branch_fit",
       "name": "Train image model",
-      "lane": "train", "col": 3, "row": 1, "kind": "core",
+      "lane": "train", "col": 3, "row": 2, "kind": "core",
       "command": "ImageBranch.fit -> pytorch_lightning Trainer.fit(ImageClassifier)",
       "summary": "Trains a 3D convolutional neural network (DenseNet or ResNet) to predict the risk label from the images. After each pass over the training patients it checks performance on the held-aside patients and keeps the best version.",
       "purpose": "Fit the image branch on fit rows; pick the checkpoint by ROC-AUC on selection rows.",
@@ -776,54 +812,528 @@
     {
       "id": "summarize",
       "name": "Summarize & rank",
-      "lane": "summarize", "col": 5, "row": 4, "kind": "core",
-      "command": "bash run_experiment.sh --summarize  ->  python -m mribreast summarize ... -> reporting.summarize.summarize",
-      "summary": "Collects the results of every experiment, averages them over folds, and ranks the configurations by ROC-AUC, then balanced accuracy, sensitivity and specificity of the main (usually fused) model. It points out the best one but warns that choosing it this way is itself a form of selection.",
+      "lane": "summarize", "col": 6, "row": 4, "kind": "core",
+      "command": "configs/campaign/submit.sh (final job) -> bash run_experiment.sh --summarize -> python -m mribreast summarize ... (+ paper)",
+      "summary": "Collects the results of every experiment, averages them over folds, and ranks the configurations by ROC-AUC, then balanced accuracy, sensitivity and specificity of the main (usually fused) model. External checks are listed in a separate table and never ranked. The paper step writes the manuscript tables and figures.",
       "purpose": "Aggregate all evaluations, rank configurations, write the summary directory.",
       "inputs": [
-        { "name": "<validation_root>/*/*/", "description": "validation_metrics.csv, validation_config.json, evaluation_manifest.json, COMPLETE" }
+        { "name": "<validation_root>/*/*/", "description": "validation_metrics.csv, validation_config.json, evaluation_manifest.json, COMPLETE" },
+        { "name": "<validation_root>/<train_id>/ext-<dataset>-<hash8>/", "description": "external checks (external_metrics.csv, ...)" }
       ],
       "outputs": [
         { "name": "all_validation_metrics.csv, configuration_summary.csv, ranked_configurations.csv", "description": "legacy-compatible tables" },
         { "name": "best_configuration.json", "description": "top-ranked run" },
-        { "name": "validation_report.md, fusion_metric_comparison.png, branch_auc_comparison.png", "description": "summary report and charts" }
+        { "name": "validation_report.md, fusion_metric_comparison.png, branch_auc_comparison.png", "description": "summary report and charts" },
+        { "name": "external_evaluations.csv", "description": "external checks, listed apart, never ranked" },
+        { "name": "paper/ tables, figures, source_data, paper_report.md", "description": "incl. tables/tableS_external_check.{csv,md} when external checks exist; tables/tableS6_multi_target when target runs exist" },
+        { "name": "targets/<target>/, targets/target_summary.csv, targets/target_report.md, targets/tableS6_multi_target.{csv,md}", "description": "every non-Oncotype target summarised on its own (ranked within that target); Oncotype tables unchanged" }
       ],
       "parameters": [
         { "key": "expected_folds", "default": "5" },
         { "key": "top_n", "default": "20" },
         { "key": "include_incomplete", "default": "false" },
-        { "key": "summary_root", "default": "runs/duke/validation/summary" }
+        { "key": "summary_root", "default": "runs/duke/validation/summary", "note": "campaign: runs/campaign_v2/summary (v1 runs/campaign is frozen)" }
       ],
       "libraries": ["pandas", "matplotlib"],
       "source": [
         { "file": "src/mribreast/cli.py", "symbol": "cmd_summarize", "line": 180 },
         { "file": "src/mribreast/reporting/summarize.py", "symbol": "summarize", "line": 201 },
         { "file": "src/mribreast/reporting/summarize.py", "symbol": "collect_results", "line": 97 },
-        { "file": "src/mribreast/reporting/summarize.py", "symbol": "rank_configurations", "line": 173 }
+        { "file": "src/mribreast/reporting/summarize.py", "symbol": "rank_configurations", "line": 173 },
+        { "file": "src/mribreast/reporting/targets.py", "symbol": "target_results", "line": 127 }
       ],
       "details": [
         "is_complete = folds 1..num_folds present AND a COMPLETE flag; incomplete runs are listed and warned about but not ranked by default.",
-        "Ranking columns primary_{auc_roc, balanced_accuracy, sensitivity, specificity}_mean; equal to the legacy fusion_* keys for fusion runs."
+        "Ranking columns primary_{auc_roc, balanced_accuracy, sensitivity, specificity}_mean; equal to the legacy fusion_* keys for fusion runs.",
+        "pipeline.sh runs a final summarize after the external checks so the external table is included.",
+        "Per target (2026-12-22): the target of a run is validation_config.json::target (missing = oncotype). Targets are never ranked together; paper loads Oncotype runs only."
       ],
       "example": "PLACEHOLDER: rank 1 -> tr-000000000000/ev-a0.5-00000000",
-      "uncertain": ["Ranking reuses the outer folds, so the best configuration's scores are optimistic; a generalisation claim needs an independent test set or an extra nesting level (stated in every validation_report.md)."]
+      "uncertain": [
+        "Ranking reuses the outer folds, so the best configuration's scores are optimistic; a generalisation claim needs an independent test set or an extra nesting level (stated in every validation_report.md)."
+      ]
+    },
+    {
+      "id": "pipeline_sh",
+      "name": "pipeline.sh: one entry point",
+      "lane": "prep", "col": 0, "row": 0, "kind": "core",
+      "command": "bash pipeline.sh plan | submit | status",
+      "summary": "A single command on the Helios login node that runs or submits every stage in order: environment check, file fetch, Duke images, MRI-CORE, cache warm-up, campaign, multi-target campaign, external cohorts and external checks. It skips whatever is already done, so running it again resumes.",
+      "purpose": "Drive the whole pipeline on Helios with dependencies between Slurm jobs and resume from outputs.",
+      "inputs": [
+        { "name": "configs/campaign/base.conf", "description": "paths, accounts, GPU resources" },
+        { "name": "Settings (environment)", "description": "EXTERNAL_ROOT, STATE_DIR, COMPUTE_INTERNET, ACCOUNT/PARTITION, SUBSET, MRI_FOUNDATION_REPO, CAMPAIGN_RUNS, TARGETS_RUNS, FULL_COHORT_IMAGES, EXTCHECK_ALPHA; SYNAPSE (interactive shell only)" }
+      ],
+      "outputs": [
+        { "name": "$STATE_DIR/jobs.tsv", "description": "job ids per stage; a recorded job still in squeue is reused as a dependency, never submitted twice" },
+        { "name": "Slurm jobs", "description": "submitted per stage with afterok / afterany dependencies" }
+      ],
+      "parameters": [
+        { "key": "--datasets", "default": "duke,ispy2,tcga_breast,mama_mia", "note": "Duke is always prepared; MAMA-MIA skipped without $SYNAPSE" },
+        { "key": "--runs", "default": "base.conf EXTCHECK_RUNS", "note": "B01 densenet121 + B11_lambda: trainings that get an external check" },
+        { "key": "--from / --only", "default": "-", "note": "select stages" },
+        { "key": "--force", "default": "off", "note": "ignore finished outputs (queued jobs still reused)" },
+        { "key": "--campaign", "default": "configs/campaign" }
+      ],
+      "libraries": ["Bash", "Slurm (sbatch, squeue, sacct)"],
+      "source": [
+        { "file": "pipeline.sh", "symbol": "STAGES", "line": 46 },
+        { "file": "pipeline.sh", "symbol": "stage_env", "line": 291 },
+        { "file": "docs/slurm.md", "symbol": "One entry point", "line": 9 }
+      ],
+      "details": [
+        "Stage order: env -> fetch -> duke -> mricore -> warmup -> campaign -> targets -> external -> extcheck. external runs after campaign and targets so the GPU work is queued before login-node downloads start. targets is skipped when configs/targets is absent or runs/targets_v1/summary/targets/target_summary.csv exists.",
+        "env (login node, no Python): Bash/sbatch, checkout state, run_experiment.sh --dry-run on the campaign base.",
+        "Must exist beforehand: the checkout, Slurm, module load ML-bundle, and the MRI-CORE checkpoint (copied with scp). Everything else is fetched.",
+        "Durations from the docs, not measured end to end: Duke images ~85-104 GB, I-SPY2 pilot 14.9 GB, TCGA 16.1 GB, MAMA-MIA 2.7 GB; one full 3D training ~8-10 h."
+      ],
+      "example": "PLACEHOLDER: bash pipeline.sh plan -> env done, fetch done, duke queued (job PLACEHOLDER-JOB-ID), ...",
+      "uncertain": [
+        "Fake-Slurm tested only (tests/slurm/test_pipeline.sh, 10 checks); not yet run on Helios (docs/acceptance.md §4k)."
+      ]
+    },
+    {
+      "id": "external_fetch",
+      "name": "Fetch non-image files",
+      "lane": "prep", "col": 0, "row": 1, "kind": "core",
+      "command": "pipeline.sh (stage fetch) -> prepare_external.slurm fetch -> python -m mribreast.prepare.external external-fetch",
+      "summary": "Downloads the small, non-image files every dataset needs (clinical tables, scan lists, Duke workbooks, MAMA-MIA expert masks) from their public sources and checks each one against a committed checksum.",
+      "purpose": "Fill <EXTERNAL_ROOT>/<dataset>/meta/ from configs/datasets/<dataset>.files.csv.",
+      "inputs": [
+        { "name": "configs/datasets/<dataset>.files.csv", "description": "file, source_url, auth (none | synapse | gdc), sha256, bytes, licence, verify, note" }
+      ],
+      "outputs": [
+        { "name": "<EXTERNAL_ROOT>/<dataset>/meta/", "description": "the files, sha256-checked (or row count + columns for listings that are not byte-stable)" },
+        { "name": "meta/FETCHED.csv", "description": "what was fetched; pipeline.sh skips the stage when every file is present" },
+        { "name": "data/duke/*.xlsx -> <EXTERNAL_ROOT>/duke/meta", "description": "links made by pipeline.sh" }
+      ],
+      "parameters": [
+        { "key": "DATASET", "default": "duke | ispy2 | tcga_breast | mama_mia" },
+        { "key": "$SYNAPSE", "default": "-", "note": "MAMA-MIA only; read from the environment, never from a file or argument" }
+      ],
+      "libraries": ["urllib (stdlib)", "synapseclient (MAMA-MIA, lazy import)"],
+      "source": [
+        { "file": "src/mribreast/prepare/external.py", "symbol": "fetch", "line": 334 },
+        { "file": "pipeline.sh", "symbol": "stage_fetch", "line": 318 },
+        { "file": "docs/datasets/external-contract.md", "symbol": "section 1" }
+      ],
+      "details": [
+        "Runs on the login node (internet). Resumable: .part file + os.replace; failures are listed and exit 1.",
+        "The 17 sha-verified entries of configs/datasets/*.files.csv match the local copies (checked 2026-12-22)."
+      ],
+      "example": "PLACEHOLDER: meta/FETCHED.csv -> PLACEHOLDER-FILE.xlsx, present, sha256 ok",
+      "uncertain": ["Login-node fetch not yet run on Helios (docs/acceptance.md §4h)."]
+    },
+    {
+      "id": "campaign_submit",
+      "name": "Campaign submit (v2)",
+      "lane": "orchestrate", "col": 1, "row": 0, "kind": "core",
+      "command": "pipeline.sh (stage campaign) -> bash configs/campaign/submit.sh [--after=...] [--embed-dep=...] [--seg-dep=...]",
+      "summary": "Submits the screening campaign: for each run file one training array, then its validation, then one summary over the whole campaign. New results go to the v2 folders because the first (v1) results are frozen.",
+      "purpose": "Chain train -> validate per run file -> one summarize (+ paper) with Slurm dependencies.",
+      "inputs": [
+        { "name": "configs/campaign/*.conf", "description": "base.conf (baseline B0) + one-factor variations; each run file sources base.conf" },
+        { "name": "Prerequisite jobs", "description": "warm-up (afterok), MRI-CORE embeddings / masks (afterok, only for runs that use them)" }
+      ],
+      "outputs": [
+        { "name": "runs/campaign_v2/, $SCRATCH/campaign_v2/", "description": "checkpoints, validations, summary (v1 in runs/campaign is FROZEN)" },
+        { "name": "runs/campaign_v2/summary/ranked_configurations.csv", "description": "pipeline.sh skips the stage when it exists" }
+      ],
+      "parameters": [
+        { "key": "CAMPAIGN_RUNS", "default": "all", "note": "run-file prefix filter, e.g. \"B01 A01\"" },
+        { "key": "box_convention", "default": "tcia", "note": "legacy reproduces a v1 run exactly" },
+        { "key": "VALIDATE_GRID[fusion_alpha]", "default": "0, 0.25, 0.5, 0.75, 1", "note": "validated without retraining" }
+      ],
+      "libraries": ["Bash", "Slurm"],
+      "source": [
+        { "file": "configs/campaign/submit.sh", "symbol": "submit.sh" },
+        { "file": "configs/campaign/README.md", "symbol": "Screening campaign" },
+        { "file": "pipeline.sh", "symbol": "stage_campaign", "line": 427 }
+      ],
+      "details": [
+        "Every run that uses boxes (B01 baseline with background erasing, B06-B17, MRI-CORE masks/embeddings) gets a new train_id after the box fix; runs without boxes keep theirs.",
+        "Without the pipeline.sh hooks submit.sh behaves as before (it submits its own MRI-CORE prerequisites).",
+        "Phase-2 seed run files A09_seeds_clinical, B18_seeds_reference, B20_seeds_resnet10, B22_seeds_lambda (configs/campaign/README.md)."
+      ],
+      "example": "PLACEHOLDER: B01_models -> train array PLACEHOLDER-JOB-ID -> validate (afterok) -> summarize",
+      "uncertain": []
+    },
+    {
+      "id": "targets_submit",
+      "name": "Multi-target campaign (W1)",
+      "lane": "orchestrate", "col": 1, "row": 4, "kind": "optional",
+      "command": "pipeline.sh (stage targets, after warmup) -> bash configs/targets/submit.sh [--after=<warm-up job>] [TARGETS_RUNS]",
+      "summary": "Runs the same pipeline for other things the Duke workbook can predict (tumour grade, receptors, triple negative, nodes, pCR, plus control targets such as age and scanner). Each run file trains, validates and is summarised per target. These are secondary, exploratory analyses: targets are never ranked against each other or against Oncotype.",
+      "purpose": "Submit train -> validate per run file T01-T05 (one train task per target), then one summarize writing per-target tables and Table S6.",
+      "inputs": [
+        { "name": "configs/targets/T01-T05 *.conf + base.conf", "description": "base.conf sources configs/campaign/base.conf; changes only roots (targets_v1), split_scheme=master, the run label and no Oncotype paper selectors" },
+        { "name": "src/mribreast/data/targets.tsv", "description": "target registry: key, kind (binary / multiclass / label_scheme), role (primary, secondary, control+, control-, sanity, confound, exploratory), policy profile, harmonised external column" },
+        { "name": "src/mribreast/data/allowed_predictors_v2.json", "description": "target-aware predictor policy: profiles default / node / age_control / post_biopsy / size_control; prediction_time post_biopsy adds the pathology group" },
+        { "name": "Prerequisite job", "description": "warm-up (afterok)" }
+      ],
+      "outputs": [
+        { "name": "$SCRATCH/targets_v1/checkpoints, runs/targets_v1/validation", "description": "never mixed with campaign_v2 or the frozen v1 results" },
+        { "name": "runs/targets_v1/summary/targets/<target>/", "description": "all_validation_metrics.csv, configuration_summary.csv, ranked_configurations.csv (ranked within that target only)" },
+        { "name": "targets/target_summary.csv, targets/target_report.md", "description": "pipeline.sh skips the stage when target_summary.csv exists" },
+        { "name": "targets/tableS6_multi_target.{csv,md} (Table S6)", "description": "pooled out-of-fold AUC with DeLong 95% CI per branch; controls flagged (er_pos positive, her2_pos negative, scanner_ge confound)" }
+      ],
+      "parameters": [
+        { "key": "target", "default": "oncotype", "note": "train field; non-default enters train_id; planned targets are rejected with their reason" },
+        { "key": "split_scheme", "default": "per_run", "note": "targets campaign: master (same outer fold per patient for every target); enters train_id only when not per_run" },
+        { "key": "TARGETS_RUNS", "default": "all", "note": "run-file prefix filter, e.g. \"T01 T02\"" },
+        { "key": "FULL_COHORT_IMAGES", "default": "0", "note": "T03 (image runs) only with 1: needs full-cohort Duke images (W0.2, ~900 patients, ~350 GB)" },
+        { "key": "prediction_time", "default": "mri", "note": "T04: post_biopsy (clinical + pathology comparator)" }
+      ],
+      "libraries": ["Bash", "Slurm"],
+      "source": [
+        { "file": "configs/targets/submit.sh", "symbol": "submit.sh" },
+        { "file": "configs/targets/README.md", "symbol": "Multi-target campaign W1" },
+        { "file": "pipeline.sh", "symbol": "stage_targets", "line": 470 },
+        { "file": "src/mribreast/data/targets.tsv", "symbol": "target registry" },
+        { "file": "src/mribreast/protocol/splits.py", "symbol": "make_master_table", "line": 221 },
+        { "file": "src/mribreast/reporting/targets.py", "symbol": "target_results / write_table_s6", "line": 127 },
+        { "file": "docs/research/multi-target-design.md", "symbol": "Implementation status" }
+      ],
+      "details": [
+        "T01 tabular clinical (10 binary targets), T02 tabular clinical + 529 Saha features with LASSO (same 10), T03 B1 reference image + tabular model (grade3, er_pos, her2_pos, triple_negative, age_ge50; GPU, ~31 h per target, estimate), T04 post_biopsy comparator (rs25_erpos, pcr_duke), T05 4-class subtype (argmax, macro one-vs-rest AUC).",
+        "Each target leaves out its own source columns and its profile's predictors (node_pos without suspicious_lymph_nodes; age_ge50 without age and menopause; rs25_erpos without ER/HER2).",
+        "Master split: master_fold from one table of every workbook patient (seed, num_folds; strata ER x grade 3 x has Oncotype), so targets can be compared per patient. Oncotype runs keep per_run and their pinned ids.",
+        "Per-target external validation: a training whose registry row names a harmonised external column (er_pos <-> er, her2_pos <-> her2, hr_pos, triple_negative / subtype4 <-> subtype, grade3 <-> grade == 3, pcr_duke <-> pcr, age_ge50 <-> age >= 50, scanner_ge <-> manufacturer) gets target_* rows (AUC, Brier, calibration, sensitivity/specificity at the Duke threshold) in its external check. base.conf sets EXTCHECK_RUNS=T03_image_reference."
+      ],
+      "example": "PLACEHOLDER: T01_tabular_clinical -> train array PLACEHOLDER-JOB-ID (10 targets) -> validate (afterok) -> summarize -> targets/grade3/",
+      "uncertain": [
+        "Synthetic data only (docs/acceptance.md §4n): target header patterns and codings are unverified on the real workbook (G0 inventory); nothing run on Helios; the GPU-hour estimate is scaled from B1, not measured.",
+        "T03 is gated on full-cohort images (design W0.2, ~350 GB); the current Duke download covers the 261 Oncotype patients only.",
+        "pipeline.sh extcheck resolves --runs against [A-D]* run files of --campaign, so T03_image_reference is not reached through it as shipped; run validate --external_cohort_file on the T03 trainings directly (checked from pipeline.sh run_file, not tested)."
+      ]
+    },
+    {
+      "id": "image_cache",
+      "name": "Image cache (schema 2)",
+      "lane": "train", "col": 2, "row": 4, "kind": "core",
+      "command": "imaging/cache.py VolumeCache (prepared_root, subtraction_root)",
+      "summary": "A shared store of the resized, normalised MRI phases. Its key is computed from the file contents and the resize settings, so every run and configuration with the same settings reuses the same entries.",
+      "purpose": "Deterministic, content-keyed cache of target-grid volumes shared by all campaign configs.",
+      "inputs": [
+        { "name": "NIfTI sources", "description": "uid, size, sha256 of the first and last 64 KiB (gzip CRC + length)" },
+        { "name": "Settings in the key", "description": "target_size, normalisation, resize_backend, align_corners, dtype, kind (phase | difference)" }
+      ],
+      "outputs": [
+        { "name": "<root>/<kind>/<key[:2]>/<key>.npz", "description": "uncompressed float32 + affine + version; <key>.json audit; <key>.lock" }
+      ],
+      "parameters": [
+        { "key": "cache_schema_version", "default": "2" },
+        { "key": "prepared_root", "default": "$SCRATCH/duke/prepared", "note": "shared by all campaign configs" },
+        { "key": "subtraction_root", "default": "-", "note": "difference volumes" }
+      ],
+      "libraries": ["numpy", "fcntl.flock / LockFileEx (fallback filelock)"],
+      "source": [
+        { "file": "src/mribreast/imaging/cache.py", "symbol": "CACHE_SCHEMA_VERSION", "line": 52 },
+        { "file": "docs/imaging.md", "symbol": "section 3" }
+      ],
+      "details": [
+        "Not in the key (so entries are shared): image_root path, model, box_mode, margins, phase_count, mask settings.",
+        "Only the target grid is cached; native-grid crops are recomputed (faster than reading a float32 native entry).",
+        "A truncated, damaged or schema-1 entry is rebuilt from the read-only sources; writers lock, write a temp file, fsync, os.replace.",
+        "About 16.8 MB per phase at 256x256x64 (~22 GB for 257 studies)."
+      ],
+      "example": "PLACEHOLDER: prepared/phase/ab/ab12...npz",
+      "uncertain": [
+        "RAM and cache behaviour on Helios (Lustre locks) not measured (docs/acceptance.md §4f)."
+      ]
+    },
+    {
+      "id": "annotation_boxes",
+      "name": "Duke boxes: tcia convention",
+      "lane": "train", "col": 3, "row": 0, "kind": "core",
+      "command": "imaging/annotations.py annotation_coverage (AnnotationBoxes with a convention)",
+      "summary": "Turns the radiologist's box numbers from the Duke workbook into array positions. Since 2026-12-22 they are read the data owner's way: numbered from 1, and flipped for the series stored from the top slice down.",
+      "purpose": "The single place where Annotation_Boxes.xlsx numbers become array indices.",
+      "inputs": [
+        { "name": "Annotation_Boxes.xlsx", "description": "start/end row, column, slice per patient" },
+        { "name": "_conversion/<uid>.json sidecars", "description": "DICOM file order per series (from the conversion stage)" }
+      ],
+      "outputs": [
+        { "name": "AnnotationBoxes", "description": "0-based half-open array boxes that carry their convention" },
+        { "name": "annotation_coverage.csv", "description": "statuses incl. missing_slice_order, unknown_slice_order, inconsistent_slice_order; flipped studies say so in detail" }
+      ],
+      "parameters": [
+        { "key": "box_convention", "default": "tcia", "note": "legacy = v1 reading (0-based, no flip)" },
+        { "key": "box_missing_policy", "default": "error" },
+        { "key": "box_margin", "default": "0.1" }
+      ],
+      "libraries": ["pandas"],
+      "source": [
+        { "file": "src/mribreast/imaging/annotations.py", "symbol": "annotation_coverage", "line": 123 },
+        { "file": "src/mribreast/imaging/annotations.py", "symbol": "AnnotationBoxes", "line": 42 },
+        { "file": "docs/imaging.md", "symbol": "section 4" }
+      ],
+      "details": [
+        "tcia: subtract 1 on every axis; flip the slice range when the sidecar shows file 1 is the highest slice.",
+        "Measured on 291 MAMA-MIA expert Duke masks: boxes 1-based on all axes (median 3D IoU 0.86); 28/291 series (25 GE, 3 Siemens, about 10 %) start at the highest slice.",
+        "Identity: box_convention enters train_id only for box runs and only when not legacy, so runs without boxes keep their ids.",
+        "A plain mapping without a convention is refused, so a copy never falls back to the old reading silently."
+      ],
+      "example": "PLACEHOLDER: PLACEHOLDER-P001 -> slice order descending: flipped",
+      "uncertain": [
+        "Checked against expert-mask geometry and synthetic DICOM only; the check against our own Duke NIfTI on Helios and the slice-order audit over all 922 patients are pending (docs/imaging.md §4)."
+      ]
+    },
+    {
+      "id": "ext_select",
+      "name": "External: select & check",
+      "lane": "external", "col": 5, "row": 0, "kind": "optional",
+      "command": "DATASET=<ds> prepare_external.slurm: external-select, external-check",
+      "summary": "For each external dataset, derives the exact list of series to download from a committed selection file (for example only the pre-treatment scan), and refuses anything outside it.",
+      "purpose": "configs/datasets/<ds>.selection.csv + meta/ -> download_list.csv, checked.",
+      "inputs": [
+        { "name": "configs/datasets/<ds>.selection.csv", "description": "key,value,reason rows" },
+        { "name": "meta/", "description": "listings and tables from Fetch" }
+      ],
+      "outputs": [
+        { "name": "download_list.csv, selection_summary.json", "description": "series to download, sizes" },
+        { "name": "check_report.csv", "description": "selection vs download list vs downloaded / converted" }
+      ],
+      "parameters": [
+        { "key": "SUBSET (I-SPY2)", "default": "pilot", "note": "100 patients / 200 series / 14.9 GB; full: 982 / 1,964 / 134.9 GB" },
+        { "key": "TCGA", "default": "91 patients / 287 series / 16.1 GB" },
+        { "key": "MAMA-MIA", "default": "ISPY1 + NACT images, 235 cases / 768 files / 2.7 GB" }
+      ],
+      "libraries": ["pandas"],
+      "source": [
+        { "file": "src/mribreast/prepare/external.py", "symbol": "select", "line": 549 },
+        { "file": "src/mribreast/prepare/external.py", "symbol": "check", "line": 576 },
+        { "file": "pipeline.sh", "symbol": "stage_external", "line": 460 }
+      ],
+      "details": [
+        "Selections re-derived from the real listings on 2026-12-22; same numbers as the dataset docs.",
+        "See the Datasets tab for why each selection is what it is."
+      ],
+      "example": "PLACEHOLDER: ispy2/download_list.csv -> PLACEHOLDER-SERIES-UID, T0, dce",
+      "uncertain": []
+    },
+    {
+      "id": "ext_download",
+      "name": "External: download",
+      "lane": "external", "col": 5, "row": 1, "kind": "optional",
+      "command": "external-download (array over the checked list; NBIA per series or Synapse per file)",
+      "summary": "Downloads only the checked series of each external dataset, on Helios, resumably.",
+      "purpose": "download_list.csv -> <EXTERNAL_ROOT>/<ds>/download/.",
+      "inputs": [
+        { "name": "download_list.csv", "description": "checked" }
+      ],
+      "outputs": [
+        { "name": "download/<uid>/", "description": "DICOM (I-SPY2, TCGA) or MAMA-MIA NIfTI files; may be deleted after conversion" }
+      ],
+      "parameters": [
+        { "key": "DOWNLOAD_TASKS / DOWNLOAD_CONCURRENT", "default": "-", "note": "array size and throttle" },
+        { "key": "MAX_GB_PER_TASK", "default": "-", "note": "guard" },
+        { "key": "COMPUTE_INTERNET", "default": "0", "note": "0: login node; MAMA-MIA always on the login node (token never enters a job)" }
+      ],
+      "libraries": ["urllib (stdlib)", "synapseclient (MAMA-MIA)"],
+      "source": [
+        { "file": "src/mribreast/prepare/external.py", "symbol": "download", "line": 632 }
+      ],
+      "details": [
+        "Images are downloaded only on Helios; the local PC holds code, docs and the committed lists."
+      ],
+      "example": "PLACEHOLDER: download/PLACEHOLDER-SERIES-UID/.download.json",
+      "uncertain": ["Not yet run on Helios; compute-node internet unverified (docs/acceptance.md §4h)."]
+    },
+    {
+      "id": "ext_convert",
+      "name": "External: convert (phase split)",
+      "lane": "external", "col": 5, "row": 2, "kind": "optional",
+      "command": "ispy2-convert | tcga-breast-convert | mama-mia-convert | prepare dicom-to-nifti",
+      "summary": "Converts the external scans to NIfTI. Unlike Duke, most of these collections keep all contrast phases in one series, so the converter splits them into one file per phase.",
+      "purpose": "download/ -> nifti/ (+ masks/), one file per phase.",
+      "inputs": [
+        { "name": "download/", "description": "DICOM / MAMA-MIA files" }
+      ],
+      "outputs": [
+        { "name": "nifti/<uid>_ph<k>.nii.gz, <uid>.p<j>.nii.gz, mamamia-<case>-<k>.nii.gz", "description": "phase keys, pre-contrast first" },
+        { "name": "masks/", "description": "I-SPY2 FTV SEG masks, MAMA-MIA expert masks" }
+      ],
+      "parameters": [
+        { "key": "CONVERT_TASKS", "default": "-" }
+      ],
+      "libraries": ["pydicom", "nibabel", "SimpleITK"],
+      "source": [
+        { "file": "src/mribreast/prepare/ispy2.py", "symbol": "convert_selected", "line": 763 },
+        { "file": "src/mribreast/prepare/tcga_breast.py", "symbol": "convert_manifest", "line": 489 },
+        { "file": "src/mribreast/prepare/mama_mia.py", "symbol": "convert_cases", "line": 666 }
+      ],
+      "details": [
+        "Phase splitting by TemporalPositionIdentifier / TriggerTime / AcquisitionTime, tested on synthetic DICOM.",
+        "I-SPY2 uses the VOLSER original DCE (one series with every phase, on the grid of the FTV mask)."
+      ],
+      "example": "PLACEHOLDER: nifti/PLACEHOLDER-SERIES-UID_ph0.nii.gz",
+      "uncertain": [
+        "Real-image phase splitting and SEG-to-DCE grid alignment are untested (no images on the local PC)."
+      ]
+    },
+    {
+      "id": "ext_reorient",
+      "name": "Reorient to Duke axes",
+      "lane": "external", "col": 5, "row": 3, "kind": "optional",
+      "command": "python -m mribreast.prepare.external external-reorient --to LPS (REORIENT_TO, cohort stage)",
+      "summary": "Rewrites every external volume and mask to the axis order of the Duke images (axial, LPS) by swapping and flipping axes only. Without this, sagittal scans would be excluded by the external check.",
+      "purpose": "Lossless reorientation of nifti/ and masks/ before cohort.csv is written.",
+      "inputs": [
+        { "name": "nifti/, masks/", "description": "converted volumes" }
+      ],
+      "outputs": [
+        { "name": "nifti/, masks/ (rewritten)", "description": "axis permutation / flip only, voxel values and scanner positions unchanged" },
+        { "name": "reorient_report.csv", "description": "per file: axis codes before / after, action" }
+      ],
+      "parameters": [
+        { "key": "REORIENT_TO", "default": "LPS", "note": "empty = skip" }
+      ],
+      "libraries": ["nibabel"],
+      "source": [
+        { "file": "src/mribreast/prepare/external.py", "symbol": "reorient_tree", "line": 1017 },
+        { "file": "prepare_external.slurm", "symbol": "REORIENT_TO", "line": 52 }
+      ],
+      "details": [
+        "No resampling. Idempotent.",
+        "I-SPY2/TCGA DCE are mostly sagittal; MAMA-MIA published LAS / PSR."
+      ],
+      "example": "PLACEHOLDER: PLACEHOLDER-SERIES-UID_ph0.nii.gz PSR -> LPS, reoriented",
+      "uncertain": [
+        "That the real Duke series are LPS is not verified (the external check's geometry audit reports it on Helios, docs/acceptance.md §4j)."
+      ]
+    },
+    {
+      "id": "ext_cohort",
+      "name": "cohort.csv contract",
+      "lane": "external", "col": 5, "row": 4, "kind": "optional",
+      "command": "ispy2-tables | tcga-breast-tables, then external-cohort",
+      "summary": "Writes one harmonised table per dataset: one row per study, its phase files, and the labels coded the same way for every dataset. This table is the only thing training and validation read from an external dataset.",
+      "purpose": "Harmonised study table per docs/datasets/external-contract.md section 3.",
+      "inputs": [
+        { "name": "tables/, nifti/, masks/", "description": "dataset-specific tables and converted files" }
+      ],
+      "outputs": [
+        { "name": "cohort.csv", "description": "patient_id, study_id, collection, series_uids, phase_count; optional er, pr, her2, hr_pos, subtype, grade, pcr, rs_research, ..." },
+        { "name": "cohort_audit.csv", "description": "included / excluded + reason" },
+        { "name": "masks_manifest.csv", "description": "LocalFileMaskProvider format (not for Duke)" }
+      ],
+      "parameters": [
+        { "key": "patient_id (I-SPY2)", "default": "ISPY2_<research id>", "note": "same id as MAMA-MIA, so one patient never has two ids" }
+      ],
+      "libraries": ["pandas"],
+      "source": [
+        { "file": "src/mribreast/prepare/external.py", "symbol": "_cmd_cohort", "line": 1040 },
+        { "file": "docs/datasets/external-contract.md", "symbol": "section 3" }
+      ],
+      "details": [
+        "rs_research is the TCGA research recurrence score, not Oncotype; oncotype_score exists for Duke only and is never a predictor.",
+        "TCGA: no masks_manifest.csv yet (.les box coordinates unverified), mask_available = 0."
+      ],
+      "example": "PLACEHOLDER: PLACEHOLDER-P001, PLACEHOLDER-STUDY, ispy2, ..._ph0|..._ph1|..., 7",
+      "uncertain": [
+        "No real cohort.csv exists yet; tested with synthetic builders only (docs/acceptance.md §4j)."
+      ]
+    },
+    {
+      "id": "extcheck",
+      "name": "External check (Duke model)",
+      "lane": "external", "col": 5, "row": 5, "kind": "optional",
+      "command": "pipeline.sh (stage extcheck) -> python -m mribreast validate ... --external_cohort_file <EXTERNAL_ROOT>/<ds>/cohort.csv",
+      "summary": "Applies a finished Duke image model, unchanged, to an external cohort, with the decision thresholds tuned on Duke. Nothing is refitted or tuned there. Results are surrogate checks (receptors, pCR, grade, research score), never an Oncotype validation.",
+      "purpose": "protocol.external.run_external_evaluation: verify the Duke training, predict per fold + fold ensemble, surrogate metrics.",
+      "inputs": [
+        { "name": "Complete Duke training + its Duke evaluation", "description": "same train_id; image-branch thresholds" },
+        { "name": "cohort.csv, nifti/, masks_manifest.csv", "description": "external contract" }
+      ],
+      "outputs": [
+        { "name": "<validation_root>/<train_id>/ext-<dataset>-<hash8>/", "description": "external_predictions.csv, external_metrics.csv, external_cohort_audit.csv, external_geometry_audit.csv, external_report.md, COMPLETE" }
+      ],
+      "parameters": [
+        { "key": "external_cohort_file", "default": "-", "note": "absolute path" },
+        { "key": "external_orientation_policy", "default": "exclude", "note": "or keep (flagged)" },
+        { "key": "external_rs_cutoff", "default": "median", "note": "for rs_research" },
+        { "key": "--runs", "default": "B01_models:mri_model=densenet121,B11_lambda", "note": "base.conf EXTCHECK_RUNS (B11 exploratory)" },
+        { "key": "EXTCHECK_ALPHA", "default": "0.5", "note": "labels the eval only" }
+      ],
+      "libraries": ["torch", "scipy", "pandas"],
+      "source": [
+        { "file": "src/mribreast/protocol/external.py", "symbol": "run_external_evaluation", "line": 131 },
+        { "file": "src/mribreast/reporting/external.py", "symbol": "target_validation", "line": 93 },
+        { "file": "src/mribreast/cli.py", "symbol": "build_external", "line": 182 },
+        { "file": "pipeline.sh", "symbol": "stage_extcheck", "line": 534 },
+        { "file": "docs/protocol.md", "symbol": "section 9" }
+      ],
+      "details": [
+        "Image branch only: tabular and fusion are not transferred; box_mode models are rejected (no Duke box at inference).",
+        "Exclusions audited: insufficient_phases, overlaps_duke_training, orientation_mismatch, phase_grid_mismatch, missing_series_file.",
+        "External settings never enter eval_identity, so existing ids are unchanged; ext-* evaluations never enter the ranking.",
+        "Per-target external validation (2026-12-22): for a training on a non-Oncotype target with a harmonised external column (targets.tsv column external), target_* rows come first: AUC of the model's own positive-class probability, Brier, calibration, sensitivity/specificity at the Duke threshold (multiclass: one-vs-rest and macro AUC). Targets without an external column (node_pos, t_stage_2plus, multifocal, postmeno, rs25_erpos, rs_age) get the surrogates only."
+      ],
+      "example": "PLACEHOLDER: ext-ispy2-00000000 -> hr_pos AUC (ensemble) = PLACEHOLDER",
+      "uncertain": [
+        "Verified on synthetic data only; no real external cohort has been checked yet (docs/acceptance.md §4i)."
+      ]
+    },
+    {
+      "id": "frozen_archive",
+      "name": "Freeze results (v1 archive)",
+      "lane": "summarize", "col": 6, "row": 5, "kind": "optional",
+      "command": "python -m mribreast archive --source runs/campaign --dest runs/archive/oncotype_v1 --freeze_source",
+      "summary": "Copies a finished results folder with a checksum list and marks the original read-only. The first Oncotype campaign (v1, before the box fix) is frozen this way; new runs write to campaign_v2.",
+      "purpose": "Archive + FROZEN guard so no stage can overwrite published results.",
+      "inputs": [
+        { "name": "A finished results tree", "description": "e.g. runs/campaign (validation, summary, paper)" }
+      ],
+      "outputs": [
+        { "name": "<dest>/ARCHIVE_MANIFEST.csv, ARCHIVE.json, FROZEN", "description": "path, bytes, SHA-256; label, source, code version" },
+        { "name": "<source>/FROZEN", "description": "with --freeze_source" }
+      ],
+      "parameters": [
+        { "key": "--verify NEW", "default": "-", "note": "re-hash an archive" }
+      ],
+      "libraries": ["hashlib (stdlib)"],
+      "source": [
+        { "file": "src/mribreast/artifacts/core.py", "symbol": "archive_tree", "line": 65 },
+        { "file": "src/mribreast/artifacts/core.py", "symbol": "frozen_marker", "line": 39 },
+        { "file": "src/mribreast/cli.py", "symbol": "cmd_archive", "line": 388 }
+      ],
+      "details": [
+        "A FROZEN file in a directory or any ancestor makes prepare/train/validate/summarize/paper refuse to write there (FrozenArtifactError) and the controller refuse CLEAN_BEFORE_*.",
+        "v1 (2026-12-22, local PC): 2,064 files, 56.6 MB archived to runs/archive/oncotype_v1 and the external disk; both verify intact.",
+        "box_convention=legacy reproduces the v1 train_ids."
+      ],
+      "example": "PLACEHOLDER: runs/archive/oncotype_v1/FROZEN",
+      "uncertain": [
+        "Not yet done on Helios (same freeze, and an archive of the v1 checkpoints on scratch; docs/acceptance.md §4e)."
+      ]
     }
   ],
   "edges": [
-    { "from": "make_synthetic", "to": "controller", "label": "synthetic inputs (PATHS)", "kind": "alternative" },
-    { "from": "nbia_download", "to": "dicom_to_nifti", "label": "DICOM series", "kind": "optional" },
+    { "from": "pipeline_sh", "to": "external_fetch", "label": "stage order", "kind": "data" },
+    { "from": "pipeline_sh", "to": "campaign_submit", "label": "campaign stage", "kind": "data" },
+    { "from": "pipeline_sh", "to": "targets_submit", "label": "targets stage", "kind": "optional" },
+    { "from": "targets_submit", "to": "controller", "label": "one T* run file per call", "kind": "optional" },
+    { "from": "external_fetch", "to": "nbia_download", "label": "Duke meta/ (digest, workbooks)", "kind": "data" },
+    { "from": "external_fetch", "to": "ext_select", "label": "meta/ per dataset", "kind": "optional" },
+    { "from": "nbia_download", "to": "dicom_to_nifti", "label": "DICOM series", "kind": "data" },
     { "from": "dicom_to_nifti", "to": "segment_mri_core", "label": "NIfTI volumes", "kind": "optional" },
-    { "from": "dicom_to_nifti", "to": "controller", "label": "image_root (NIfTI)", "kind": "optional" },
-    { "from": "segment_mri_core", "to": "controller", "label": "mask_manifest.csv", "kind": "optional" },
     { "from": "dicom_to_nifti", "to": "mricore_embed", "label": "NIfTI volumes", "kind": "optional" },
-    { "from": "mricore_embed", "to": "tabular_features", "label": "mricore_features_file (CSV)", "kind": "optional" },
+    { "from": "dicom_to_nifti", "to": "controller", "label": "image_root: NIfTI + sidecars", "kind": "data" },
+    { "from": "segment_mri_core", "to": "controller", "label": "mask_manifest.csv", "kind": "optional" },
+    { "from": "mricore_embed", "to": "controller", "label": "mricore_features_file", "kind": "optional" },
+    { "from": "make_synthetic", "to": "controller", "label": "synthetic inputs (PATHS)", "kind": "alternative" },
+    { "from": "campaign_submit", "to": "controller", "label": "one run file per call", "kind": "data" },
     { "from": "controller", "to": "resolve_config", "label": "argv per grid row", "kind": "data" },
-    { "from": "resolve_config", "to": "prepare_audit", "label": "resolved cfg", "kind": "optional" },
+    { "from": "resolve_config", "to": "prepare_audit", "label": "resolved cfg", "kind": "data" },
     { "from": "resolve_config", "to": "build_cohort", "label": "resolved cfg + train_id", "kind": "data" },
-    { "from": "prepare_audit", "to": "image_preprocess", "label": "warm image cache", "kind": "optional" },
+    { "from": "prepare_audit", "to": "image_cache", "label": "warm cache", "kind": "data" },
+    { "from": "build_cohort", "to": "annotation_boxes", "label": "studies + workbook boxes", "kind": "data" },
     { "from": "build_cohort", "to": "tabular_features", "label": "studies + labels", "kind": "data" },
     { "from": "tabular_features", "to": "split_plan", "label": "cohort frame", "kind": "data" },
+    { "from": "annotation_boxes", "to": "image_preprocess", "label": "array boxes", "kind": "data" },
     { "from": "split_plan", "to": "image_preprocess", "label": "fit / selection rows", "kind": "data" },
+    { "from": "image_cache", "to": "image_preprocess", "label": "cached phases", "kind": "data" },
     { "from": "split_plan", "to": "tabular_branch_fit", "label": "fit rows", "kind": "data" },
     { "from": "image_preprocess", "to": "image_branch_fit", "label": "tensors [C,D,H,W]", "kind": "data" },
     { "from": "image_branch_fit", "to": "publish_fold", "label": "best.ckpt + meta", "kind": "data" },
@@ -835,40 +1345,83 @@
     { "from": "fusion", "to": "thresholds", "label": "probs incl. p_fusion", "kind": "data" },
     { "from": "thresholds", "to": "metrics_report", "label": "thresholds + decisions", "kind": "data" },
     { "from": "metrics_report", "to": "predict_branches", "label": "next outer fold", "kind": "loop" },
-    { "from": "metrics_report", "to": "summarize", "label": "validation_root/train_id/eval_id", "kind": "data" }
+    { "from": "metrics_report", "to": "summarize", "label": "validation_root/train_id/eval_id", "kind": "data" },
+    { "from": "ext_select", "to": "ext_download", "label": "checked download list", "kind": "optional" },
+    { "from": "ext_download", "to": "ext_convert", "label": "DICOM / files", "kind": "optional" },
+    { "from": "ext_convert", "to": "ext_reorient", "label": "NIfTI per phase", "kind": "optional" },
+    { "from": "ext_reorient", "to": "ext_cohort", "label": "LPS volumes", "kind": "optional" },
+    { "from": "ext_cohort", "to": "extcheck", "label": "cohort.csv", "kind": "optional" },
+    { "from": "metrics_report", "to": "extcheck", "label": "Duke model + thresholds", "kind": "optional" },
+    { "from": "extcheck", "to": "summarize", "label": "ext-* evaluations", "kind": "optional" },
+    { "from": "summarize", "to": "frozen_archive", "label": "finished results", "kind": "optional" }
   ],
   "playOrder": [
-    "make_synthetic", "nbia_download", "dicom_to_nifti", "segment_mri_core", "mricore_embed",
-    "controller", "resolve_config", "prepare_audit",
-    "build_cohort", "tabular_features", "split_plan",
-    "image_preprocess", "image_branch_fit", "tabular_branch_fit", "publish_fold",
-    "verify_artifacts", "predict_branches", "fusion", "thresholds", "metrics_report",
-    "summarize"
+    "pipeline_sh",
+    "external_fetch",
+    "nbia_download",
+    "dicom_to_nifti",
+    "segment_mri_core",
+    "mricore_embed",
+    "make_synthetic",
+    "campaign_submit",
+    "targets_submit",
+    "controller",
+    "resolve_config",
+    "prepare_audit",
+    "image_cache",
+    "build_cohort",
+    "annotation_boxes",
+    "tabular_features",
+    "split_plan",
+    "image_preprocess",
+    "image_branch_fit",
+    "tabular_branch_fit",
+    "publish_fold",
+    "verify_artifacts",
+    "predict_branches",
+    "fusion",
+    "thresholds",
+    "metrics_report",
+    "ext_select",
+    "ext_download",
+    "ext_convert",
+    "ext_reorient",
+    "ext_cohort",
+    "extcheck",
+    "summarize",
+    "frozen_archive"
   ],
   "branchesAndOptions": [
-    { "title": "Input source", "text": "Real Duke data (download -> convert, optional MRI-CORE masks and/or MRI-CORE embeddings for the tabular branch) OR make-synthetic. Both end up as file paths in experiment.conf PATHS." },
+    { "title": "Input source", "text": "Real Duke data on Helios (pipeline.sh: fetch -> select/check/download -> convert with sidecars; optional MRI-CORE masks and/or embeddings) OR make-synthetic. Both end up as file paths in the config PATHS." },
     { "title": "Branches", "text": "branches = image,tabular (default; fusion added automatically), image only, or tabular only. Fusion exists only when both branches are trained." },
     { "title": "Image mode", "text": "3D NIfTI (default), 2D slices cut from NIfTI, or ready 2D images (manifest_2d). Subtraction modes none | post_minus_pre | consecutive." },
     { "title": "Lesion location (exactly one)", "text": "external masks (mask_mode roi_crop | mask_channel | foreground_only), Duke boxes as model input (box_mode roi_crop | box_channel | dual_stream, 3D only), or mask-based 2D slice selection. use_annotation_boxes is a separate augmentation (background erasing)." },
     { "title": "Selection split", "text": "shared (calibration picks checkpoint and threshold), separate (selection vs threshold patients), outer (historical, optimistic: uses outer_eval)." },
     { "title": "Loops", "text": "Grid rows (controller) x outer folds (train and validate). Validation additionally loops over VALIDATE_GRID (e.g. several fusion_alpha) without retraining." },
-    { "title": "Resume", "text": "Training skips folds with a matching COMPLETE flag; validation returns an existing COMPLETE evaluation; segmentation skips studies with a matching settings fingerprint." }
+    { "title": "Resume", "text": "pipeline.sh skips every stage whose outputs exist and reuses queued jobs; training skips folds with a matching COMPLETE flag; validation returns an existing COMPLETE evaluation; segmentation and embeddings skip studies with matching settings." },
+    { "title": "Box convention", "text": "box_convention=tcia (default since 2026-12-22): 1-based rows/columns/slices, slice range flipped for series stored top-down (about 10 %). legacy reproduces v1. Enters train_id only for runs that use boxes." },
+    { "title": "External check", "text": "Optional: validate --external_cohort_file applies a complete Duke image model to I-SPY2, TCGA or MAMA-MIA cohort.csv with Duke thresholds; image branch only, box_mode models rejected, results listed apart and never ranked." },
+    { "title": "Frozen results", "text": "v1 Oncotype results are archived read-only (runs/archive/oncotype_v1, runs/campaign/FROZEN); v2 writes to runs/campaign_v2 and $SCRATCH/campaign_v2." }
   ],
   "sideTools": [
     { "name": "fields", "command": "python -m mribreast fields [--stage train]", "text": "Prints the field registry.", "source": "src/mribreast/cli.py:222" },
     { "name": "import-legacy", "command": "python -m mribreast import-legacy --summary_dir ... --output_dir ...", "text": "Normalises historical mri_brest results (run ids lg-<hash>/ev-a<alpha>-legacy) into a separate output_dir. Not part of the main flow.", "source": "src/mribreast/legacy/importer.py:413" },
-    { "name": "mama-mia-download / mama-mia-map", "command": "python -m mribreast prepare-data mama-mia-map ...", "text": "Maps MAMA-MIA series UIDs onto Duke series/patients. Its masks are not yet imported into the pipeline.", "source": "src/mribreast/prepare/mama_mia.py:104" },
-    { "name": "nifti-info", "command": "python -m mribreast prepare-data nifti-info --image_root ...", "text": "Lists the geometry of converted NIfTI files.", "source": "src/mribreast/prepare/cli.py:60" }
+    { "name": "mama-mia-download / mama-mia-map", "command": "python -m mribreast prepare-data mama-mia-map ...", "text": "Legacy MAMA-MIA helpers (map MAMA-MIA series UIDs onto Duke). The acquisition now runs through prepare_external.slurm DATASET=mama_mia; mama-mia-box-check measured the Duke box convention.", "source": "src/mribreast/prepare/mama_mia.py:104" },
+    { "name": "nifti-info", "command": "python -m mribreast prepare-data nifti-info --image_root ...", "text": "Lists the geometry of converted NIfTI files.", "source": "src/mribreast/prepare/cli.py:60" },
+    { "name": "Duke download audit", "command": "DATASET=duke STAGE=check CHECK_ARGS=\"--audit_only ...\" bash prepare_external.slurm run", "text": "Lists downloaded Duke series / NIfTI that no experiment uses.", "source": "docs/slurm.md (External cohorts)" }
   ],
   "uncertainties": [
-    { "stage": "build_cohort", "text": "Cohort built and audited on real Duke data, but no model has been trained on it yet." },
-    { "stage": "image_preprocess", "text": "All 257 boxes fall inside their volumes, but the row/column axis order has not been checked against real overlays (square slices fit either way)." },
+    { "stage": "pipeline_sh", "text": "pipeline.sh tested with fake Slurm only; not yet run on Helios." },
+    { "stage": "annotation_boxes", "text": "Box convention measured on 291 expert masks and synthetic DICOM; check on our own Duke NIfTI and the 922-patient slice-order audit pending on Helios." },
+    { "stage": "dicom_to_nifti", "text": "Only synthetic DICOM series tested; sidecar presence on Helios unverified." },
     { "stage": "segment_mri_core", "text": "MRI-CORE masks not verified on real Duke slices." },
     { "stage": "mricore_embed", "text": "MRI-CORE embeddings not yet computed on real Duke data." },
-    { "stage": "controller", "text": "Helios/Slurm runtime not exercised." },
-    { "stage": "nbia_download", "text": "TCIA download exercised only against fakes." },
-    { "stage": "dicom_to_nifti", "text": "Only synthetic DICOM series tested." },
+    { "stage": "controller", "text": "Helios smoke-tested (2 folds, 1 epoch); no full-length campaign yet." },
+    { "stage": "nbia_download", "text": "Duke download from Helios not yet run (selection checked locally)." },
+    { "stage": "ext_convert", "text": "External phase splitting tested on synthetic DICOM only; no external image downloaded yet." },
+    { "stage": "extcheck", "text": "External check verified on synthetic data only; no real external cohort yet." },
     { "stage": "summarize", "text": "Ranking on the outer folds is optimistic for the selected configuration." },
+    { "stage": "targets_submit", "text": "Multi-target stage 1 verified on synthetic data only; header patterns unverified on the real workbook (G0); T03 waits for full-cohort images (W0.2)." },
     { "stage": "tabular_features", "text": "Data-based label-leak check detects exact copies only." }
   ]
 }
