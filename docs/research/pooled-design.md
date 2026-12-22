@@ -1,0 +1,210 @@
+# Pivot design: pooled multi-cohort training for pCR (A) and receptors/subtype (B)
+
+**Status: DRAFT for review, 2026-12-22. No code yet.** The pre-specified analysis plan that goes with it is
+`docs/article/analysis-plan-pooled.md` (also a draft). It must be approved and committed **before** any pooled
+result is computed, because that commit is its timestamp.
+
+The Oncotype work does not change. The pre-specified Oncotype plan (`docs/article/analysis-plan.md`), the frozen v1
+results (`runs/archive/oncotype_v1`) and campaign v2 (`configs/campaign/`) remain a separate, earlier record. Oncotype
+becomes a secondary or negative result in the new paper, or a short paper of its own.
+
+Sources this design builds on: `docs/datasets/{mama-mia,ispy2,tcga-breast-radiogenomics,external-contract}.md`,
+`docs/research/{multi-target-design,lit-pcr-neoadjuvant,lit-receptor-subtype-grade}.md`,
+`docs/segmentation-mri-core.md`.
+
+## 1. Papers and questions
+
+| | Paper A: pCR | Paper B: virtual biopsy |
+|---|---|---|
+| Question | Does pre-treatment DCE-MRI, learned on pooled public cohorts, add to receptor status for predicting pCR at a **new site**? | Can pre-treatment DCE-MRI predict receptor status and subtype at a **new site**? |
+| Primary endpoint | pCR (ypT0/is ypN0) | triple-negative vs rest |
+| Main secondary endpoints | pCR within HR×HER2 strata, strict ypT0 variant, pCR image-only | HR+ (positive control), HER2+ (weak/negative control), subtype4 (macro AUC), ER/PR where present, grade 3 (Duke only) |
+| Primary comparison | fused (receptors + image) vs receptor-only baseline, ΔAUC on held-out collections | image model AUC vs 0.5 on held-out collections, and vs the published Duke hold-out (Saha 2018: TN 0.65) |
+| Honest expectation (literature) | cross-site image-only pCR 0.51–0.57; receptors alone ≈ 0.66–0.72. A **null result is likely** and is publishable if pre-specified and well powered | TN 0.65–0.75, HR 0.62–0.70, HER2 0.50–0.66 |
+
+Both papers share one infrastructure and one model family: a shared image representation with one head per
+target, trained on all cohorts, evaluated leave-one-collection-out (LOCO).
+
+Why this is worth doing although the expected pCR effect is small:
+
+1. Most of the pCR literature uses single-centre internal splits. Public cross-site tests sit at 0.51–0.57
+   (MAMA-MIA challenge, Ioannidis 2026 LOCO, Granzier 2021). A pre-specified, patient-grouped, LOCO study with
+   ~1,500 pCR-labelled patients and a strong receptor baseline answers the question with tight intervals
+   (±0.04 on I-SPY2).
+2. Paper B has real signal, well-defined controls and true external tests on four collections plus TCGA.
+3. It also measures whether pooling and a foundation model (MRI-CORE) help: single-cohort vs pooled, and frozen
+   vs fine-tuned encoder.
+
+## 2. Data
+
+### 2.1 Cohorts and roles
+
+| Collection | Source of images | n | Labels | Lesion location | Role |
+|---|---|---|---|---|---|
+| DUKE | our Duke NIfTI (TCIA, converted on Helios with sidecars) | 922 | ER, PR, HER2, grade, nodes, pCR (291 NAC; 280 known, 64 strict / ≈76 ypT0/is) | Duke boxes (all); MAMA-MIA expert masks (291 NAC) | training + LOCO held-out fold |
+| ISPY2 | MAMA-MIA `images/ISPY2` (47.3 GB) | 980 | pCR (316), HR, HER2, age; MammaPrint and arm from the TCIA I-SPY2 clinical workbook | MAMA-MIA expert masks | training + **primary held-out fold** |
+| ISPY1 | MAMA-MIA `images/ISPY1` (2.1 GB) | 171 | pCR (49), ER, PR, HER2, HR | MAMA-MIA expert masks | training + held-out fold (merged with NACT) |
+| NACT | MAMA-MIA `images/NACT` (0.6 GB) | 64 | pCR (11), ER, PR, HER2 | MAMA-MIA expert masks | merged with ISPY1 as fold "UCSF-sagittal" |
+| TCGA | TCIA TCGA Breast Radiogenomics, selected DCE (16.1 GB) | 91 | ER, PR, HER2, PAM50 (100), no pCR | 91 TCIA lesion segmentations | **untouched external test for B**; never used for training or tuning |
+
+Patient-level deduplication is required: MAMA-MIA DUKE = our Duke patients, MAMA-MIA ISPY2 = TCIA I-SPY2
+(985) = ACRIN-6698 Cohort-1. Every case gets one canonical TCIA patient key (`Breast_MRI_<nnn>`, the 6-digit
+I-SPY2 research id, the I-SPY1 id, the TCGA barcode). A key may appear in only one collection and in one fold
+(test TC-P-01). The MAMA-MIA DUKE images are not downloaded; the 291 masks are mapped onto our Duke grid
+(done once already for the box-convention check).
+
+Not used: BreastDCEDL (rebuilt from the same I-SPY patients), the MAMA-MIA challenge test set (574, three European
+centres; not distributed. If the organisers reopen evaluation we submit once, frozen model, as a descriptive
+comparison), ACRIN-6698 extra 119 patients (no Cohort-1 labels), I-SPY2 T1–T3 visits (baseline-only study).
+
+### 2.2 Label harmonisation (target registry, `src/mribreast/data/targets.tsv`)
+
+| Target | Definition | Per collection | Notes |
+|---|---|---|---|
+| `pcr_pooled` (primary A) | ypT0/is ypN0 (I-SPY definition) | Duke from the workbook: code 1 complete, 3 DCIS only, 4 LCIS only → 1; 2 → 0; 5 unavailable → missing. Others: MAMA-MIA `pcr` | Duke strict codes differ from MAMA-MIA's Duke `pcr` (12 cases flip) |
+| `pcr_pooled_strict` | ypT0 ypN0 | Duke code 1 only; others as reported | sensitivity analysis |
+| `hr_pos` | ER+ or PR+ | Duke from ER/PR; MAMA-MIA `hr`; TCGA ER/PR | positive control |
+| `her2_pos` | HER2+ (IHC 3+ or ISH+), borderline → missing | all | weak / negative control |
+| `tn_hr` (primary B) | HR− and HER2− | from `hr`×`her2`; never from free-text `tumor_subtype` | |
+| `subtype4_hr` | HR+/HER2−, HR+/HER2+, HR−/HER2+, HR−/HER2− | from `hr`×`her2` | macro AUC |
+| `er_pos`, `pr_pos` | as now | Duke, ISPY1, NACT, TCGA (not ISPY2) | secondary |
+| `grade3` | Nottingham 3 | Duke only | secondary, single-cohort |
+| `collection`, `scanner_ge` | probes | all | confound documentation, never predictors |
+
+New registry rows (`tn_hr`, `subtype4_hr`, `pcr_pooled`, `pcr_pooled_strict`) replace the planned `pcr_pooled`
+row. Existing Duke-only targets keep their keys and ids.
+
+### 2.3 Acquisition differences and harmonisation
+
+From the MAMA-MIA table: Duke and ISPY2 are axial, ISPY1 and NACT are sagittal; the first post-contrast phase is at
+≈132 s (ISPY2) vs 378–584 s (ISPY1, Duke); 1.5 T and 3 T are mixed; GE dominates. Rules:
+
+1. **Reorientation** to LPS, lossless (`external-reorient`, already in the pipeline).
+2. **Phase selection by acquisition time**, not by index: pre-contrast (t = 0), early post (nearest 120–180 s,
+   else the first post) and late post (nearest 450–600 s, else the last). Recorded per study. The fallback is
+   phases 0–2 by index. Both are pre-specified; time-based is primary.
+3. **Lesion-centred crops on the native grid** from the mask (§3), resampled to an isotropic 1 mm grid inside the
+   crop, so plane differences matter less.
+4. **Intensity**: per study, percentile scaling on the pre-contrast phase; enhancement maps (post − pre)/pre as
+   additional channels. No ComBat or other harmonisation fitted on held-out collections.
+5. **Balanced sampling**: each training batch draws collections in equal proportion (weights recorded).
+6. **Confound documentation**: a collection classifier on the image representation (expected AUC ≈ 1) and every
+   result also reported within collection and within HR×HER2 strata.
+
+## 3. Lesion segmentation with MRI-CORE
+
+All collections must use one kind of lesion location. MAMA-MIA gives expert masks for 1,506 cases (including
+291 Duke), TCGA has 91 lesion segmentations, but 631 Duke patients (non-NAC) only have boxes. Paper B needs all
+922 Duke patients. MRI-CORE (`C:\code\mri_foundation`, ViT-B encoder; our loader in
+`prepare/segmentation/mri_core.py`, `docs/segmentation-mri-core.md`) fills that gap.
+
+| Step | What | Data | Output | Gate |
+|---|---|---|---|---|
+| S0 zero-shot | existing `segment-mri-core` (MRI-CORE encoder + SAM decoder, `num_cls=3`, box prompt) and plain SAM ViT-B as a baseline | Duke 291 with expert masks, prompts from the Duke boxes (tcia convention) | Dice vs expert mask, per lesion size | reported; S1 needed if median Dice < 0.75 |
+| S1 fine-tune | MRI-CORE encoder with adapters (blocks 0, 1, 10, 11) + SAM prompt encoder and decoder, trained with box prompts derived from expert masks (jittered ±10 %, random margin), Dice+CE, 2D slices through the lesion | MAMA-MIA expert masks; **leave-collection-out** for evaluation (train on 3, test on the 4th); a final model on all collections | Dice per held-out collection; final `state_dict` loaded with `--weights state_dict` | median Dice ≥ 0.75 on the held-out Duke masks, and ≥ the MAMA-MIA nnU-Net baseline − 0.05 |
+| S2 baseline | MAMA-MIA nnU-Net weights (`syn61247992`, 1.18 GB) | same held-out masks | Dice | comparison only |
+| S3 apply | the S1 final model prompted with the Duke boxes | 631 Duke non-NAC patients | masks + `mask_manifest.csv` (`mask_kind=predicted`, `mask_provenance=frozen_external`) | visual QC sheet of 30 random cases; flags: empty mask, mask outside box > 10 %, volume outliers |
+
+Segmentation sees **no target labels**, only images and masks, so it is not a label leak. It is still recorded in the
+manifest which collections trained the segmenter (`known_overlap`), and a sensitivity analysis on Duke uses box crops
+instead of masks (`box_mode=roi_crop`), which needs no segmenter.
+
+MRI-CORE is used a second time as the **image representation** (§4, R1): the frozen encoder's ROI embeddings,
+generalised from the current Duke-only `mricore-embed` (box ROI) to mask ROI for every collection.
+
+## 4. Models
+
+| Id | Representation | Head | Training data per LOCO fold | Purpose |
+|---|---|---|---|---|
+| T0 | none | penalised logistic regression on receptors (+ age) | pooled | **receptor baseline** (A) |
+| R1 | frozen MRI-CORE ROI embeddings (768-d, pre / early / late post and enhancement maps, mask ROI, pooled over lesion slices) | penalised LR per target (single-task) | pooled | **primary image model**: cheap, low overfitting risk, uses the foundation model |
+| R1-mt | same embeddings | small MLP with one head per target, label masking | pooled | does multi-task help on frozen features? |
+| R2 | 3D DenseNet121 (existing image branch) on lesion crops, 3 phases + enhancement | multi-task heads, label masking | pooled | end-to-end comparison |
+| R3 | MRI-CORE encoder fine-tuned with adapters (2.5D: lesion slices, attention pooling) | multi-task heads | pooled | does fine-tuning the foundation model help over frozen? (GPU-heavy; gate G-R3) |
+| R1-single | R1 trained on one collection only | per target | ISPY2 only, Duke only | **does pooling help?** |
+| F | late fusion `p = α·p_image + (1−α)·p_receptor`, α chosen in inner CV | | pooled | fused model (A) |
+
+Label masking: a patient contributes loss only for the targets it has; each head's loss is averaged over labelled
+patients and weighted equally across heads. pCR heads are trained only on NAC patients.
+
+Predictor policy (`allowed_predictors_v2.json`, new profile `pooled`): receptors (HR, HER2, ER/PR where present)
+and age are allowed for pCR; nothing receptor-related for receptor targets; collection, scanner, field strength and
+plane are **never** predictors.
+
+## 5. Evaluation
+
+1. **LOCO (primary)**: outer folds = held-out collections {ISPY2, DUKE, UCSF-sagittal (ISPY1+NACT)}. Inside the
+   training collections, patient-grouped StratifiedGroupKFold (stratified by collection × target) for α, early
+   stopping, calibration and thresholds; the held-out collection is never touched before the final prediction.
+   ISPY2 (980, 316 pCR, ±0.04) and DUKE (280, ≈76 pCR, ±0.08) are reported separately and pooled across folds is
+   **not** the headline (collections differ in prevalence).
+2. **Internal (secondary)**: patient-grouped nested CV within ISPY2 and within Duke (the existing protocol), to
+   compare with single-centre literature.
+3. **TCGA (B only)**: the final pooled model (trained on all of DUKE, ISPY1, ISPY2, NACT) applied once.
+4. Metrics: AUC with DeLong CI, ΔAUC with paired DeLong, Brier and ΔBrier, calibration intercept and slope,
+   sensitivity/specificity at the inner-CV threshold. Subgroups: HR×HER2 strata (A), vendor and field strength.
+5. Multiplicity: two primary hypotheses (A and B), Holm; secondaries Benjamini–Hochberg within the paper.
+6. Leakage and review tests extended: canonical patient keys unique across collections; no held-out collection
+   in any fit/calibration/selection/threshold role; no collection or scanner column in any predictor matrix;
+   segmentation training sets recorded.
+
+## 6. Pipeline changes (implementation tasks, after approval)
+
+| # | Task | Main files | Depends |
+|---|---|---|---|
+| P1 | Pooled cohort source: Duke + MAMA-MIA collections + TCGA, canonical keys, dedupe, `collection` column, harmonised labels via the registry; `cohort_profile=pooled` | `data/pooled.py`, `data/targets.tsv`, `contracts.py` (CohortTable gains `collection`), `cli.py` | – |
+| P2 | Image preparation on Helios: MAMA-MIA fetch/convert for ISPY1/ISPY2/NACT (not DUKE), reorient, time-based phase selection; TCGA selected DCE; Duke full cohort (W0.2) | `prepare_mama_mia.slurm`, `prepare/mama_mia.py`, `prepare/phases.py`, `pipeline.sh` stage `pooled_data` | – |
+| P3 | Segmentation S0–S3: MRI-CORE fine-tuning with box prompts, LOCO Dice, nnU-Net baseline, prediction for Duke non-NAC, unified mask manifest | `prepare/segmentation/{train,evaluate}.py`, `segment_mri_core.slurm` (`STAGE=train|eval|predict`) | P2 |
+| P4 | Splits: `split_scheme=leave_collection_out` (+ inner patient-grouped) | `protocol/splits.py`, `fields.tsv`, `schema.py` | P1 |
+| P5 | Representations and models: `mricore-embed` with mask ROI and phase triplet for all collections; multi-task trainer with label masking (R1-mt, R2, R3); balanced collection sampler | `prepare/mricore_embed.py`, `models/multitask.py`, `models/image_branch.py` | P1, P3 |
+| P6 | Reporting: per-held-out-collection tables, strata, collection probe, TCGA external, paper tables/figures for A and B | `reporting/pooled.py`, `reporting/paper.py` | P4, P5 |
+| P7 | Campaign `configs/pooled/` (runs per §4) and `pipeline.sh` stage `pooled` after `targets` | `configs/pooled/*`, `pipeline.sh`, `tests/slurm/test_pipeline.sh` | P1–P6 |
+| P8 | Tests on synthetic multi-collection data (planted site effect, planted pCR signal inside one stratum), leakage tests, identity pins (Oncotype and targets ids unchanged) | `synthetic/pooled.py`, `tests/unit`, `tests/review`, `tests/e2e` | each task |
+| P9 | Docs and viewer: architecture, protocol, imaging, slurm, acceptance, workflow-viewer (pipeline + datasets tab: MAMA-MIA images now **used for training**) | docs, `workflow-viewer/` | P7 |
+
+Rules carried over: identities of all existing configs stay pinned; no image download on the local PC; data never
+committed; `runs/campaign` and `runs/archive` frozen; all cluster paths in root scripts only.
+
+## 7. Helios resources (estimates, not measured)
+
+| Item | Storage | GPU-h (GH200) |
+|---|---|---|
+| Duke full cohort DICOM → NIfTI (W0.2) | ≈ 350 GB DICOM transient, ≈ 90–130 GB NIfTI | – (CPU) |
+| MAMA-MIA ISPY1 + ISPY2 + NACT images | 50 GB | – |
+| TCGA selected DCE | 16 GB | – |
+| Segmentation S0 + S1 (4 LOCO + final) + S3 | < 5 GB | 30–60 |
+| R1 embeddings, all ≈ 2,150 studies × 3 phases | < 1 GB | 5–10 |
+| R1 / R1-mt / T0 / F, LOCO + internal, 5 seeds | – | CPU or < 5 |
+| R2 multi-task 3D, 3 LOCO folds + final, 5 seeds | cache ≈ 20 GB | 60–120 |
+| R3 fine-tuned MRI-CORE (only if gate G-R3 passes) | – | 60–150 |
+| **Total** | ≈ 250 GB peak scratch | **≈ 100–200**, up to 350 with R3 |
+
+## 8. Gates (pre-specified)
+
+* **G-S**: segmentation quality (§3) before any mask-based run on Duke non-NAC patients.
+* **G-HR**: R1 `hr_pos` on the held-out ISPY2 fold must reach AUC ≥ 0.60 (positive control). If not, the pipeline
+  is debugged before any pCR or TN result is looked at.
+* **G-R3**: R3 runs only if R2 beats R1 on at least one primary target in the internal ISPY2 CV, so the expensive
+  model is justified by data the held-out folds never see.
+* No gate looks at held-out collection pCR or TN results.
+
+## 9. Risks
+
+| Risk | Mitigation |
+|---|---|
+| The image adds nothing to receptors for pCR (most likely outcome) | pre-specified null-tolerant reporting ("numerically higher", CIs), strata, power stated up front |
+| Site signal dominates (plane, timing, vendor) | LOCO, balanced sampling, time-based phases, collection probe, strata |
+| I-SPY2 pCR depends on the randomised arm | arm from the TCIA clinical workbook as a reported covariate in strata; not a predictor in the primary model |
+| Duke non-NAC masks are predicted, NAC masks are expert | box-crop sensitivity analysis; `mask_kind` reported; G-S gate |
+| MAMA-MIA expert masks were made with an nnU-Net trained on Duke/TCGA images | recorded; affects lesion location only, not labels |
+| ISPY2 has HR but no ER/PR | primary B target uses HR×HER2 only |
+| Full-cohort Duke download is large | the A paper does not need it (Duke NAC 291 is a subset); B's Duke part does |
+
+## 10. Decisions for the user
+
+1. Primary endpoints: TN (B) and pCR ypT0/is (A), as proposed?
+2. Primary image model R1 (frozen MRI-CORE embeddings + LR), with R2/R3 as secondary comparisons?
+3. TCGA held out entirely (never trained on)?
+4. Approve the Helios budget (≈ 100–200 GPU-h, up to 350 with R3; ≈ 250 GB scratch).
+5. One paper with A and B, or two papers on the same infrastructure? The design supports both; the analysis plan
+   is written so that A and B can be split without changing it.
