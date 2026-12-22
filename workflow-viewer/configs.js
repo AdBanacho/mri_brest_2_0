@@ -367,7 +367,7 @@
   // ------------------------------------------------------------------ sub tabs
   function setSub(name) {
     sub = name;
-    document.querySelectorAll(".subtab").forEach((t) => {
+    document.querySelectorAll("#config-view .subtab").forEach((t) => {
       const on = t.getAttribute("data-sub") === name;
       t.setAttribute("aria-selected", String(on));
       t.tabIndex = on ? 0 : -1;
@@ -375,7 +375,7 @@
     ["explorer", "options", "shipped"].forEach((n) => { $(`#sub-${n}`).hidden = n !== name; });
     if (name === "options") renderOptions();
   }
-  const tabs = Array.from(document.querySelectorAll(".subtab"));
+  const tabs = Array.from(document.querySelectorAll("#config-view .subtab"));
   tabs.forEach((t, i) => {
     t.addEventListener("click", () => setSub(t.getAttribute("data-sub")));
     t.addEventListener("keydown", (ev) => {
