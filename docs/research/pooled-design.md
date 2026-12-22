@@ -122,6 +122,11 @@ generalised from the current Duke-only `mricore-embed` (box ROI) to mask ROI for
 | **R2** | 3D CNN on lesion crops (pre, early post, late post, enhancement map = 4 channels); DenseNet121 from scratch **or** ResNet18 with MedicalNet weights, chosen by gate G-init | multi-task heads (one per target), label masking; **primary prediction = mean of 5 seeds** | pooled | **primary image model** (decided 2026-12-22) |
 | R2-pre / R2-scratch | the R2 initialisation not chosen by G-init | as R2 | pooled | does 3D pretraining help? |
 | R2-seg | R2 + auxiliary lesion-segmentation decoder trained on the expert masks | as R2 + Dice loss | pooled | does attending to the tumour help? |
+| R2-2D | same network family and settings in **2D** (`image_dim=2d`, existing branch): the largest-area mask slice and its neighbours (`slice_selection=mask_max_area`), 4 channels | multi-task heads, mean of 5 seeds | pooled | does 3D help? (sagittal ISPY1/NACT have ≈ 2.3 mm slices vs 1 mm Duke) |
+| RAD | **pooled radiomics**: PyRadiomics features (shape, first-order, texture; on pre, early, late and enhancement map) extracted from the lesion mask in every collection with one fixed parameter file; penalised LR per target | per target | pooled | literature-standard, interpretable comparator; deep learning vs radiomics |
+| RAD+T0 | `α·p_RAD + (1−α)·p_T0` | | pooled | radiomics fused with receptors (A) |
+| AGE | penalised LR on age only | per target | pooled | **clinical baseline for B** (receptors are the targets, so age is the only clinical variable common to all collections) |
+| AGE+R2 | `α·p_R2 + (1−α)·p_AGE` | | pooled | does the image add to age? (B) |
 | R1-juno | frozen Juno 3D breast-MRI encoder (NKI-AI, preprint 2026) ROI features + penalised LR | per target | pooled | breast-specific 3D foundation model; only if its licence allows research use and its pretraining data exclude our cohorts |
 | R3 | MRI-CORE encoder fine-tuned with adapters (2.5D: lesion slices, attention pooling) | multi-task heads | pooled | does fine-tuning the foundation model help over frozen? (GPU-heavy; gate G-R3) |
 | R1-single | R1 trained on one collection only | per target | ISPY2 only, Duke only | **does pooling help?** |
@@ -147,7 +152,8 @@ Label masking: a patient contributes loss only for the targets it has; each head
 patients and weighted equally across heads. pCR heads are trained only on NAC patients.
 
 Predictor policy (`allowed_predictors_v2.json`, new profile `pooled`): receptors (HR, HER2, ER/PR where present)
-and age are allowed for pCR; nothing receptor-related for receptor targets; collection, scanner, field strength and
+and age are allowed for pCR; for receptor targets only age (and image or radiomics features), nothing receptor-related;
+radiomics features (group `radiomics_pooled`) are image-derived and allowed for every target; collection, scanner, field strength and
 plane are **never** predictors.
 
 ## 5. Evaluation
@@ -175,7 +181,7 @@ plane are **never** predictors.
 | P2 | Image preparation on Helios: MAMA-MIA fetch/convert for ISPY1/ISPY2/NACT (not DUKE), reorient, time-based phase selection; TCGA selected DCE; Duke full cohort (W0.2) | `prepare_mama_mia.slurm`, `prepare/mama_mia.py`, `prepare/phases.py`, `pipeline.sh` stage `pooled_data` | – |
 | P3 | Segmentation S0–S3: MRI-CORE fine-tuning with box prompts, LOCO Dice, nnU-Net baseline, prediction for Duke non-NAC, unified mask manifest | `prepare/segmentation/{train,evaluate}.py`, `segment_mri_core.slurm` (`STAGE=train|eval|predict`) | P2 |
 | P4 | Splits: `split_scheme=leave_collection_out` (+ inner patient-grouped) | `protocol/splits.py`, `fields.tsv`, `schema.py` | P1 |
-| P5 | Representations and models: `mricore-embed` with mask ROI and phase triplet for all collections; multi-task trainer with label masking (R1-mt, R2, R3); balanced collection sampler | `prepare/mricore_embed.py`, `models/multitask.py`, `models/image_branch.py` | P1, P3 |
+| P5 | Representations and models: `mricore-embed` with mask ROI and phase triplet for all collections; multi-task trainer with label masking (R1-mt, R2, R2-2D, R3); balanced collection sampler; **pooled radiomics extractor** (`prepare-data radiomics`, PyRadiomics, fixed parameter file, CPU job, per-study cache, feature group `radiomics_pooled`); AGE baseline | `prepare/mricore_embed.py`, `models/multitask.py`, `models/image_branch.py` | P1, P3 |
 | P6 | Reporting: per-held-out-collection tables, strata, collection probe, TCGA external, and the full radiology figure/table set of §6b (`paper --study pcr|receptor`) | `reporting/pooled.py`, `reporting/paper.py` | P4, P5 |
 | P7 | Campaign `configs/pooled/` (runs per §4) and `pipeline.sh` stage `pooled` after `targets` | `configs/pooled/*`, `pipeline.sh`, `tests/slurm/test_pipeline.sh` | P1–P6 |
 | P8 | Tests on synthetic multi-collection data (planted site effect, planted pCR signal inside one stratum), leakage tests, identity pins (Oncotype and targets ids unchanged) | `synthetic/pooled.py`, `tests/unit`, `tests/review`, `tests/e2e` | each task |
@@ -213,7 +219,7 @@ renumbering. The target journal is a user decision.
 | **Table 3** | Pre-specified primary comparison (fused vs receptor baseline on ISPY2, paired DeLong), then secondary comparisons with BH *q* | analysis plan §2, §4 |
 | **Table 4** | Within HR×HER2 strata: n, pCR rate, AUC of receptor-free image model and fused model per held-out collection | subtype confounding |
 | **Table 5** | Comparison with prior baseline-MRI pCR studies, marked internal vs cross-site (by hand, `lit-pcr-neoadjuvant.md`) | discussion |
-| ESM S1 | All models (R1, R1-mt, R2 variants, R2-seg, R3, R1-juno, single-collection training) vs R2, ΔAUC, FDR | secondary analyses |
+| ESM S1 | All models (R1, R1-mt, R2 variants, R2-seg, **R2-2D**, R3, R1-juno, **RAD, RAD+T0**, single-collection training) vs R2, ΔAUC, FDR | secondary analyses |
 | ESM S2 | Does pooling help? AUC of single-collection vs pooled training on each held-out collection (figure + table) | secondary |
 | ESM S3 | Data partitions: per LOCO fold and role (fit, calibration, selection, threshold, held-out) the n and events | CLAIM partitions |
 | ESM S4 | Segmentation: Dice per held-out collection (MRI-CORE zero-shot, fine-tuned, nnU-Net), by lesion size; QC counts | CLAIM ground truth / annotation |
@@ -238,6 +244,7 @@ Same structure, with these differences:
 | Table 2 | Per target and held-out collection: AUC (CI), Brier, calibration, sensitivity/specificity/PPV/NPV |
 | Table 3 | Primary hypothesis (TN on ISPY2 vs 0.5) and secondary comparisons (BH *q*), incl. comparison with Saha 2018 on Duke |
 | Table 4 | TCGA external test (all targets) and Duke grade 3 (internal CV) |
+| ESM (B) | S1 additionally lists AGE, AGE+R2, R2-2D and RAD per target |
 | Table 5 | Prior receptor/subtype MRI studies, internal vs external (by hand, `lit-receptor-subtype-grade.md`) |
 | ESM | as paper A (S1 models, S2 pooling, S3 partitions, S4 segmentation, S5 site probe, S6 sensitivity, S7 datasets, S8 model details, checklists) |
 
@@ -264,10 +271,12 @@ per stratum and true/false class, so cases are not cherry-picked).
 | TCGA selected DCE | 16 GB | – |
 | Segmentation S0 + S1 (4 LOCO + final) + S3 | < 5 GB | 30–60 |
 | R1 embeddings, all ≈ 2,150 studies × 3 phases | < 1 GB | 5–10 |
+| Pooled radiomics, ≈ 2,150 studies × 4 inputs | < 1 GB | – (CPU, ≈ 1–2 h per 100 studies per core) |
+| R2-2D, 3 LOCO folds + final, 5 seeds | cache ≈ 5 GB | 15–30 |
 | R1 / R1-mt / T0 / F, LOCO + internal, 5 seeds | – | CPU or < 5 |
 | R2 multi-task 3D, 3 LOCO folds + final, 5 seeds; G-init pilot; R2-seg | cache ≈ 20 GB | 90–170 |
 | R3 fine-tuned MRI-CORE (only if gate G-R3 passes) | – | 60–150 |
-| **Total** | ≈ 250 GB peak scratch | **≈ 130–230**, up to 380 with R3 (R2 primary adds G-init and R2-seg; within the approved order of magnitude) |
+| **Total** | ≈ 250 GB peak scratch | **≈ 145–260**, up to 410 with R3 (R2 primary adds G-init and R2-seg; R2-2D adds 15–30) |
 
 ## 8. Gates (pre-specified)
 

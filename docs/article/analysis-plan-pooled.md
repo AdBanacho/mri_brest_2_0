@@ -60,13 +60,17 @@ B:
 2. `hr_pos` (positive control), `her2_pos` (weak/negative control), `subtype4_hr` (macro AUC, one-vs-rest),
    `er_pos`/`pr_pos` where available, `grade3` (Duke internal CV only).
 3. Comparison with the published Duke hold-out (Saha 2018: TN 0.65, ER 0.65, HER2 0.50) on our Duke internal CV.
+4. **Clinical baseline:** AGE (penalised LR on age, the only clinical variable common to all collections) and the fused
+   AGE+R2 (`α·p_R2 + (1−α)·p_AGE`), each held-out collection: does the image add to age?
 
 Both:
 1. **Does pooling help?** R1 trained on the training collections vs R1 trained on a single collection (ISPY2-only
    applied to DUKE; Duke-only applied to ISPY2).
 2. **Model comparisons (each vs R2, paired DeLong):** R1 (frozen MRI-CORE features + LR; key secondary), R1-mt,
    the R2 initialisation not chosen by G-init, R2-seg (auxiliary segmentation head), R3 (fine-tuned MRI-CORE) and
-   R1-juno (frozen Juno features, only if its licence and pretraining data allow).
+   R1-juno (frozen Juno features, only if its licence and pretraining data allow), **R2-2D** (same network in 2D on the
+   largest-area mask slice and its neighbours: does 3D help?) and **RAD** (pooled PyRadiomics features from the lesion
+   mask, one fixed parameter file, penalised LR: deep learning vs radiomics). For A also **RAD+T0** vs T0.
 3. **Lesion location:** Duke with box crops instead of masks.
 4. **Phase selection:** by index (0–2) instead of by acquisition time.
 5. Calibration (intercept, slope), Brier and ΔBrier, sensitivity and specificity at the inner-CV threshold.
