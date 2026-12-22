@@ -35,6 +35,9 @@ import pandas as pd
 DEFAULT_BASE_URL = "https://services.cancerimagingarchive.net/nbia-api/services/v1"
 DUKE_COLLECTION = "Duke-Breast-Cancer-MRI"
 COMPLETE_MARKER = ".download.json"
+# Non-DICOM members NBIA adds to every series zip (seen 2026-12: a top-level LICENSE text file); extracted,
+# but not counted against ImageCount.
+NON_IMAGE_MEMBERS = frozenset({"LICENSE"})
 COHORTS = ("all", "outcome")
 METADATA_COLUMNS = {"Patient ID": "patient_id", "Study Instance UID": "study_id", "Series Instance UID": "series_uid"}
 MANIFEST_COLUMNS = ("study_uid", "series_uid", "patient_id", "modality", "series_description", "image_count",
@@ -160,7 +163,8 @@ def download_series(client: NbiaClient, series: Mapping[str, Any], dest_root: st
            "series_description": str(series.get("SeriesDescription", "")),
            "image_count": series.get("ImageCount", ""), "files": 0, "status": "", "error": ""}
     if is_complete(target) and not overwrite:
-        row["files"] = sum(1 for p in target.rglob("*") if p.is_file() and p.name != COMPLETE_MARKER)
+        row["files"] = sum(1 for p in target.rglob("*") if p.is_file() and p.name != COMPLETE_MARKER
+                           and p.name not in NON_IMAGE_MEMBERS)
         row["status"] = "skipped_existing"
         return row
     dest_root.mkdir(parents=True, exist_ok=True)
@@ -171,7 +175,7 @@ def download_series(client: NbiaClient, series: Mapping[str, Any], dest_root: st
             members = _safe_members(archive)
             for info in members:
                 archive.extract(info, tmp)
-        files = sum(1 for p in tmp.rglob("*") if p.is_file())
+        files = sum(1 for p in tmp.rglob("*") if p.is_file() and p.name not in NON_IMAGE_MEMBERS)
         expected = series.get("ImageCount")
         if expected not in (None, "") and int(expected) != files:
             raise ValueError(f"series {series_uid}: {files} files extracted, NBIA ImageCount={expected}")

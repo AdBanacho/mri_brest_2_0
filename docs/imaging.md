@@ -79,6 +79,49 @@ map to array axes `(0, 1, 2)`; stored half-open as `((c0,r0,s0),(c1+1,r1+1,s1+1)
   slice numbering have not been checked visually against real DICOM/NIfTI
   overlays (no reference series in this environment). Until verified, treat
   results with boxes as provisional; shape/affine checks cannot prove it.
+* **Data-owner convention vs ours (checked 2026-12-22).** The TCIA collection wiki
+  (https://wiki.cancerimagingarchive.net/x/IQNdC, an older revision; quoted in
+  `tests/unit/test_box_axis_convention.py`) says: values are start/end **row**, **column**,
+  **slice**; the slice number is the number after the hyphen in the DICOM file name read in
+  ascending order (`1-050.dcm` = slice 50, so **1-based**); and a series may start at its
+  *highest* slice, in which case a reader that puts the lowest slice first must use
+  Start = M − B + 1, End = M − A + 1. Our converter (like SimpleITK) puts the lowest position
+  first and the loader uses the workbook slices as **0-based** indices with **no flip**. Tested
+  end to end on synthetic DICOM (`test_box_axis_convention.py`):
+
+  | Check | Status |
+  |---|---|
+  | Start/End Row → DICOM pixel rows = array axis 1; Column → axis 0 | holds (X01; a swap is detected, X01b) |
+  | 1-based file numbers vs 0-based indices | **one-slice shift** (X02, strict xfail); the default `box_margin` 0.1 absorbs it (X03) |
+  | Series whose file 1 is the highest slice | **box lands on the wrong end of the volume** (X04, strict xfail) |
+  | 0- vs 1-based rows/columns | not stated by TCIA; legacy 0-based kept (a 1-voxel shift, absorbed by the margin) |
+
+  **Measured on real data (2026-12-22, mask geometry only).** `prepare-data mama-mia-box-check` compared
+  `Annotation_Boxes.xlsx` with the 291 MAMA-MIA expert Duke masks (`docs/datasets/mama-mia.md` §4):
+  * the boxes are **1-based on all three axes** (best fit: median 3D IoU 0.86, centre offset 0/0/0), so the
+    current loader is one voxel off on every axis (absorbed by the default margin);
+  * **28/291 series (25 GE, 3 Siemens; ≈ 10 %) start at their highest slice.** With the TCIA flip their median
+    slice IoU is 0.99, without it 0.16; all 12 boxes that share no slice with the expert mask are among them.
+    About 10 % of box-based crops in this subset are therefore on the wrong part of the volume;
+  * rows/columns follow DICOM pixel storage, as our converter does (confirms X01);
+  * `Breast-Cancer-MRI-filepath_filename-mapping.xlsx`: original and TCIA file numbers agree in all 773,126 rows and
+    every one of the 5,034 series is numbered 1..N.
+
+  Still to do on Helios: the same check against our own Duke NIfTI (`STAGE=box-check prepare_mama_mia.slurm`),
+  then the fix in `imaging/annotations.py` (subtract 1 on every axis; flip the slice range when the converter
+  sidecar lists file 1 at the highest position) and re-run of B06–B17. The strict xfails X02/X04 turn into
+  failures when the fix lands and must then be removed.
+
+  The converter sidecar (`_conversion/<uid>.json`, `files` in position order) already holds what a
+  fix needs: array index = position of file number *n* in that list. Before fixing, count the
+  affected series on the cluster with `docs/research/audit_box_slice_order.py DOWNLOAD_ROOT
+  Annotation_Boxes.xlsx` (headers only; reports file-number and InstanceNumber order per series,
+  the start-slice shift per boxed patient, and how many box ranges miss the TCIA range entirely).
+  A fix changes the crops of every box-based run (B06–B17), so their results must be re-run.
+* **Crop-only contract** (`tests/unit/test_box_crop_only.py`): with `box_mode=roi_crop` no voxel
+  outside box ± `ceil(box_margin · extent)` reaches the network (NaN-sentinel test over margins
+  0–1, up/down-sampling, boxes at the volume edge); the margin ring is really included; a study
+  without a box raises under the default `box_missing_policy=error`.
 
 ## 4b. Annotation boxes as a model input (`box_mode`)
 

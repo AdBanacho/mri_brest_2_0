@@ -294,6 +294,24 @@ MRI_BREAST_LEGACY_REPO=/path/to/mri_brest bash tests/slurm/test_grid.sh
 python -m pytest tests/unit/test_controller_bash.py tests/unit/test_controller_cli_parity.py
 ```
 
+## External cohorts: image download and conversion (added 2026-12-22; fake-Slurm tested, not yet run on Helios)
+
+Images of the external cohorts are fetched and converted **only on Helios**; the local PC holds only tables,
+series descriptions and masks (`data/external/<dataset>/MANIFEST.csv`). One CPU job script per dataset, same
+conventions as `run_mricore_embed.slurm` (scratch venv under a lock, `/net/...` paths only in the `.slurm` file):
+
+| Script | Stages | Details |
+|---|---|---|
+| `prepare_tcga_breast.slurm` | `submit`: manifest → download array → convert array → tables (91 patients, 16.1 GB) | `docs/datasets/tcga-breast-radiogenomics.md` §5.5 |
+| `prepare_ispy2.slurm` | `fetch` (login node), `submit [--dry-run]`: select → download array → convert array → tables; `SUBSET=pilot` (100 patients, 14.9 GB) or `full` (982 patients, 134.9 GB) | `docs/datasets/ispy2.md` §5 |
+| `prepare_mama_mia.slurm` | `STAGE=fetch` (login node, token in `$SYNAPSE`) → `convert` → `box-check` (Duke boxes vs expert masks) | `docs/datasets/mama-mia.md` §6 |
+
+* **Account/partition:** optional `ACCOUNT`/`PARTITION` (or `sbatch -A/-p`); empty = Slurm's default. Only the
+  GH200 grant is verified here and these jobs need no GPU, so pass the CPU grant Helios accepts.
+* **Internet:** run every fetch/manifest step on the login node. Outbound HTTPS from compute nodes is
+  unverified; if a download array fails with connection errors, run the (resumable) download on the login node.
+* Python commands behind the scripts: `python -m mribreast prepare-data {tcga-breast-*, ispy2-*, mama-mia-fetch|convert|box-check|summary}`.
+
 ## Differences from the reference controller
 
 * Python entry point `python -m mribreast <stage>` with **all** stage fields and

@@ -265,9 +265,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--overwrite", action="store_true", help="replace outputs made with different settings")
     p.set_defaults(func=_segment)
 
-    from mribreast.prepare import mricore_embed
+    from mribreast.prepare import ispy2, mricore_embed, tcga_breast
 
     mricore_embed.add_parser(sub)
+    # External cohorts (docs/datasets/): each module registers its own subcommands.
+    mama_mia.add_parser(sub)       # mama-mia-fetch | -convert | -box-check | -summary
+    ispy2.add_parser(sub)          # ispy2-select | -download | -convert | -tables
+    tcga_breast.add_parser(sub)    # tcga-breast-manifest | -download | -convert | -tables
     return parser
 
 
