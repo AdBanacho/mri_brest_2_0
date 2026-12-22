@@ -11,7 +11,7 @@ earlier, separate analysis.
 
 ## 1. Questions and endpoints
 
-| | Paper A | Paper B |
+| | Paper A (pCR) | Paper B (virtual biopsy) |
 |---|---|---|
 | Question | Does pre-treatment DCE-MRI add to receptor status for predicting pCR at a new site? | Does pre-treatment DCE-MRI predict triple-negative status at a new site? |
 | Label | `pcr_pooled`: ypT0/is ypN0. Duke derived from the workbook (codes 1, 3, 4 → pCR; 2 → no pCR; 5 → missing) | `tn_hr`: HR− and HER2−, from HR×HER2 (HR+ = ER+ or PR+; HER2 borderline → missing) |

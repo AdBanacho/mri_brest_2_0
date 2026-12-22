@@ -12,6 +12,21 @@ These are notes on writing up `mribreast` 2.0 as an **Original Article in Europe
 | [`analysis-plan.md`](analysis-plan.md) | **Pre-specified analysis plan (2026-12-07):** working title, RS ≤ 18, patient unit, B1 at α = 0.5, primary comparison B1 fused vs A1 clinical-only |
 | [`figures-and-tables.md`](figures-and-tables.md) | What `python -m mribreast paper` generates (Figure 1, 3, 4, Tables 1–4, ESM) and where each output goes in the manuscript |
 
+## Paper names
+
+Since the pooled pivot (2026-12-22, `docs/research/pooled-design.md`) there are two papers on one infrastructure. Use
+these short names in docs, commits and file names:
+
+| Short name | Paper | Question | Journal |
+|---|---|---|---|
+| **pCR paper** (paper A) | pooled pCR | Does pre-treatment DCE-MRI add to receptor status for predicting pCR at a new site? | Radiology: AI, then European Radiology ([`radiology-ai.md`](radiology-ai.md)) |
+| **Virtual biopsy** (paper B) | receptors and subtype | Can pre-treatment DCE-MRI predict receptor status and subtype (primary: triple-negative) at a new site, without tissue? | European Radiology ([`eur-radiol.md`](eur-radiol.md)) |
+
+"Virtual biopsy" is the preferred name for paper B (user, 2026-12-23). The term is used in the literature for
+image-based prediction of tissue-derived markers. Make clear that the aim is to complement a biopsy, not replace it.
+The Oncotype analysis is reported inside the virtual-biopsy paper as a pre-specified negative result
+(`docs/research/pooled-design.md` §6b).
+
 ## Open questions
 
 - External validation: which cohort (TCGA/TCIA research-version Oncotype, a temporal split of Duke, or a partner institution)? See `writing-guide.md` §1.
