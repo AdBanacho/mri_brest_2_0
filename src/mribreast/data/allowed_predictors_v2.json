@@ -21,7 +21,11 @@
       "morphology": {"prefixes": ["morphology_"]},
       "heterogeneity": {"prefixes": ["heterogeneity_"]},
       "density": {"columns": ["density_consensus", "density_ordinal_mean"]},
-      "mricore": {"prefixes": ["mricore_"]}
+      "mricore": {"prefixes": ["mricore_"]},
+      "radiomics_pooled": {
+        "prefixes": ["radiomics_"],
+        "note": "Pooled PyRadiomics features (task P5); the only group v2 adds to v1 at prediction_time=mri (no v1 column starts with radiomics_)"
+      }
     },
     "post_biopsy": {
       "clinical": {
@@ -43,9 +47,13 @@
       "density": {"columns": ["density_consensus", "density_ordinal_mean"]},
       "mricore": {"prefixes": ["mricore_"]},
       "pathology": {
-        "columns": ["pathology_er", "pathology_pr", "pathology_her2", "pathology_grade"],
+        "columns": ["pathology_er", "pathology_pr", "pathology_her2", "pathology_grade", "pathology_hr"],
         "exempt_from_forbidden": true,
-        "note": "Core-biopsy receptors and Nottingham grade, known before surgery and before the Oncotype assay (clinico-pathological comparator, Magee-style). Exempt from the forbidden tokens er/pr/her2/grade by exact name only."
+        "note": "Core-biopsy receptors and Nottingham grade, known before surgery and before the Oncotype assay (clinico-pathological comparator, Magee-style). Exempt from the forbidden tokens er/pr/her2/grade by exact name only. pathology_hr (ER+ or PR+) is the receptor column common to every pooled collection."
+      },
+      "radiomics_pooled": {
+        "prefixes": ["radiomics_"],
+        "note": "Pooled PyRadiomics features from the lesion mask (pooled design section 4, task P5): image-derived, allowed for every target at post_biopsy"
       }
     }
   },
@@ -54,7 +62,15 @@
     "node": {"forbid": ["suspicious_lymph_nodes"], "note": "node_pos: the MRI node read is the target's proxy"},
     "age_control": {"forbid": ["age_at_diagnosis_years", "menopause"], "note": "age_ge50, postmeno, rs_age"},
     "post_biopsy": {"forbid": [], "note": "pcr_duke (and later survival): pathology group allowed at prediction_time=post_biopsy"},
-    "size_control": {"forbid": ["multicentric_multifocal"], "note": "t_stage_2plus, multifocal"}
+    "size_control": {"forbid": ["multicentric_multifocal"], "note": "t_stage_2plus, multifocal"},
+    "pooled": {
+      "forbid": ["collection", "collection_group", "cohort_role", "source", "source_patient_id", "image_root",
+                 "mask_manifest", "phases_available", "timepoint", "manufacturer", "scanner", "scanner_ge",
+                 "field_strength", "plane", "acquisition_plane", "vendor", "site", "pathology_grade"],
+      "receptor_predictors": ["pathology_hr", "pathology_her2", "pathology_er", "pathology_pr"],
+      "receptors_allowed_for_families": ["nat"],
+      "note": "Cohort profile cohort_profile=pooled (docs/research/pooled-design.md section 4), applied on top of the target's own profile: collection, scanner, field strength, plane and the other site/provenance columns are never predictors; grade exists in Duke only (its missingness would encode the collection); receptors (HR, HER2, ER/PR where present) and age are allowed for pCR (target family nat, prediction_time=post_biopsy); for receptor targets only age and image or radiomics features (group radiomics_pooled), nothing receptor-related"
+    }
   },
   "forbidden": {
     "exact": ["oncotype_score", "label", "patient_id", "study_id", "series_uids", "oncotypecategory", "target_value",

@@ -69,6 +69,8 @@ def required_inputs(cfg: Mapping[str, Any]) -> list[str]:
             keys.append("annotation_boxes_file")
         if cfg["mask_provider"] == "local_files":
             keys.append("mask_manifest_file")
+    if cfg.get("cohort_profile", "duke") == "pooled":
+        keys += [k for k in schema.POOLED_PATH_FIELDS if cfg.get(k)]
     if "tabular" in branches:
         groups = set(cfg["feature_groups"])
         if groups & {"kinetic", "morphology", "heterogeneity"}:
@@ -90,6 +92,14 @@ def _input_fingerprints(cfg: Mapping[str, Any]) -> dict[str, str]:
 
 # ----------------------------------------------------------------------------- assembly
 def build_cohort(cfg: Mapping[str, Any]):
+    if cfg.get("cohort_profile", "duke") == "pooled":
+        # docs/research/pooled-design.md section 2: Duke + MAMA-MIA collections (+ TCIA I-SPY2) + TCGA external test
+        from mribreast.data.pooled import PooledCohortError, PooledCohortSource, drop_external_test
+
+        try:
+            return drop_external_test(PooledCohortSource(cfg).load(cfg), cfg)
+        except PooledCohortError as exc:
+            raise schema.ConfigError(str(exc)) from exc
     from mribreast.data.duke import DukeCohortSource
 
     return DukeCohortSource(cfg).load(cfg)

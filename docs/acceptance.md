@@ -353,6 +353,33 @@ columns differ; every other table and the returned studies/patients are identica
 as a whole; both must be re-run. **Not verified:** the header patterns and codings on the real workbook (G0
 inventory), any count of the real cohort, anything on Helios, the GPU-hour estimate (scaled from B1, not measured).
 
+## 4o. Pooled cohort source, P1 (executed 2026-12-23, local PC, synthetic tables only)
+
+`data/pooled.py` (`PooledCohortSource`, `cohort_profile=pooled`) builds one table from our Duke source, the MAMA-MIA
+collections ISPY1, ISPY2 and NACT (MAMA-MIA DUKE rows are never used) and TCIA I-SPY2/ACRIN-6698, deduplicated by
+canonical patient key. TCGA rows are flagged `cohort_role=external_test`. `cli.build_cohort` drops them until a split
+that honours roles exists (P4). The contracts gain the optional `collection`, `collection_group` and `cohort_role`
+(`CohortTable.default_collection`). New registry targets: `pcr_pooled`, `pcr_pooled_strict`, `tn_hr`, `subtype4_hr`.
+New v2 policy profile: `pooled`.
+
+Verified:
+
+* `tests/unit/test_data_pooled.py` (39 tests) and `tests/review/test_review_pooled_leakage.py` (22 tests) pass. They
+  cover unique canonical keys (TC-P-01), deduplication, label harmonisation per collection, the Duke ypT0/is vs ypT0
+  flip on a synthetic workbook, TCGA never appearing in a split plan, and no collection or site column in any
+  predictor matrix.
+* All identity pins are unchanged: `test_identity_stability`, `test_targets::test_pinned_target_ids`,
+  `test_controller_cli_parity` and `test_argv.sh`.
+* A regression set of 253 targeted tests passes.
+
+Open limits:
+
+* Nothing has run on real Duke, MAMA-MIA, I-SPY2 or TCGA tables. The canonical-key patterns for real ISPY1/NACT ids,
+  the Duke pCR coding text and the 12-case flip count are checked only against the design docs and synthetic data.
+* The image branch still reads a single `image_root` and mask manifest (P5).
+* The pooled predictors are age, HR and HER2 only. ER and PR are left out because ISPY2 lacks them, so their
+  missingness would encode the collection.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

@@ -193,8 +193,26 @@ def policy_from_cfg(cfg: Mapping[str, Any]) -> PredictorPolicy:
     return load_policy(cfg.get("allowed_predictors_file") or None, packaged=packaged)
 
 
+POOLED_PROFILE = "pooled"
+
+
+def pooled_forbidden(policy: PredictorPolicy, target_family: str) -> tuple[str, ...]:
+    """Columns the cohort profile ``pooled`` removes for a target of ``target_family``: its ``forbid`` list (collection,
+    scanner, field strength, plane, provenance columns ...) plus its ``receptor_predictors`` unless the family is in
+    ``receptors_allowed_for_families`` (pCR: receptors allowed; receptor targets: nothing receptor-related)."""
+    spec = (policy.raw.get("profiles") or {}).get(POOLED_PROFILE)
+    if spec is None:
+        raise PredictorPolicyError(f"policy {policy.policy_id} v{policy.version} ({policy.source}) has no profile "
+                                   f"'{POOLED_PROFILE}' (cohort_profile=pooled needs allowed_predictors_v2.json)")
+    out = list(spec.get("forbid", ()))
+    if target_family not in set(spec.get("receptors_allowed_for_families", ())):
+        out += list(spec.get("receptor_predictors", ()))
+    return tuple(dict.fromkeys(out))
+
+
 def target_forbidden(policy: PredictorPolicy, cfg: Mapping[str, Any]) -> tuple[str, ...]:
-    """Predictor columns never allowed for ``cfg``'s target: its policy profile + everything derived from its sources.
+    """Predictor columns never allowed for ``cfg``'s target: its policy profile + everything derived from its sources
+    (+ the cohort profile ``pooled`` when ``cohort_profile=pooled``).
 
     The default (Oncotype) target adds nothing: ``oncotype_score`` is already forbidden by name in every policy."""
     from mribreast.data.targets import get_target
@@ -202,7 +220,8 @@ def target_forbidden(policy: PredictorPolicy, cfg: Mapping[str, Any]) -> tuple[s
     spec = get_target(cfg.get("target", "oncotype"))
     if spec.is_default:
         return ()
-    return tuple(dict.fromkeys([*policy.profile_forbidden(spec.profile), *spec.source_predictors()]))
+    pooled = pooled_forbidden(policy, spec.family) if cfg.get("cohort_profile", "duke") == POOLED_PROFILE else ()
+    return tuple(dict.fromkeys([*policy.profile_forbidden(spec.profile), *spec.source_predictors(), *pooled]))
 
 
 def check_cfg(policy: PredictorPolicy, columns: Iterable[str], cfg: Mapping[str, Any]) -> dict[str, str]:

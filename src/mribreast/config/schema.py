@@ -260,6 +260,7 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
             f"and the Oncotype comparators; target={target} has profile {spec.profile}")
     if "pathology" in cfg["feature_groups"] and "tabular" in cfg["branches"] and cfg["prediction_time"] != "post_biopsy":
         bad("feature group pathology (ER/PR/HER2/grade) is known only after biopsy: it needs prediction_time=post_biopsy")
+    _validate_pooled(cfg, spec, bad)
     if cfg["profile"] == "duke_legacy_3d":
         if cfg["image_dim"] != "3d" or cfg["image_source"] != "nifti":
             bad("profile duke_legacy_3d requires image_dim=3d and image_source=nifti (use profile=general for 2D)")
@@ -356,6 +357,38 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
                     "box_mode=none model (mask_mode models use the cohort's masks_manifest.csv)")
 
 
+def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec", bad) -> None:
+    """cohort_profile=pooled rules (data/pooled.py, docs/research/pooled-design.md sections 2 and 4)."""
+    pooled = cfg.get("cohort_profile", "duke") == "pooled"
+    given = [k for k in POOLED_PATH_FIELDS if cfg.get(k)]
+    if not pooled:
+        if given:
+            bad(f"{', '.join(given)} only apply to cohort_profile=pooled (they would be ignored)")
+        return
+    if spec.is_default:
+        bad("cohort_profile=pooled needs a registry target (Oncotype exists in Duke only), e.g. target=pcr_pooled or "
+            "tn_hr")
+    if not spec.external:
+        bad(f"target={spec.key} has no harmonised definition outside Duke (targets.tsv column external); it cannot be "
+            "labelled in a pooled cohort")
+    if not (cfg.get("mama_mia_cohort_file") or cfg.get("ispy2_cohort_file")):
+        bad("cohort_profile=pooled needs mama_mia_cohort_file and/or ispy2_cohort_file (otherwise it is the Duke "
+            "cohort)")
+    if cfg["split_scheme"] == "master":
+        bad("split_scheme=master is the Duke master table; it does not cover the pooled collections")
+    if cfg["box_mode"] != "none" or cfg["use_annotation_boxes"]:
+        bad("Duke annotation boxes exist for Duke only: cohort_profile=pooled needs box_mode=none and "
+            "use_annotation_boxes=false (use masks for every collection)")
+    if "tabular" in cfg["branches"]:
+        other = [g for g in cfg["feature_groups"] if g not in POOLED_FEATURE_GROUPS]
+        if other:
+            bad(f"cohort_profile=pooled builds only the feature groups {POOLED_FEATURE_GROUPS} for every collection "
+                f"(age; HR and HER2); not {other}")
+    if cfg.get("external_cohort_file"):
+        bad("external_cohort_file applies a Duke training; pooled runs keep TCGA as cohort_role=external_test "
+            "(tcga_cohort_file)")
+
+
 def num_classes(cfg: Mapping[str, Any]) -> int:
     target = cfg.get("target", target_registry.DEFAULT_TARGET)
     if target != target_registry.DEFAULT_TARGET:
@@ -388,7 +421,12 @@ def _digest(payload: Mapping[str, Any]) -> str:
 BOX_IDENTITY_FIELDS = ("box_mode", "box_margin", "box_local_size", "dual_stream_embed_dim", "box_missing_policy")
 #: multi-target fields: part of train_id only when they differ from their default, so every train_id from before
 #: them (target=oncotype, split_scheme=per_run) is unchanged (docs/architecture.md section 3)
-DEFAULT_OMITTED_IDENTITY_FIELDS = ("target", "split_scheme")
+DEFAULT_OMITTED_IDENTITY_FIELDS = ("target", "split_scheme", "cohort_profile")
+#: pooled cohort inputs (data/pooled.py): part of train_id only when cohort_profile=pooled, so every Duke train_id
+#: (where these paths are empty) is unchanged
+POOLED_PATH_FIELDS = ("mama_mia_cohort_file", "ispy2_cohort_file", "tcga_cohort_file")
+#: tabular feature groups a pooled cohort can build for every collection (age; HR and HER2)
+POOLED_FEATURE_GROUPS = ("clinical", "pathology")
 
 
 def train_identity(cfg: Mapping[str, Any], input_fingerprints: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -400,6 +438,8 @@ def train_identity(cfg: Mapping[str, Any], input_fingerprints: Mapping[str, str]
         if f.key == "box_convention" and (cfg.get("box_convention", "legacy") == "legacy" or not (
                 cfg.get("use_annotation_boxes") or cfg.get("box_mode", "none") != "none")):
             continue   # boxes read the corrected way get new train_ids; legacy reading reproduces v1 ids exactly
+        if f.key in POOLED_PATH_FIELDS and cfg.get("cohort_profile", "duke") != "pooled":
+            continue   # pooled inputs only enter the identity of pooled runs
         if f.key in DEFAULT_OMITTED_IDENTITY_FIELDS and format_value(f, cfg.get(f.key, f.default)) == f.default:
             continue   # default target / split: the identity is exactly the one from before these fields
         if f.section == "train" and f.identity:

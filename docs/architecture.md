@@ -11,7 +11,7 @@ coordinator (owner of `config/`, `contracts.py`, `artifacts/`, `reporting/metric
 | `mribreast.config` | `fields.tsv` (single field registry shared with Bash), typed parsing, combination rules, `train_id`/`eval_id` | — |
 | `mribreast.contracts` | Typed columns, `LabelDefinition`, `Geometry`, `ImageKey`, `MaskRecord`, Protocols: `CohortSource`, `MaskProvider`, `BranchTrainer`, `FittedPredictor` | numpy, pandas |
 | `mribreast.artifacts` | Fingerprints, code/env versions, atomic files/directories, `COMPLETE` flags | stdlib |
-| `mribreast.data` | Duke sources (clinical workbook, NBIA metadata digest, imaging features, density), cohort building (`duke_legacy_3d`, `general`), label encoding, allowed-predictor policy, 2D image manifest reader; `ExternalCohortSource` for harmonised external `cohort.csv` files (`data/external.py`) | contracts |
+| `mribreast.data` | Duke sources (clinical workbook, NBIA metadata digest, imaging features, density), cohort building (`duke_legacy_3d`, `general`), label encoding, allowed-predictor policy, 2D image manifest reader; `ExternalCohortSource` for harmonised external `cohort.csv` files (`data/external.py`); `PooledCohortSource` for `cohort_profile=pooled` (Duke + MAMA-MIA ISPY1/ISPY2/NACT + TCIA I-SPY2 + TCGA external test, `data/pooled.py`) | contracts |
 | `mribreast.tabular` | Preprocessor (median+standardise / mode+one-hot ignore-unknown), LASSO selector, XGBoost / sklearn MLP factories, `TabularBranch` (`BranchTrainer`) | data, contracts |
 | `mribreast.imaging` | Geometry, NIfTI loading, resize/pad, intensity normalisation, subtraction, deterministic cache (locks + atomic publish), annotation boxes, 2D slicing, joint image–mask transforms, datasets, header geometry/orientation audit of external cohorts (`imaging/external_audit.py`) | contracts, artifacts |
 | `mribreast.imaging.masks` | `MaskProvider` implementations (local files 2D/NIfTI, synthetic), mask policies (`none/roi_crop/mask_channel/foreground_only`), audits, preview | contracts |
@@ -102,11 +102,31 @@ selector and must be left at its default for any other target (`schema.validate_
 `src/mribreast/data/targets.tsv` + `mribreast.data.targets` (docs/data-and-tabular.md §9); `fields.tsv` lists every
 registered key as a choice of `target`, planned targets are rejected with their reason.
 
+**Pooled cohort (2026-12-22, task P1).** `cohort_profile` (default `duke`) is in `DEFAULT_OMITTED_IDENTITY_FIELDS`,
+and the pooled inputs `mama_mia_cohort_file`, `ispy2_cohort_file`, `tcga_cohort_file` (`schema.POOLED_PATH_FIELDS`)
+enter the train identity only when `cohort_profile=pooled` (then by content fingerprint, like every input path).
+Every existing `train_id`/`eval_id` is unchanged (`test_identity_stability.py`, `test_targets.py::test_pinned_target_ids`
+re-run). `validate_combinations` rejects pooled paths without `cohort_profile=pooled`, a pooled run without a
+registry target that has an `external` rule, without `mama_mia_cohort_file`/`ispy2_cohort_file`, with
+`split_scheme=master`, Duke boxes, feature groups other than `clinical,pathology`, or `external_cohort_file`.
+`cli.build_cohort` builds `PooledCohortSource` for `cohort_profile=pooled` and removes `cohort_role=external_test`
+rows unless the split scheme honours that column (`pooled.SPLITS_HONOURING_COHORT_ROLE`, empty until task P4).
+
 ## 4. Data schemas
 
 Cohort (`cohort.csv`, one row per study): `patient_id, study_id, label,
 series_uids` (`|`-joined, ordered phases) + tabular columns. `oncotype_score`
 is used only for label and eligibility and is never written as a predictor.
+
+Multi-collection cohorts (contracts `COLLECTION`, `COLLECTION_GROUP`, `COHORT_ROLE`; optional columns). A pooled
+cohort adds `collection` (`DUKE|ISPY1|ISPY2|NACT|TCGA`), `collection_group` (leave-collection-out unit: ISPY1 and
+NACT are `UCSF_SAGITTAL`), `cohort_role` (`development|external_test`; TCGA = `external_test`: never fit, selection,
+threshold, calibration or outer_eval), and bookkeeping `source, source_patient_id, image_root, mask_manifest,
+phases_available`. `patient_id` is the canonical TCIA key (`Breast_MRI_<nnn>`, `ISPY2_<research id>`,
+`ISPY1_<id>`, `NACT_<id>`, 12-character TCGA barcode), unique to one collection (TC-P-01). None of these columns is
+ever a predictor. `CohortTable.collections()` / `cohort_roles()` return the column, or `default_collection`
+(`DUKE`; `EXTERNAL` for `ExternalCohortSource`) / `development` for frames without it, so the Duke frame, its
+`cohort.csv` and all ids are unchanged.
 
 Split manifest (`split_manifest.csv`): `fold, patient_id, study_id, label,
 role` with `role ∈ {fit, calibration, selection, threshold, outer_eval}` and

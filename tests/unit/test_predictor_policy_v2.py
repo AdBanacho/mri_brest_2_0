@@ -35,7 +35,10 @@ def test_oncotype_keeps_policy_v1():
 def test_v2_mri_time_matches_v1():
     v1, v2 = load_policy(), policy_from_cfg(_cfg(target="grade3"))
     assert v2.version.startswith("2.")
-    assert v1.prediction_times["mri"] == v2.prediction_times["mri"]      # same rules (notes may differ)
+    # same rules (notes may differ); v2 adds only the pooled radiomics group (prefix radiomics_, no v1 column has it)
+    extra = set(v2.prediction_times["mri"]) - set(v1.prediction_times["mri"])
+    assert extra == {"radiomics_pooled"}
+    assert {k: v for k, v in v2.prediction_times["mri"].items() if k not in extra} == v1.prediction_times["mri"]
     assert set(v1.raw["forbidden"]["exact"]) <= set(v2.raw["forbidden"]["exact"])
     assert set(v1.raw["forbidden"]["tokens"]) <= set(v2.raw["forbidden"]["tokens"])
 

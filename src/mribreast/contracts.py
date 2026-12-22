@@ -27,6 +27,14 @@ LABEL = "label"                # int 0..C-1
 ONCOTYPE_SCORE = "oncotype_score"  # used ONLY to build LABEL and eligibility; never a predictor
 SERIES_UIDS = "series_uids"    # tuple[str, ...] ordered phases (pre, post1, ...)
 COHORT_REQUIRED_COLUMNS = (PATIENT_ID, STUDY_ID, LABEL, SERIES_UIDS)
+# Multi-collection cohorts (pooled design, docs/research/pooled-design.md section 2). Optional columns: a
+# single-collection cohort (Duke, one external cohort.csv) need not carry them; CohortTable.collections() then
+# returns CohortTable.default_collection for every row, so existing frames, manifests and ids are unchanged.
+COLLECTION = "collection"              # canonical collection (DUKE, ISPY1, ISPY2, NACT, TCGA); never a predictor
+COLLECTION_GROUP = "collection_group"  # held-out unit for leave-collection-out (ISPY1 + NACT -> UCSF_SAGITTAL)
+COHORT_ROLE = "cohort_role"            # development | external_test; never a predictor
+COHORT_ROLES = ("development", "external_test")
+# external_test rows (TCGA) are an untouched external test: never fit/selection/threshold/calibration/outer_eval
 
 # Image-level key (2D): one row per image/slice
 SERIES_ID = "series_id"
@@ -152,6 +160,19 @@ class CohortTable:
     label: LabelDefinition
     audit: pd.DataFrame = field(default_factory=pd.DataFrame)  # per-study inclusion/exclusion reasons
     notes: list[str] = field(default_factory=list)
+    default_collection: str = "DUKE"         # collection of every row when the frame has no COLLECTION column
+
+    def collections(self) -> pd.Series:
+        """Per-row collection, row-aligned to ``frame``: the COLLECTION column, else ``default_collection``."""
+        if COLLECTION in self.frame.columns:
+            return self.frame[COLLECTION].astype(str)
+        return pd.Series(self.default_collection, index=self.frame.index, dtype=object)
+
+    def cohort_roles(self) -> pd.Series:
+        """Per-row COHORT_ROLE: the column when present, else ``development`` for every row."""
+        if COHORT_ROLE in self.frame.columns:
+            return self.frame[COHORT_ROLE].astype(str)
+        return pd.Series("development", index=self.frame.index, dtype=object)
 
 
 # --------------------------------------------------------------------------

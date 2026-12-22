@@ -405,13 +405,77 @@ def enc_pcr_duke(table: SourceTable) -> pd.DataFrame:
     return _result(table, label, label, _reason_missing(table, "pcr_response", label.isna()))
 
 
+#: Duke "Pathologic response to neoadjuvant therapy" categories (by coding text, never by an assumed code number)
+PCR_CATEGORIES = ("complete", "not_complete", "dcis_only", "lcis_only", "unavailable")
+
+
+def _pcr_category(table: SourceTable) -> pd.Series:
+    """Per patient: one of :data:`PCR_CATEGORIES` or None (blank). The coding row must name complete, not complete,
+    DCIS only and LCIS only, so the pooled definitions never guess what a code means."""
+    coding = table.codings.get("pcr_response", {})
+    texts = " | ".join(coding.values()).lower()
+    if coding and not all(re.search(p, texts) for p in (r"not complete", r"(^|\| )complete", r"dcis", r"lcis")):
+        raise TargetError(f"pathologic response column ({table.letters.get('pcr_response')} "
+                          f"'{table.headers.get('pcr_response')}') coding {coding} does not name complete / not "
+                          "complete / DCIS only / LCIS only; the pooled pCR definitions are not guessed")
+    text = _code_text(table, "pcr_response")
+    out = pd.Series(None, index=text.index, dtype=object)
+    out[_match(text, r"unavailable|unknown|n/?a\b")] = "unavailable"
+    out[_match(text, r"lcis")] = "lcis_only"
+    out[_match(text, r"dcis")] = "dcis_only"
+    out[_match(text, r"^\s*complete")] = "complete"
+    out[_match(text, r"not complete")] = "not_complete"
+    return out
+
+
+def _enc_pcr_pooled(strict: bool) -> Callable[[SourceTable], pd.DataFrame]:
+    """pooled design 2.2: ypT0/is (DCIS / LCIS only count as pCR) or, ``strict``, ypT0 (in-situ residual = no pCR)."""
+    def encode(table: SourceTable) -> pd.DataFrame:
+        category = _pcr_category(table)
+        label = pd.Series(np.nan, index=category.index)
+        label[category == "complete"] = 1.0
+        label[category == "not_complete"] = 0.0
+        label[category.isin(["dcis_only", "lcis_only"])] = 0.0 if strict else 1.0
+        return _result(table, _numeric(table.frame["pcr_response"]), label,
+                       _reason_missing(table, "pcr_response", label.isna()))
+    return encode
+
+
+def _hr_her2(table: SourceTable) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """(HR, HER2, reason): HR+ = ER+ or PR+, HR- = ER- and PR-; HER2 borderline -> NaN."""
+    er, pr, her2 = _receptors(table)
+    hr = pd.Series(np.nan, index=er.index)
+    hr[(er == 1) | (pr == 1)] = 1.0
+    hr[(er == 0) & (pr == 0)] = 0.0
+    reason = _first_reason(table, ("er", "pr"), (er, pr)).where(hr.isna(), "")
+    reason = reason.where(reason != "", _reason_missing(table, "her2", her2.isna()))
+    return hr, her2, reason
+
+
+def enc_tn_hr(table: SourceTable) -> pd.DataFrame:
+    hr, her2, reason = _hr_her2(table)
+    label = ((hr == 0) & (her2 == 0)).astype(float).where(hr.notna() & her2.notna())
+    return _result(table, label, label, reason)
+
+
+def enc_subtype4_hr(table: SourceTable) -> pd.DataFrame:
+    hr, her2, reason = _hr_her2(table)
+    label = pd.Series(np.nan, index=hr.index)
+    label[(hr == 1) & (her2 == 0)] = 0.0
+    label[(hr == 1) & (her2 == 1)] = 1.0
+    label[(hr == 0) & (her2 == 1)] = 2.0
+    label[(hr == 0) & (her2 == 0)] = 3.0
+    return _result(table, label, label, reason)
+
+
 ENCODERS: dict[str, Callable[[SourceTable], pd.DataFrame]] = {
     "er_pos": _enc_receptor("er"), "pr_pos": _enc_receptor("pr"), "her2_pos": _enc_receptor("her2"),
     "hr_pos": enc_hr_pos, "triple_negative": enc_triple_negative, "luminal_a": enc_luminal_a,
     "subtype4": enc_subtype4, "grade3": enc_grade3, "grade3_vs_1": enc_grade3_vs_1, "node_pos": enc_node_pos,
     "t_stage_2plus": enc_t_stage_2plus, "multifocal": enc_multifocal, "age_ge50": enc_age_ge50,
     "postmeno": enc_postmeno, "scanner_ge": enc_scanner_ge, "rs25_erpos": enc_rs25_erpos, "rs_age": enc_rs_age,
-    "pcr_duke": enc_pcr_duke,
+    "pcr_duke": enc_pcr_duke, "pcr_pooled": _enc_pcr_pooled(strict=False),
+    "pcr_pooled_strict": _enc_pcr_pooled(strict=True), "tn_hr": enc_tn_hr, "subtype4_hr": enc_subtype4_hr,
 }
 
 
@@ -542,6 +606,20 @@ def pathology_features(path: str | Path, *, raw: pd.DataFrame | None = None,
     return out, columns, dropped
 
 
+#: harmonised pooled predictors (data/pooled.py): column -> how Duke derives it from the workbook
+POOLED_DUKE_PREDICTORS = {"age_at_diagnosis_years": "date_of_birth", "pathology_hr": "er|pr", "pathology_her2": "her2"}
+
+
+def pooled_duke_features(path: str | Path, *, raw: pd.DataFrame | None = None) -> pd.DataFrame:
+    """``patient_id`` + the pooled predictors of Duke patients: age (years), HR (ER+ or PR+ -> 1, ER- and PR- -> 0)
+    and HER2 (borderline -> NaN), coded like the harmonised external columns ``age``, ``hr_pos``, ``her2``."""
+    table = read_sources(path, ("date_of_birth", "er", "pr", "her2"), raw=raw, purpose="cohort_profile=pooled")
+    hr, her2, _ = _hr_her2(table)
+    return pd.DataFrame({"patient_id": table.frame["patient_id"].to_numpy(),
+                         "age_at_diagnosis_years": _age(table).to_numpy(),
+                         "pathology_hr": hr.to_numpy(), "pathology_her2": her2.to_numpy()})
+
+
 # ----------------------------------------------------------------------------------------------- master split strata
 MASTER_STRATA_SOURCES = ("er", "nottingham_grade", "oncotype_score")
 
@@ -556,6 +634,20 @@ def master_strata(path: str | Path, *, raw: pd.DataFrame | None = None) -> pd.Da
 
 
 # ----------------------------------------------------------------------------------------------- external cohorts
+def external_hr(frame: pd.DataFrame) -> pd.Series:
+    """HR status of harmonised external rows: ``hr_pos`` when coded 0/1, else from ``er``/``pr`` (ER+ or PR+ -> 1,
+    ER- and PR- -> 0), else NaN. MAMA-MIA ISPY2 has HR only; TCGA/ISPY1/NACT carry ER and PR as well."""
+    def num(column: str) -> pd.Series:
+        values = pd.to_numeric(frame[column], errors="coerce") if column in frame else pd.Series(np.nan, index=frame.index)
+        return values.where(values.isin([0, 1]))
+
+    hr, er, pr = num("hr_pos"), num("er"), num("pr")
+    derived = pd.Series(np.nan, index=frame.index)
+    derived[(er == 1) | (pr == 1)] = 1.0
+    derived[(er == 0) & (pr == 0)] = 0.0
+    return hr.where(hr.notna(), derived)
+
+
 def external_labels(spec: TargetSpec, frame: pd.DataFrame) -> pd.Series | None:
     """Labels of ``spec`` from harmonised external columns (docs/datasets/external-contract.md), NaN = unknown.
 
@@ -577,6 +669,16 @@ def external_labels(spec: TargetSpec, frame: pd.DataFrame) -> pd.Series | None:
     if rule in ("er", "pr", "her2", "hr_pos", "pcr"):
         values = num(rule)
         return values.where(values.isin([0, 1]))
+    if rule in ("tn_hr", "subtype4_hr"):
+        hr, her2 = external_hr(frame), num("her2").where(num("her2").isin([0, 1]))
+        if rule == "tn_hr":
+            return ((hr == 0) & (her2 == 0)).astype(float).where(hr.notna() & her2.notna())
+        out = pd.Series(np.nan, index=frame.index)
+        out[(hr == 1) & (her2 == 0)] = 0.0
+        out[(hr == 1) & (her2 == 1)] = 1.0
+        out[(hr == 0) & (her2 == 1)] = 2.0
+        out[(hr == 0) & (her2 == 0)] = 3.0
+        return out
     if rule == "grade==3":
         grade = num("grade")
         return (grade == 3).astype(float).where(grade.isin([1, 2, 3]))
@@ -601,4 +703,5 @@ def external_labels(spec: TargetSpec, frame: pd.DataFrame) -> pd.Series | None:
 
 __all__ = ["DEFAULT_TARGET", "REGISTRY", "SOURCE_COLUMNS", "TargetError", "TargetSpec", "SourceTable", "get_target",
            "require_active", "load_registry", "parse_coding", "read_sources", "target_labels", "PATHOLOGY_PREDICTORS", "pathology_features", "master_strata", "external_labels",
-           "ENCODERS"]
+           "external_hr", "ENCODERS", "PCR_CATEGORIES",
+           "POOLED_DUKE_PREDICTORS", "pooled_duke_features"]

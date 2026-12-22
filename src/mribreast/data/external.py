@@ -207,7 +207,8 @@ class ExternalCohortSource:
         if (ONCOTYPE_SCORE in raw) and raw[ONCOTYPE_SCORE].map(lambda v: not _blank(v)).any():
             notes.append("oncotype_score present in cohort.csv: dropped (never a predictor, not used externally)")
         return CohortTable(frame=kept, continuous_columns=[], categorical_columns=[], label=label_def,
-                           audit=pd.DataFrame(audit, columns=list(AUDIT_FRAME_COLUMNS)), notes=notes)
+                           audit=pd.DataFrame(audit, columns=list(AUDIT_FRAME_COLUMNS)), notes=notes,
+                           default_collection="EXTERNAL")
 
 
 __all__ = ["ExternalCohortSource", "ExternalCohortError", "ExternalLayout", "external_layout", "read_cohort_csv",

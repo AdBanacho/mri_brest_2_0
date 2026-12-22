@@ -326,7 +326,8 @@ The registry is `src/mribreast/data/targets.tsv` (one row per target: `status` a
 `role` primary/secondary/exploratory/control+/control-/sanity/confound, `classes`, `sources`, `rule`, `eligibility`,
 policy `profile`, harmonised `external` column, design id, note); `targets.py` holds the source columns and one
 encoder per rule. Planned rows (ordinal grade, mitotic/nuclear score, histology, Ki-67, node burden, continuous RS,
-survival, pooled pCR) say why they are not implemented and are rejected by `validate_combinations`.
+survival) say why they are not implemented and are rejected by `validate_combinations`. The pooled targets
+(`pcr_pooled`, `pcr_pooled_strict`, `tn_hr`, `subtype4_hr`) are active since task P1 (§10).
 
 * **Columns by header text, never by letter.** `SOURCE_COLUMNS` maps each source (ER, PR, HER2, Oncotype score,
   Nottingham grade, staging T/N, multifocal, date of birth, menopause, manufacturer, pathologic response to NAT) to a
@@ -340,8 +341,9 @@ survival, pooled pCR) say why they are not implemented and are rejected by `vali
   Selection of studies, phases and the final clinical join is the same code path as for Oncotype.
 * **Predictor policy v2** (`allowed_predictors_v2.json`, `duke_multitarget_allowed_predictors` 2.0), used for every
   non-Oncotype target and for `prediction_time=post_biopsy`; Oncotype at `mri` keeps v1 (byte-identical behaviour).
-  `mri` groups are those of v1. `post_biopsy` adds group `pathology` (`pathology_er/pr/her2/grade`, exempt from the
-  forbidden tokens only there). Profiles forbid extra columns: `node` (`suspicious_lymph_nodes`), `age_control`
+  `mri` groups are those of v1 plus `radiomics_pooled` (prefix `radiomics_`, §10). `post_biopsy` adds group
+  `pathology` (`pathology_er/pr/her2/grade`, and `pathology_hr` for pooled cohorts; exempt from the forbidden tokens
+  only there). Profiles forbid extra columns: `node` (`suspicious_lymph_nodes`), `age_control`
   (age, menopause), `size_control` (`multicentric_multifocal`), `post_biopsy`/`default` nothing. On top, every
   predictor derived from the target's own sources is forbidden (`target_forbidden`), `oncotype_score`,
   `target_value`, `master_fold`, `label` and pCR/scanner tokens are forbidden by name. The loader leaves such
@@ -359,3 +361,54 @@ survival, pooled pCR) say why they are not implemented and are rejected by `vali
 * **Synthetic workbook**: `write_duke_tables` adds Manufacturer (C), Mol Subtype (AA), staging T/N/M (AC-AE) and the
   NAT response (BQ) and fills ER/PR/HER2/grade with planted signals from a separate generator, so every other value
   and table is unchanged (checked against the previous version for two seeds).
+
+## 10. Pooled cohort (`mribreast.data.pooled`, task P1, added 2026-12-22)
+
+`cohort_profile=pooled` (default `duke`) builds one cohort from several collections
+(docs/research/pooled-design.md §2). `PooledCohortSource(cfg).load(cfg) -> CohortTable`; no file is read at import.
+
+| Collection | Source (precedence order) | Rows |
+|---|---|---|
+| DUKE | `DukeCohortSource` (`clinical_features_file`, `metadata_file`, `image_root`) | profile `general`, labels from the workbook encoder |
+| ISPY1, ISPY2, NACT | MAMA-MIA `cohort.csv` (`mama_mia_cohort_file`) | `DUKE` rows of that file are never used (`duke_from_duke_source`) |
+| ISPY2 (incl. ACRIN-6698 cohort 1) | TCIA I-SPY2 `cohort.csv` (`ispy2_cohort_file`) | patients already loaded from MAMA-MIA are dropped (`duplicate_patient:kept_from_mama_mia`) |
+| TCGA | `cohort.csv` (`tcga_cohort_file`) | `cohort_role=external_test` |
+
+* **External files** are read only through `ExternalCohortSource` (contract `docs/datasets/external-contract.md` §3,
+  phase rule: at least `phase_count` phases, the first `phase_count` used). Each file may only hold its source's
+  collections (a TCGA file with ISPY rows is an error).
+* **Canonical keys** (`canonical_patient_key`): `Breast_MRI_<nnn>` (also from `DUKE_<n>`), `ISPY2_<research id>`
+  (from `ISPY2_`, `ISPY2-`, `ACRIN-6698-` or a bare number), `ISPY1_<id>`, `NACT_<id>`, the 12-character TCGA
+  barcode. An id that matches no pattern raises; nothing is guessed. Collection aliases: `ACRIN-6698` → `ISPY2`,
+  `TCGA-BRCA` → `TCGA`. Deduplication: precedence `duke > mama_mia > ispy2 > tcga_breast` by canonical key;
+  `check_canonical_keys` (TC-P-01) then requires one collection per key and unique study ids.
+* **Labels** come from the target registry: Duke rows from the target's workbook encoder, all other rows from its
+  `external` rule over the harmonised columns. Rows without a label are audited (`target_<key>:no_label`).
+  New rows (pooled design §2.2): `pcr_pooled` (ypT0/is ypN0: Duke response categories complete, DCIS only, LCIS only
+  → 1, not complete → 0, unavailable → missing; others `pcr`), `pcr_pooled_strict` (ypT0: Duke complete only → 1,
+  DCIS/LCIS only → 0; others as reported), `tn_hr` and `subtype4_hr` (HR = ER+ or PR+ / ER− and PR−, × HER2;
+  HER2 borderline → missing; externally `hr_pos`, falling back to `er`/`pr`, × `her2`; never the free-text
+  subtype). Duke categories are read from the coding text of the response column, which must name complete / not
+  complete / DCIS only / LCIS only (else `TargetError`). `duke_pcr_crosscheck` compares the workbook with MAMA-MIA's
+  Duke `pcr` when a MAMA-MIA file carries DUKE rows (expected: strict agrees 100 %, 12 ypT0/is flips; note only).
+* **Predictors** (tabular branch): only `clinical` → `age_at_diagnosis_years` and `pathology` →
+  `pathology_hr`, `pathology_her2` (needs `prediction_time=post_biopsy`, so pCR targets only). Duke values from the
+  workbook (`targets.pooled_duke_features`), external values from `age`, `hr_pos`/`er`/`pr`, `her2`. ER/PR are not
+  built (ISPY2 has none, so their missingness would encode the collection); grade is Duke-only and forbidden.
+* **Policy profile `pooled`** (`allowed_predictors_v2.json`; `predictor_policy.pooled_forbidden`, added by
+  `target_forbidden` when `cohort_profile=pooled`): forbids `collection`, `collection_group`, `cohort_role`, the
+  bookkeeping columns, `manufacturer`, `scanner(_ge)`, `field_strength`, `plane`, `vendor`, `site`, `timepoint` and
+  `pathology_grade`; receptor predictors (`pathology_hr/her2/er/pr`) are allowed only for target family `nat` (pCR).
+  v2 also gains `pathology_hr` in the `post_biopsy` pathology group and group `radiomics_pooled` (prefix
+  `radiomics_`, task P5) at both prediction times; no v1 column starts with `radiomics_`, so Oncotype (v1) is unchanged.
+* **TCGA** rows are kept in `PooledCohortSource.load` with `cohort_role=external_test`; `cli.build_cohort` removes
+  them (`drop_external_test`, audit `external_test_held_out`) unless `split_scheme` is in
+  `SPLITS_HONOURING_COHORT_ROLE` (task P4 adds `leave_collection_out` there). `development_frame` gives the rows a
+  split may use.
+* **Multi-task labels** (task P5): `PooledCohortSource.labels_for(cfg, targets)` returns `study_id` + one label column
+  per target (NaN = unlabelled), each loaded with its own registry rule.
+* **Open interface for P5 (images)**: each row carries `image_root` (Duke `image_root`, external `<dataset>/nifti`)
+  and `mask_manifest`; the image branch still reads one `cfg["image_root"]` and one mask manifest, so it must resolve
+  series per row before pooled image training runs.
+* Tests: `tests/unit/test_data_pooled.py`, `tests/review/test_review_pooled_leakage.py` (synthetic tables only).
+

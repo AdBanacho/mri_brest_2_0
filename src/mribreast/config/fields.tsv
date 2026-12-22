@@ -9,6 +9,9 @@ allowed_predictors_file	path	path			1	new	Versioned allowed-predictor policy JSO
 image_root	path	path			1	legacy	Directory of <SeriesInstanceUID>.nii.gz files
 image_manifest_file	path	path			1	new	CSV manifest of ready 2D images (PNG/TIFF) for image_source=manifest_2d
 mask_manifest_file	path	path			1	new	CSV manifest of external masks for mask_provider=local_files
+mama_mia_cohort_file	path	path			1	new	cohort_profile=pooled: MAMA-MIA cohort.csv (<external_root>/mama_mia/cohort.csv, docs/datasets/external-contract.md); its ISPY1/ISPY2/NACT rows join the pooled cohort, DUKE rows never do (Duke comes from clinical_features_file + metadata_file). Identity only when cohort_profile=pooled
+ispy2_cohort_file	path	path			1	new	cohort_profile=pooled: TCIA I-SPY2 (+ ACRIN-6698 cohort 1) cohort.csv; patients already loaded from mama_mia_cohort_file are dropped (one canonical key ISPY2_<research id>). Identity only when cohort_profile=pooled
+tcga_cohort_file	path	path			1	new	cohort_profile=pooled: TCGA breast cohort.csv; rows get cohort_role=external_test (untouched external test, never trained or tuned on). Identity only when cohort_profile=pooled
 prepared_root	path	path			0	legacy	Deterministic prepared-volume cache root
 subtraction_root	path	path			0	legacy	Deterministic subtraction cache root
 logs_root	path	path			0	legacy	Training logs root
@@ -17,8 +20,9 @@ validation_root	path	path			0	legacy	Evaluations: <validation_root>/<train_id>/<
 summary_root	path	path			0	legacy	Summary and ranking output
 slurm_logs	path	path			0	legacy	Slurm stdout/stderr and frozen run snapshots (controller only)
 profile	train	choice	duke_legacy_3d	duke_legacy_3d|general	1	new	Protocol profile: legacy-compatible or general (stricter) protocol
+cohort_profile	train	choice	duke	duke|pooled	1	new	duke = the Duke cohort (default; existing ids unchanged); pooled = Duke + MAMA-MIA ISPY1/ISPY2/NACT (+ TCIA I-SPY2) + TCGA external test with canonical patient keys, a collection column and harmonised labels (data/pooled.py, docs/research/pooled-design.md section 2). Part of train_id only when pooled
 label_scheme	train	choice	oncotype_binary_18	oncotype_binary_18|oncotype_3class_18_31	1	new	<=18 -> 0 and >18 -> 1, or <=18 / (18,31] / >31
-target	train	choice	oncotype	oncotype|er_pos|pr_pos|hr_pos|her2_pos|triple_negative|luminal_a|subtype4|grade3|grade3_vs_1|node_pos|t_stage_2plus|multifocal|age_ge50|postmeno|scanner_ge|rs25_erpos|rs_age|pcr_duke|grade_ord|mitotic_high|nuclear_high|lobular|ki67_high|node_burden|rs_cont|drfs|rfs|os|pcr_pooled	1	new	What is predicted (src/mribreast/data/targets.tsv): oncotype = Oncotype label of label_scheme (default; existing ids unchanged); any other target derives its label from the Duke clinical workbook by header text and enters train_id; planned targets are rejected
+target	train	choice	oncotype	oncotype|er_pos|pr_pos|hr_pos|her2_pos|triple_negative|luminal_a|subtype4|grade3|grade3_vs_1|node_pos|t_stage_2plus|multifocal|age_ge50|postmeno|scanner_ge|rs25_erpos|rs_age|pcr_duke|grade_ord|mitotic_high|nuclear_high|lobular|ki67_high|node_burden|rs_cont|drfs|rfs|os|pcr_pooled|pcr_pooled_strict|tn_hr|subtype4_hr	1	new	What is predicted (src/mribreast/data/targets.tsv): oncotype = Oncotype label of label_scheme (default; existing ids unchanged); any other target derives its label from the Duke clinical workbook by header text and enters train_id; planned targets are rejected
 positive_class	train	int	1		1	new	Positive class index for binary metrics and thresholds
 branches	train	csv	image,tabular	image|tabular	1	new	Branches to fit: image, tabular, or both (late fusion)
 phase_count	train	int	5		1	legacy-constant	Series (phases) per study; legacy MAX_SERIES_PER_STUDY=5

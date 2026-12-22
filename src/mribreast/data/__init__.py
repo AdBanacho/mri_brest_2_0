@@ -18,6 +18,7 @@ from mribreast.data.duke import (
     read_metadata_digest,
 )
 from mribreast.data.external import ExternalCohortError, ExternalCohortSource, external_layout
+from mribreast.data.pooled import PooledCohortError, PooledCohortSource
 from mribreast.data.predictor_policy import PredictorPolicy, PredictorPolicyError, load_policy, policy_from_cfg
 
 __all__ = [
@@ -25,5 +26,5 @@ __all__ = [
     "DukeCohortSource", "SeriesRecord", "StudyRecord", "cohort_from_csv_frame", "cohort_to_csv_frame",
     "parse_phase_index", "read_clinical_workbook", "read_metadata_digest", "PredictorPolicy",
     "PredictorPolicyError", "load_policy", "policy_from_cfg", "ExternalCohortError", "ExternalCohortSource",
-    "external_layout",
+    "external_layout", "PooledCohortError", "PooledCohortSource",
 ]
