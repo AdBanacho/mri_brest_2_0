@@ -260,6 +260,28 @@ Same structure, with these differences:
 | Table 5 | Prior receptor/subtype MRI studies, internal vs external (by hand, `lit-receptor-subtype-grade.md`) |
 | ESM | as paper A (S1 models, S2 pooling, S3 partitions, S4 segmentation, S5 site probe, S6 sensitivity, S7 datasets, S8 model details, checklists) |
 
+### Oncotype in paper B (decided 2026-12-22, user)
+
+Paper B reports the Oncotype study as a **negative result** in one discussion paragraph and one supplement item
+(Oncotype DX is a molecular assay, like receptor status, so it belongs with the virtual-biopsy question):
+
+* **What is reported:** the Oncotype analysis exactly as pre-specified in `docs/article/analysis-plan.md` (fixed
+  2026-12-07): binary recurrence score ≤ 18 vs > 18, Duke patients with a score, patient-grouped nested CV, reference
+  model B1 and the clinical baseline, from **campaign v2** (`runs/campaign_v2`). Expected message, if v2 confirms v1: MRI
+  did not predict the recurrence score at n ≈ 257 (image and fused AUC near 0.5, clinical baseline ≈ 0.57), in contrast
+  to receptor status, which MRI does capture across sites. Possible reasons stated: few patients and events, a score
+  driven by proliferation and hormone-receptor genes that are only partly visible on DCE-MRI, and no external cohort
+  with the clinical assay.
+* **What is not reported:** v1 numbers as results. v1 image models read the Duke boxes with the wrong slice order
+  (box convention, `docs/imaging.md` §4), so v1 is cited at most as the motivation for the pivot, labelled superseded.
+  If v2 has not run when paper B is written, the paragraph waits; it is never filled from v1.
+* **How it is framed:** a separate, earlier, pre-specified analysis on a subset of Duke, not a target of the pooled
+  study and not part of its hypothesis tests or multiplicity. It is a reason for the pivot, stated openly, which
+  protects the pooled papers from the appearance of target shopping.
+* **Slots:** discussion paragraph (paper B) + ESM table "Oncotype DX recurrence score (pre-specified, Duke only)" with AUC
+  (CI) for the clinical, image and fused models and the primary comparison. Paper A only mentions it in one sentence of
+  the introduction or discussion, if space allows.
+
 ### Not generated (manual)
 
 Graphical abstract, cover figure, final translation of workbook codes in Table 1, Table 5 (literature), and the

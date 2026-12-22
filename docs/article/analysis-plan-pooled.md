@@ -103,6 +103,14 @@ Gates may look only at quantities that are not primary or secondary outcomes on 
 | UCSF-sagittal | 231 (60) | ±0.08 | ≈ 210 (≈ 50) |
 | TCGA | – | – | 91 (≈ 15), descriptive |
 
+## 8. Relation to the Oncotype analysis
+
+The Oncotype DX analysis (`analysis-plan.md`, fixed 2026-12-07; Duke only, recurrence score ≤ 18 vs > 18) is a separate,
+earlier, pre-specified study. Its near-chance v1 result motivated this pivot, which is stated openly in paper B. It is
+reported in paper B as a negative result from campaign v2 under its own plan (discussion paragraph + one supplement
+table), never from v1 (image models affected by the box-reading error), and it is not part of the hypotheses or the
+multiplicity correction of this plan.
+
 ## Amendments
 
 (none yet)
