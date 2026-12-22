@@ -179,7 +179,8 @@ plane are **never** predictors.
 | P6 | Reporting: per-held-out-collection tables, strata, collection probe, TCGA external, paper tables/figures for A and B | `reporting/pooled.py`, `reporting/paper.py` | P4, P5 |
 | P7 | Campaign `configs/pooled/` (runs per §4) and `pipeline.sh` stage `pooled` after `targets` | `configs/pooled/*`, `pipeline.sh`, `tests/slurm/test_pipeline.sh` | P1–P6 |
 | P8 | Tests on synthetic multi-collection data (planted site effect, planted pCR signal inside one stratum), leakage tests, identity pins (Oncotype and targets ids unchanged) | `synthetic/pooled.py`, `tests/unit`, `tests/review`, `tests/e2e` | each task |
-| P9 | Docs and viewer: architecture, protocol, imaging, slurm, acceptance, workflow-viewer (pipeline + datasets tab: MAMA-MIA images now **used for training**) | docs, `workflow-viewer/` | P7 |
+| P9 | Docs: architecture, protocol, imaging, slurm, acceptance | docs | P7 |
+| P10 | **Final step, always last: update the viewer (`workflow-viewer/index.html` and its data)** so it shows the state after P1–P9: pipeline flow with the pooled stages (P2, P3, `pooled`), Datasets tab (MAMA-MIA and TCGA images now used for training/testing, and why), configurations (`configs/pooled/`, new fields), Propositions/design status (pooled design items done), models R1/R2/R3 and gates. Regenerate `workflow-data.js` (`sync_data.py`) and `config-data.js` (`config_space.py`); `node --check`; headless browser load in light and dark without console errors | `workflow-viewer/` | P1–P9 |
 
 Rules carried over: identities of all existing configs stay pinned; no image download on the local PC; data never
 committed; `runs/campaign` and `runs/archive` frozen; all cluster paths in root scripts only.
