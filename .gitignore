@@ -19,3 +19,8 @@ validation_charts/
 !tests/fixtures/**/*.xlsx
 # Results tab data: generated from runs/campaign by workflow-viewer/results_data.py (outcome metrics, not committed).
 /workflow-viewer/results-data.js
+
+# Publisher web pages saved for reading author instructions (summarised in docs/article/radiology-ai.md)
+docs/article/*.htm
+docs/article/*.html
+docs/article/*_files/
