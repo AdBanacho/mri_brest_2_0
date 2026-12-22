@@ -185,7 +185,10 @@ if [[ "$job_mode" == true || "$local_mode" == true ]]; then
 fi
 
 # ---------------------------------------------------------------- submit
-SBATCH=(sbatch --parsable --job-name=mricore_seg --nodes=1 --ntasks=1 --cpus-per-task=8 --mem=32G
+# Memory (estimate, no measured MaxRSS yet): torch/CUDA host side ~3-4 GB + SAM/MRI-CORE checkpoints ~0.8 GB
+# while loading + one study (pre and post float32, their difference, uint8 mask: ~0.8 GB for 512x512x170).
+# Nothing is kept per study except QC rows, so ~6 GB at any cohort size; 16G is ~2.5x headroom.
+SBATCH=(sbatch --parsable --job-name=mricore_seg --nodes=1 --ntasks=1 --cpus-per-task=8 --mem=16G
   "--time=$time_limit" --gres=gpu:1 "--chdir=$PROJECT_ROOT"
   "--output=$out_dir/slurm-%j.out" "--error=$out_dir/slurm-%j.err")
 for key in account partition; do [[ -z "${JOB_TRAIN[$key]:-}" ]] || SBATCH+=("--$key=${JOB_TRAIN[$key]}"); done

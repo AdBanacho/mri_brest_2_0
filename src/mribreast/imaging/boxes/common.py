@@ -22,22 +22,43 @@ class BoxInput:
     """Everything a ``box_mode`` builder needs for one 3D item.
 
     * ``target``: full volume ``[C, *target_size]`` exactly as the image-only path feeds it
-      (after training-only annotation erasing, when enabled).
+      (after training-only annotation erasing, when enabled), or a zero-argument callable returning
+      it (loaded lazily: ``roi_crop`` with a box never needs it).
     * ``native``: zero-argument callable returning the full volume on the NATIVE grid ``[C, *source_shape]``
       (loaded lazily; same per-phase normalisation as ``target``, no resize).
+    * ``native_shape`` / ``native_crop`` (optional, memory): the native spatial shape without reading
+      voxels, and ``(starts, ends) -> [C, *crop]`` that loads only a region (one phase at a time).
+      Builders use them when given and fall back to ``native()`` otherwise; results are identical.
     * ``box`` / ``source_shape``: half-open box on the native grid and that grid's shape;
       both ``None`` for the ``full_image`` fallback of ``box_missing_policy``.
     """
 
-    target: np.ndarray
+    target: np.ndarray | Callable[[], np.ndarray]
     native: Callable[[], np.ndarray]
     box: Box | None
     source_shape: tuple[int, ...] | None
     study_id: str = ""
+    native_shape: Callable[[], tuple[int, ...]] | None = None
+    native_crop: Callable[[Sequence[int], Sequence[int]], np.ndarray] | None = None
 
     @property
     def fallback(self) -> bool:
         return self.box is None
+
+    def target_array(self) -> np.ndarray:
+        return np.asarray(self.target() if callable(self.target) else self.target)
+
+    def native_spatial_shape(self) -> tuple[int, ...]:
+        if self.native_shape is not None:
+            return tuple(int(v) for v in self.native_shape())
+        return tuple(int(v) for v in np.asarray(self.native()).shape[1:])
+
+    def crop_native(self, starts: Sequence[int], ends: Sequence[int]) -> np.ndarray:
+        """``native()[:, starts:ends]`` (contiguous), loading only the region when ``native_crop`` is set."""
+        if self.native_crop is not None:
+            return np.ascontiguousarray(self.native_crop(starts, ends))
+        region = tuple(slice(int(a), int(b)) for a, b in zip(starts, ends))
+        return np.ascontiguousarray(np.asarray(self.native())[(slice(None),) + region])
 
 
 def expand_box(box: Box, shape: Sequence[int], margin: float) -> tuple[list[int], list[int]]:

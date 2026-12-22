@@ -31,13 +31,15 @@ from torch.utils.data import DataLoader
 
 from mribreast import MANIFEST_SCHEMA_VERSION
 from mribreast.artifacts.core import read_json, write_json_atomic
-from mribreast.contracts import FoldData, MaskProvider
+from mribreast.contracts import SERIES_UIDS, STUDY_ID, FoldData, MaskProvider
 from mribreast.imaging.annotations import annotation_coverage, load_annotation_boxes
 from mribreast.imaging.boxes import box_audit_frame, coverage_counts
 from mribreast.imaging.cache import CACHE_SCHEMA_VERSION
 from mribreast.imaging.datasets import (ImageDataset, ItemBuilder, ItemTable, aggregate_study_probs,
                                         expected_channels, load_manifest_for)
 from mribreast.imaging.masks.policies import audit_frame, summarize_mask_audit
+from mribreast.imaging.geometry import parse_series_uids
+from mribreast.imaging.loader import StudyVolumeLoader
 from mribreast.imaging.settings import ImagingSettings, settings_from_cfg
 from mribreast.imaging.volume import NORMALISATION_DIFFERENCE, NORMALISATION_PHASE, RESIZE_BACKEND
 from mribreast.models.classifier import ImageClassifier, compute_balanced_class_weights, map_inputs, trainer_options
@@ -209,6 +211,44 @@ class ImageBranch:
             raise ValueError("box_mode requires annotation_boxes_file (boxes are used at training AND inference)")
         self.spatial_dims = self.settings.spatial_dims
         self._box_cache: dict[str, Any] | None = None
+
+    # ------------------------------------------------------------------ deterministic cache
+    def warm_cache(self, frame: pd.DataFrame, *, threads: int | None = None) -> dict[str, int]:
+        """Build every missing ``[*target_size]`` cache entry of ``frame`` once (``prepare`` stage).
+
+        Entries are content-keyed and shared by every run/config with the same preparation (target size,
+        subtraction, normalisation), whatever its model, box/mask mode or margins. Native-grid volumes
+        (2D slicing, ``roi_crop`` / ``dual_stream`` crops) are not cached (see ``StudyVolumeLoader``), so
+        2D settings have nothing to warm. One channel per thread is held in memory at a time.
+        """
+        s = self.settings
+        summary = {"studies": 0, "entries_built": 0, "failed": 0}
+        if s.image_source != "nifti" or s.image_dim != "3d" or not (s.prepared_root or s.subtraction_root):
+            return summary
+        loader = StudyVolumeLoader(s.image_root, subtraction_mode=s.subtraction_mode, channels=s.base_channels(),
+                                   target_size=s.target_size, prepared_root=s.prepared_root or None,
+                                   subtraction_root=s.subtraction_root or None)
+        studies = [(str(getattr(row, STUDY_ID)), parse_series_uids(getattr(row, SERIES_UIDS)))
+                   for row in frame.itertuples(index=False)]
+        workers = max(1, int(threads if threads is not None else self.cfg.get("num_workers", 0) or 1))
+        errors: list[str] = []
+
+        def warm(study: tuple[str, list[str]]) -> int:
+            try:
+                return loader.warm(study[1])
+            except Exception as error:  # noqa: BLE001 - reported together below
+                errors.append(f"{study[0]}: {error}")
+                return 0
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            built = list(pool.map(warm, studies))
+        summary.update(studies=len(studies), entries_built=int(sum(built)), failed=len(errors))
+        print(f"prepare: image cache warm for {len(studies)} studies, {summary['entries_built']} entries built")
+        if errors:
+            raise RuntimeError(f"image cache warm-up failed for {len(errors)} studies, e.g. {errors[:3]}")
+        return summary
 
     # ------------------------------------------------------------------ audits
     def _boxes(self) -> dict[str, Any]:

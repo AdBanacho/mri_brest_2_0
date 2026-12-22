@@ -9,6 +9,10 @@
 # Slurm cannot create the --output directory and fails without any log otherwise).
 # Cohort: PROFILE/PHASE_COUNT must match the training config (default general / 4).
 #
+# Memory (estimate, no measured MaxRSS yet): torch/CUDA host side ~3-4 GB + checkpoint ~0.4 GB + one study
+# (phase, subtracted phase, normalised copy: ~0.6 GB float32 for 512x512x170) + 768 floats per study;
+# ~6 GB at 2000 studies, so --mem=16G (~2.5x). Resumable: finished studies are cached per study in
+# <OUTPUT stem>_cache/, so a job killed at --time is resubmitted and continues.
 # Writes $OUTPUT (+ *_audit.csv, *_provenance.json). Then set
 #   PATHS[mricore_features_file]=<OUTPUT>   and add `mricore` to feature_groups.
 # Overridable via --export: MRICORE_REPO CHECKPOINT OUTPUT PROFILE PHASE_COUNT PHASE SUBTRACT_PHASE POOL LAYER
@@ -18,7 +22,7 @@
 #SBATCH --partition=plgrid-gpu-gh200
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=32G
+#SBATCH --mem=16G
 #SBATCH --time=02:00:00
 #SBATCH --output=/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/slurm/mricore_embed-%j.out
 #SBATCH --error=/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/slurm/mricore_embed-%j.err

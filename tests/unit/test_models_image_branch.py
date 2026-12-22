@@ -10,6 +10,7 @@ import pytest
 
 from mribreast.config import schema
 from mribreast.contracts import BranchTrainer, FittedPredictor, FoldData, check_probabilities
+from mribreast.imaging.cache import CACHE_SCHEMA_VERSION
 from mribreast.imaging.masks import LocalFileMaskProvider, SyntheticMaskProvider
 from mribreast.models.image_branch import build_image_branch
 from mribreast.synthetic.imaging import (make_annotation_boxes, synthetic_studies, write_2d_dataset, write_masks,
@@ -57,7 +58,7 @@ def test_3d_round_trip_with_annotation_boxes(synthetic, tmp_path):
     assert meta["network"] == {"name": "fcn", "spatial_dims": 3, "in_channels": 3, "out_channels": 2, "extra": {}}
     assert meta["annotation_boxes"]["applies_to"] == "fit rows only"
     assert meta["annotation_boxes"]["eligible_fit_studies"] == 6
-    assert meta["cache"]["cache_schema_version"] == 1 and meta["selection"]["monitor"] == "val_auc_roc"
+    assert meta["cache"]["cache_schema_version"] == CACHE_SCHEMA_VERSION and meta["selection"]["monitor"] == "val_auc_roc"
     history = pd.read_csv(out / "history.csv")
     assert {"val_auc_roc", "val_balanced_accuracy", "val_sensitivity", "train_loss"} <= set(history.columns)
     probs = predictor.predict_proba(studies)
@@ -177,3 +178,22 @@ def test_probabilities_are_float64_and_do_not_saturate(synthetic):
     assert len(np.unique(probs[:, 1])) > 1 and not np.all(probs[:, 1] == 1.0)
     float32 = torch.softmax(torch.tensor([[0.0, 20.0], [0.0, 20.3]]), dim=1)[:, 1]
     assert float(float32[0]) == float(float32[1]) == 1.0          # the tie float64 avoids
+
+
+def test_warm_cache_builds_each_entry_once_and_training_reuses_it(synthetic, tmp_path):
+    """prepare stage: the [*target_size] entries are built once and shared (the 2D path has nothing to warm)."""
+    root, studies, _, _ = synthetic
+    prepared = tmp_path / "prep"
+    cfg = _cfg(root, prepared_root=str(prepared), num_workers=2)
+    branch = build_image_branch(cfg, num_classes=2)
+    first = branch.warm_cache(studies)
+    assert first == {"studies": len(studies), "entries_built": 3 * len(studies), "failed": 0}
+    entries = sorted(prepared.rglob("*.npz"))
+    mtimes = [e.stat().st_mtime_ns for e in entries]
+    # another config that differs only in model/box inputs reuses every entry
+    other = build_image_branch(_cfg(root, prepared_root=str(prepared), mri_model="resnet10", box_mode="box_channel",
+                                    annotation_boxes_file=str(root / "boxes.csv")), num_classes=2)
+    assert other.warm_cache(studies)["entries_built"] == 0
+    assert [e.stat().st_mtime_ns for e in sorted(prepared.rglob("*.npz"))] == mtimes
+    assert build_image_branch(_cfg(root, profile="general", image_dim="2d", prepared_root=str(prepared)),
+                              num_classes=2).warm_cache(studies)["entries_built"] == 0

@@ -134,9 +134,21 @@ this).
 
 ## 6. Caches
 
-Key = sha256 of `{cache_schema_version, source series UIDs + file fingerprints
-(size+mtime+sha of header), target_size, subtraction_mode, normalisation,
-resize backend}`. Entries are written to a temp file on the same filesystem and
-published with `os.replace`, under a shared/exclusive file lock (readers shared,
-writers exclusive). A corrupt entry (load failure / checksum mismatch) is rebuilt
-from the read-only sources. Augmentations are never cached.
+Key = sha256 of `{cache_schema_version (2), source series UIDs + file fingerprints, target_size,
+subtraction_mode, normalisation, resize backend}`. Fingerprint of a `.nii.gz` source = size + sha256 of its first
+and last 64 KiB (the gzip trailer carries the CRC32 of the whole stream), without mtime, so copying or restoring
+scratch keeps the cache valid; uncompressed sources also use mtime. Settings that do not change the array
+(`image_root`, `box_mode`, margins, model, `phase_count`) are not in the key: all configurations share one entry
+per series and target size. Only target-grid volumes are cached; native-grid volumes (box/mask crops) are
+recomputed per item, one phase at a time, keeping only the crop (cheaper than caching them). Entries are
+uncompressed `.npz` (schema 2; the v1 `.nii.gz` entries are ignored and can be deleted), fsynced, written to a temp
+file on the same filesystem and published with `os.replace` under a shared/exclusive file lock; where `flock` is
+unsupported (some Lustre/NFS mounts) the build runs unlocked with one warning, publication stays atomic. Temp
+files older than 1 h for the same key are removed. A corrupt entry (zip CRC/load failure) is rebuilt from the
+read-only sources. Augmentations are never cached.
+
+**Memory (2026-12-22).** No item table, audit or decision keeps voxel arrays: mask records are lazy (decoded on
+access, uint8, LRU of 2 files per process) and decisions are stored through `audit_copy()`. RAM per job is
+therefore independent of cohort size (estimate 10-15 GB for the 3D baseline and the 2D MRI-CORE mask runs;
+measure with `sacct -j <id> -o MaxRSS` before lowering the 48G default). MRI-CORE embeddings are cached per study
+(`<output>_cache/<settings key>/<study>.json`) and resume after a killed job.

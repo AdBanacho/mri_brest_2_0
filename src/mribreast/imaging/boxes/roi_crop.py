@@ -15,7 +15,7 @@ import numpy as np
 
 from mribreast.imaging.boxes.common import BoxInput, expand_box
 from mribreast.imaging.settings import ImagingSettings
-from mribreast.imaging.transforms import TransformLog, joint_crop, joint_resize
+from mribreast.imaging.transforms import TransformLog, joint_resize
 
 
 def build_roi_crop(ctx: BoxInput, settings: ImagingSettings, log: TransformLog | None = None) -> np.ndarray:
@@ -23,9 +23,8 @@ def build_roi_crop(ctx: BoxInput, settings: ImagingSettings, log: TransformLog |
     if ctx.box is None:
         if log is not None:
             log.append({"op": "box_roi_crop", "fallback": "full_image"})
-        return np.ascontiguousarray(ctx.target, dtype=np.float32)
-    native = ctx.native()
-    spatial = tuple(int(v) for v in native.shape[1:])
+        return np.ascontiguousarray(ctx.target_array(), dtype=np.float32)
+    spatial = ctx.native_spatial_shape()
     if ctx.source_shape is None or spatial != tuple(int(v) for v in ctx.source_shape):
         raise ValueError(f"study {ctx.study_id}: native volume grid {spatial} != annotation source_shape "
                          f"{ctx.source_shape}; the box would be applied on a different grid")
@@ -34,7 +33,9 @@ def build_roi_crop(ctx: BoxInput, settings: ImagingSettings, log: TransformLog |
     if log is not None:
         log.append({"op": "box_roi_crop", "box": [list(ctx.box[0]), list(ctx.box[1])], "crop": [starts, ends],
                     "margin": margin, "source_shape": list(spatial)})
-    image, _ = joint_crop(native, None, starts, ends, log)
+    image = ctx.crop_native(starts, ends)       # only the region is kept (one phase at a time when lazy)
+    if log is not None:
+        log.append({"op": "crop", "starts": [int(a) for a in starts], "ends": [int(b) for b in ends]})
     image, _ = joint_resize(image, None, settings.target_size, log)
     return np.ascontiguousarray(image, dtype=np.float32)
 

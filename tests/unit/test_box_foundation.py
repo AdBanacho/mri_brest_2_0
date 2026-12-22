@@ -181,7 +181,7 @@ def _fake_builders(monkeypatch, record=None):
     def fake_roi(ctx: BoxInput, s, log=None):
         if record is not None:
             record.append((ctx.study_id, ctx.box, ctx.source_shape, ctx.native().shape))
-        return ctx.target
+        return ctx.target_array()   # target is lazy for roi_crop (see BoxInput)
 
     def fake_channel(ctx: BoxInput, s, log=None):
         extra = np.full((1,) + ctx.target.shape[1:], 0.0 if ctx.box is None else 1.0, dtype=np.float32)

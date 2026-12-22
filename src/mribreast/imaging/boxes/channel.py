@@ -23,7 +23,7 @@ def build_box_channel(ctx: BoxInput, settings: ImagingSettings, log: TransformLo
     ``full_image`` fallback). ``box_margin`` does not apply and the native volume is never loaded.
     """
     target_size = tuple(int(v) for v in settings.target_size)
-    target = np.asarray(ctx.target)
+    target = ctx.target_array()
     if target.ndim != len(target_size) + 1 or tuple(target.shape[1:]) != target_size:
         raise ValueError(f"box_channel: target volume has shape {tuple(target.shape)}, expected "
                          f"[C, {', '.join(map(str, target_size))}]")

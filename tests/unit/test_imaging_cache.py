@@ -50,7 +50,7 @@ def test_loader_reuses_cache_and_subtraction_uses_its_own_root(tmp_path):
     loader = StudyVolumeLoader(tmp_path, subtraction_mode="none", channels=2, target_size=(4, 3, 2),
                                prepared_root=prepared, subtraction_root=subtraction)
     first = loader.load(["u0", "u1"])
-    entries = sorted(prepared.rglob("*.nii.gz"))
+    entries = sorted(prepared.rglob("*.npz"))
     assert len(entries) == 2 and not subtraction.exists()
     mtimes = [e.stat().st_mtime_ns for e in entries]
     second = loader.load(["u0", "u1"])
@@ -59,16 +59,16 @@ def test_loader_reuses_cache_and_subtraction_uses_its_own_root(tmp_path):
     sub = StudyVolumeLoader(tmp_path, subtraction_mode="consecutive", channels=1, target_size=(4, 3, 2),
                             prepared_root=prepared, subtraction_root=subtraction)
     sub.load(["u0", "u1"])
-    assert len(list(subtraction.rglob("*.nii.gz"))) == 1 and len(list(prepared.rglob("*.nii.gz"))) == 2
+    assert len(list(subtraction.rglob("*.npz"))) == 1 and len(list(prepared.rglob("*.npz"))) == 2
     # a different target size never reuses the entry
     StudyVolumeLoader(tmp_path, subtraction_mode="none", channels=2, target_size=(2, 3, 2),
                       prepared_root=prepared).load(["u0", "u1"])
-    assert len(list(prepared.rglob("*.nii.gz"))) == 4
+    assert len(list(prepared.rglob("*.npz"))) == 4
     data, affine = load_entry(entries[0])
     assert data.shape == (4, 3, 2) and affine.shape == (4, 4)
 
 
-@pytest.mark.parametrize("damage", ["truncate", "flip_payload"])
+@pytest.mark.parametrize("damage", ["truncate", "flip_byte", "old_schema"])
 def test_corrupt_entry_is_rebuilt_from_source(tmp_path, damage):
     source = _source(tmp_path)
     cache = VolumeCache(tmp_path / "cache")
@@ -77,12 +77,14 @@ def test_corrupt_entry_is_rebuilt_from_source(tmp_path, damage):
     original = cache.get_or_build("phase", payload, _build_counter(counter), source=str(source))
     path = original.path
     raw = path.read_bytes()
-    if damage == "truncate":
+    if damage == "truncate":                   # killed writer / short write
         path.write_bytes(raw[: len(raw) // 2])
-    else:  # valid gzip/NIfTI with different voxels -> checksum mismatch
-        img = nib.load(str(path))
-        bad = nib.Nifti1Image(np.zeros(img.shape, np.float32), img.affine, img.header)
-        nib.save(bad, str(path))
+    elif damage == "flip_byte":                # bit rot inside the voxel member -> zip CRC32 mismatch
+        bad = bytearray(raw)
+        bad[len(raw) // 2] ^= 0xFF
+        path.write_bytes(bytes(bad))
+    else:                                      # readable entry of another cache schema
+        np.savez(path, data=np.zeros((4, 4, 2), np.float32), affine=np.eye(4), version=np.asarray(1))
     source_bytes = source.read_bytes()
     with pytest.warns(RuntimeWarning, match="Rebuilding corrupt MRI cache"):
         rebuilt = cache.get_or_build("phase", payload, _build_counter(counter), source=str(source))
@@ -118,7 +120,7 @@ def test_failed_build_publishes_nothing(tmp_path):
 
     with pytest.raises(RuntimeError, match="cannot create MRI cache"):
         cache.get_or_build("phase", payload, boom, source=str(source))
-    assert not list((tmp_path / "cache").rglob("*.nii.gz"))
+    assert not list((tmp_path / "cache").rglob("*.npz"))
 
 
 def test_concurrent_processes_build_once_and_all_read_complete_entry(tmp_path):

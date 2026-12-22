@@ -14,6 +14,7 @@ again lazily by the dataset (providers are cheap and picklable).
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -24,7 +25,7 @@ import torch
 from torch.utils.data import Dataset
 
 from mribreast.contracts import (LABEL, PATIENT_ID, SERIES_ID, SERIES_UIDS, SLICE_ID, STUDY_ID, Geometry, ImageKey,
-                                 MaskProvider)
+                                 MaskProvider, MaskRecord)
 from mribreast.imaging.annotations import Box, erase_background_box, resize_box
 from mribreast.imaging.boxes import BoxDecision, BoxInput, build_box_input, decide_boxes
 from mribreast.imaging.geometry import (geometry_from_affine, parse_series_uids, read_header_geometry, series_path,
@@ -36,6 +37,7 @@ from mribreast.imaging.masks.policies import (MaskDecision, MaskPolicyError, app
                                               resample_roi, resolve_mask, roi_array)
 from mribreast.imaging.settings import ImagingSettings
 from mribreast.imaging.slices import extract_slice, roi_area_per_slice, select_slices
+from mribreast.imaging.transforms import roi_bbox
 
 ITEM_COLUMNS = ("study_index", PATIENT_ID, STUDY_ID, LABEL, SERIES_ID, SLICE_ID, "mask_action")
 
@@ -52,6 +54,24 @@ class ItemTable:
     @property
     def studies_with_items(self) -> int:
         return int(self.items["study_index"].nunique()) if len(self.items) else 0
+
+
+_NO_ARRAY = np.zeros((0,), dtype=np.uint8)
+
+
+def audit_copy(decision: MaskDecision) -> MaskDecision:
+    """Copy of ``decision`` whose record carries no voxel array (audits only need its metadata).
+
+    ``ItemTable.decisions`` lives as long as the table (fit/selection/audit frames of a whole cohort);
+    keeping every study's native mask there (int64, ~250-350 MB per Duke volume) made RAM grow with the
+    cohort. The dataset fetches masks again lazily per item.
+    """
+    record = decision.record
+    # only plain MaskRecords own their voxels (subclasses such as the local provider's lazy records do not,
+    # and touching their ``array`` would decode the file)
+    if record is None or type(record) is not MaskRecord or np.asarray(record.array).size == 0:
+        return decision
+    return dataclasses.replace(decision, record=dataclasses.replace(record, array=_NO_ARRAY))
 
 
 def image_shape_2d(path: str) -> tuple[int, int]:
@@ -127,11 +147,12 @@ class ItemBuilder:
         if self.s.mask_mode != "none":
             expected = read_header_geometry(series_path(self.s.image_root, uids[0]))
             decision = self._resolve(key, fold, expected, "mask_mode")
-            table.decisions.append(decision)
+            table.decisions.append(audit_copy(decision))
             if decision.action in ("drop", "error"):
                 table.notes.append({"study_index": index, STUDY_ID: key.study_id, "note": "dropped_by_mask_policy"})
                 return []
             action = decision.action
+            del decision
         item: dict[str, Any] = {"study_index": index, PATIENT_ID: key.patient_id, STUDY_ID: key.study_id,
                                 LABEL: _label(row), SERIES_ID: key.series_id, SLICE_ID: "", "mask_action": action,
                                 SERIES_UIDS: "|".join(uids)}
@@ -159,7 +180,7 @@ class ItemBuilder:
         volume_decision: MaskDecision | None = None
         if s.slice_selection in ("mask_max_area", "mask_all"):
             volume_decision = self._resolve(volume_key, fold, geometry, "slice_selection")
-            table.decisions.append(volume_decision)
+            table.decisions.append(audit_copy(volume_decision))
             if volume_decision.action in ("drop", "error"):
                 table.notes.append({"study_index": index, STUDY_ID: study, "note": "dropped_by_mask_policy"})
                 return []
@@ -192,7 +213,7 @@ class ItemBuilder:
                 else:
                     decision = MaskDecision(key, volume_decision.status, volume_decision.action,
                                             volume_decision.record, volume_decision.detail, "mask_mode")
-                table.decisions.append(decision)
+                table.decisions.append(audit_copy(decision))
                 if decision.action in ("drop", "error"):
                     continue
                 action = decision.action
@@ -220,7 +241,7 @@ class ItemBuilder:
             action = "none"
             if self.s.mask_mode != "none":
                 decision = self._resolve(key, fold, Geometry(shape=image_shape_2d(path)), "mask_mode")
-                table.decisions.append(decision)
+                table.decisions.append(audit_copy(decision))
                 if decision.action in ("drop", "error"):
                     continue
                 action = decision.action
@@ -277,7 +298,7 @@ class ImageDataset(Dataset):
                 subtraction_root=settings.subtraction_root or None)
         else:
             self.loader = None
-        self._last: tuple[str, Any] | None = None   # one-study cache (items of a study are consecutive)
+        self._last: tuple[str, Any] | None = None   # 2D: one-study memo (items of a study are consecutive)
         self._native_loader: StudyVolumeLoader | None = None
         if settings.image_source == "nifti" and settings.image_dim == "3d" and settings.box_mode == "roi_crop" \
                 and settings.use_annotation_boxes:
@@ -297,15 +318,19 @@ class ImageDataset(Dataset):
         return len(self.items)
 
     def _study_volume(self, uids: Sequence[str]) -> Any:
+        assert self.loader is not None
+        if self.s.image_dim == "3d":      # one item per study: a memo would only keep the previous study alive
+            return self.loader.load(uids)
         token = "|".join(uids)
         if self._last is None or self._last[0] != token:
-            assert self.loader is not None
+            self._last = None             # release the previous study before loading the next one
             self._last = (token, self.loader.load(uids))
         return self._last[1]
 
-    def _native_volume(self, uids: Sequence[str]) -> Any:
+    def _native_volume(self, uids: Sequence[str], crop: tuple[Sequence[int], Sequence[int]] | None = None) -> Any:
+        """Native-grid volume (uncached: cheaper to recompute than to read); ``crop`` keeps only that region."""
         assert self._native_loader is not None
-        return self._native_loader.load(uids)
+        return self._native_loader.load(uids, crop=crop)
 
     def _mask(self, key: ImageKey, action: str) -> Any:
         if action != "use" or self.provider is None:
@@ -315,7 +340,7 @@ class ImageDataset(Dataset):
             raise MaskPolicyError(f"mask disappeared for {key.as_tuple()}")
         return record
 
-    def _box_input(self, item: Any, uids: Sequence[str], data: np.ndarray, study: str,
+    def _box_input(self, item: Any, uids: Sequence[str], target: Any, study: str,
                    log: list[dict[str, Any]] | None) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
         """Dispatch to the ``box_mode`` builder (box on the native grid; ``None`` = full_image fallback)."""
         box = item.get("box")
@@ -330,12 +355,14 @@ class ImageDataset(Dataset):
                         "box": [list(box[0]), list(box[1])] if box else None,
                         "source_shape": list(shape) if shape else None})
 
-        def native() -> np.ndarray:
+        def loader() -> StudyVolumeLoader:
             if self._native_loader is None:
                 raise ValueError(f"box_mode={self.s.box_mode} does not use the native grid")
-            return self._native_volume(uids).data
+            return self._native_loader
 
-        ctx = BoxInput(target=data, native=native, box=box, source_shape=shape, study_id=study)
+        ctx = BoxInput(target=target, native=lambda: self._native_volume(uids).data, box=box, source_shape=shape,
+                       study_id=study, native_shape=lambda: loader().spatial_shape(uids),
+                       native_crop=lambda starts, ends: self._native_volume(uids, (starts, ends)).data)
         return build_box_input(ctx, self.s, log)
 
     def load_item(self, index: int, log: list[dict[str, Any]] | None = None
@@ -360,31 +387,47 @@ class ImageDataset(Dataset):
                                   log=log)
         elif s.image_dim == "3d":
             uids = parse_series_uids(item[SERIES_UIDS])
-            volume = self._study_volume(uids)
-            data = volume.data
             study = str(item[STUDY_ID])
-            if self.training and study in self.annotation_boxes:
-                box, source_shape = self.annotation_boxes[study]
-                lesion = resize_box(box, source_shape, data.shape[-3:])
-                rng = np.random.default_rng([self.seed, self.epoch, int(index)])
-                data, origin = erase_background_box(data, lesion, rng, s.annotation_erase_attempts)
-                self.erase_log.append((study, origin))
-                if log is not None:
-                    log.append({"op": "annotation_erase", "lesion": [list(lesion[0]), list(lesion[1])],
-                                "origin": list(origin) if origin else None})
+
+            def target() -> np.ndarray:
+                # the [C, *target_size] volume (deterministic cache), loaded only when the item needs it:
+                # roi_crop with a box / mask builds its input from the native crop alone
+                data = self._study_volume(uids).data
+                if self.training and study in self.annotation_boxes:
+                    box, source_shape = self.annotation_boxes[study]
+                    lesion = resize_box(box, source_shape, data.shape[-3:])
+                    rng = np.random.default_rng([self.seed, self.epoch, int(index)])
+                    data, origin = erase_background_box(data, lesion, rng, s.annotation_erase_attempts)
+                    self.erase_log.append((study, origin))
+                    if log is not None:
+                        log.append({"op": "annotation_erase", "lesion": [list(lesion[0]), list(lesion[1])],
+                                    "origin": list(origin) if origin else None})
+                return data
+
             key = ImageKey(item[PATIENT_ID], study, item[SERIES_ID], "")
             record = self._mask(key, action)
             if s.box_mode != "none":
-                out = self._box_input(item, uids, data, study, log)
+                out = self._box_input(item, uids, target if s.box_mode == "roi_crop" else target(), study, log)
             elif s.mask_mode == "none":
-                out = data
+                out = target()
             elif record is None:      # full_image fallback
-                out = apply_mask_mode(data, None, s.mask_mode, roi_classes=s.mask_roi_classes, margin=s.roi_margin,
-                                      out_size=s.target_size, log=log)
+                out = apply_mask_mode(target(), None, s.mask_mode, roi_classes=s.mask_roi_classes,
+                                      margin=s.roi_margin, out_size=s.target_size, log=log)
             elif s.mask_mode == "roi_crop":
-                # ROI bbox on the native mask grid; crop image + mask at native resolution, then resize
-                native = self._native_volume(uids)
-                out = apply_mask_mode(native.data, record.array, "roi_crop", roi_classes=s.mask_roi_classes,
+                # ROI bbox on the native mask grid; crop image + mask at native resolution, then resize.
+                # Only the bbox region of the native volume is loaded (phase by phase); apply_mask_mode then
+                # finds the same bbox in the pre-cropped arrays (crop = whole), so the output is unchanged.
+                mask = np.asarray(record.array)
+                bbox = roi_bbox(mask, s.mask_roi_classes, s.roi_margin)
+                if bbox is not None:
+                    region = tuple(slice(a, b) for a, b in zip(*bbox))
+                    native = self._native_volume(uids, bbox)
+                    mask = np.ascontiguousarray(mask[region])
+                    if log is not None:
+                        log.append({"op": "native_precrop", "starts": list(bbox[0]), "ends": list(bbox[1])})
+                else:
+                    native = self._native_volume(uids)
+                out = apply_mask_mode(native.data, mask, "roi_crop", roi_classes=s.mask_roi_classes,
                                       margin=s.roi_margin, out_size=s.target_size, log=log)
             else:
                 # ROI on the native grid -> target grid by any-overlap resampling (never loses a lesion voxel)
@@ -392,7 +435,7 @@ class ImageDataset(Dataset):
                 if log is not None:
                     log.append({"op": "roi_resample", "rule": rule, "from": list(record.array.shape),
                                 "to": list(s.target_size)})
-                out = apply_mask_mode(data, roi.astype(np.int64), s.mask_mode, roi_classes=(1,),
+                out = apply_mask_mode(target(), roi.astype(np.int64), s.mask_mode, roi_classes=(1,),
                                       margin=s.roi_margin, out_size=s.target_size, log=log)
         else:
             uids = parse_series_uids(item[SERIES_UIDS])

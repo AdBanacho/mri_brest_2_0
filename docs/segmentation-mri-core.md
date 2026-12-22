@@ -187,6 +187,9 @@ Ready 2D images produce `masks/<key>.png` rows with `slice_id` set.
   NIfTI and sidecar exist and the sidecar's fingerprint matches. Each file is written to a temp file in the
   same directory and published with `os.replace`. The manifest, QC table and `COMPLETE` are written last.
   An output directory holding a different fingerprint is refused unless you pass `--overwrite`.
+  Reuse also requires the sidecar's annotation box and series UIDs to match the current ones (sidecars
+  written before 2026-12-22 have no `series_uids` and are judged by box only), so a corrected box is
+  segmented again.
 
 ### 4.5 Box needed at inference
 
@@ -258,6 +261,40 @@ they are listed in `segmentation_qc.csv`, and a rerun retries them while reusing
 
 `configs/duke_2d_mri_core_mask.conf` is the full example (2D slices selected by mask area,
 `mask_mode` ∈ {roi_crop, mask_channel}). `docs/slurm.md` §"Lesion segmentation" describes the Helios GPU job.
+
+### 7.1 Memory (reviewed 2026-12-22)
+
+*Root cause of the 200G C02/C03 jobs.* `LocalFileMaskProvider` decoded each NIfTI mask with
+`get_fdata(float32)` and returned it as **int64** (8 bytes per voxel, ~360 MB for a 512x512x170 Duke
+volume). Every `MaskDecision` kept that record, and `ItemTable.decisions` / the cohort `mask_audit` keep a
+decision for every study, so RAM grew with the cohort: ~90 GB at 257 studies (C02 job 27552703 OOM at 48G),
+~0.7 TB at 2000. Measured on synthetic 96x96x40 masks (`ItemBuilder`, 2D `mask_all`): retained memory
+11.9 MB for 4 studies and 47.3 MB for 16 (exactly n x the int64 mask) before; 0.8 MB for both after.
+
+*Changes.*
+
+* `imaging/masks/local.py`: records are `LazyMaskRecord`s that do not own voxels. `array` is decoded on
+  access through a per-process LRU of 2 files (`cache_size`); masks are read via `dataobj` and stored in the
+  narrowest integer type (uint8 for MRI-CORE masks), read-only. The file sha256 is cached by
+  (size, mtime). Pickling the provider (DataLoader workers) drops the cache. Distinct class codes are
+  cached per decoded file, so the per-item `check_mask` no longer runs `np.unique` over the whole volume.
+* `imaging/masks/policies.py`: the mask audit gains `roi_voxels` and `roi_bbox` (native grid, half-open);
+  the empty check uses the cached class codes. (`imaging/datasets.py` also strips voxels from plain
+  `MaskRecord`s before they enter the audit; that part belongs to the imaging owner.)
+* Segmentation (`prepare/segmentation/pipeline.py`): only the prompted slices are clipped (no clipped copy
+  of the whole volume), previews are clipped only while the preview quota lasts; memory is one study.
+* Embeddings (`prepare/mricore_embed.py`): vectors are kept as float arrays (not 768-key dicts per study),
+  subtraction and normalisation work in place, and each study is written to a per-study cache
+  (`--cache_dir`, default `<output stem>_cache/<settings key>/`, `os.replace`). The settings key hashes the
+  checkpoint sha256 and the vector-changing arguments; an entry is reused only if series UIDs, box and input
+  file size/mtime match. A job killed at its time limit resumes, and a larger cohort embeds only new studies.
+* Memory requests: C02/C03 back to base.conf's 48G (like C01); `segment_mri_core.slurm` and
+  `run_mricore_embed.slurm` 32G -> 16G (estimated peak ~6 GB: torch/CUDA host + one study). These are
+  estimates from code and synthetic measurements; no Helios MaxRSS has been recorded yet.
+
+Tests: `tests/unit/test_mricore_memory.py` (records own no voxels, bounded cache, dtype, retained memory does
+not grow with the cohort for `roi_crop`/`mask_max_area` and `mask_channel`/`mask_all`, box-change re-segmentation,
+embedding cache reuse and invalidation).
 
 ## 8. Implementation map and tests
 

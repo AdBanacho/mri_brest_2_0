@@ -14,6 +14,10 @@ channel, so the expected channel count is preserved.
 
 Invalid masks (key/geometry mismatch, undeclared class codes, wrong source kind)
 always follow ``invalid_policy`` (default ``error``; there is no config field yet).
+
+Memory: decisions are kept for every study of a cohort (item tables, audits), so they must not own
+voxels. The audit keeps summary numbers (``roi_voxels``, ``roi_bbox``); ``LocalFileMaskProvider`` returns
+records whose ``array`` is decoded on access through a bounded cache (docs/segmentation-mri-core.md §7.1).
 """
 
 from __future__ import annotations
@@ -31,7 +35,8 @@ from mribreast.imaging.volume import resize
 MASK_MODES = ("none", "roi_crop", "mask_channel", "foreground_only")
 MASK_POLICIES = ("error", "full_image", "drop")
 AUDIT_COLUMNS = ("patient_id", "study_id", "series_id", "slice_id", "purpose", "status", "action", "source",
-                 "model_id", "model_version", "training_provenance", "fingerprint", "detail", "prompt_source")
+                 "model_id", "model_version", "training_provenance", "fingerprint", "detail", "prompt_source",
+                 "roi_voxels", "roi_bbox")
 
 
 class MaskPolicyError(ValueError):
@@ -46,6 +51,8 @@ class MaskDecision:
     record: MaskRecord | None = None
     detail: str = ""
     purpose: str = "mask_mode"
+    roi_voxels: int | None = None   # summary of the native ROI (set by resolve_mask), never the voxels
+    roi_bbox: str = ""              # half-open "a0:b0,a1:b1[,a2:b2]" on the native mask grid
 
     def audit_row(self) -> dict[str, Any]:
         rec = self.record
@@ -55,7 +62,8 @@ class MaskDecision:
                 "model_version": rec.model_version if rec else "",
                 "training_provenance": rec.training_provenance if rec else "",
                 "fingerprint": rec.fingerprint if rec else "", "detail": self.detail,
-                "prompt_source": rec.prompt_source if rec else ""}
+                "prompt_source": rec.prompt_source if rec else "",
+                "roi_voxels": "" if self.roi_voxels is None else int(self.roi_voxels), "roi_bbox": self.roi_bbox}
 
 
 def _apply_policy(decision: MaskDecision, policy: str, raise_errors: bool = True) -> MaskDecision:
@@ -79,13 +87,34 @@ def check_mask(record: MaskRecord, key: ImageKey, expected: Geometry | None,
         return "invalid_geometry", f"mask grid {record.geometry.shape} / affine differ from image grid {expected.shape}"
     if tuple(np.asarray(record.array).shape) != tuple(record.geometry.shape):
         return "invalid_geometry", "mask array shape differs from its declared geometry"
-    codes = set(np.unique(np.asarray(record.array)).astype(int).tolist())
+    codes = set(record_codes(record))
     undeclared = codes.difference(int(c) for c in record.class_codes)
     if undeclared:
         return "invalid_codes", f"undeclared class codes {sorted(undeclared)}"
     if mask_kind is not None and record.source not in (mask_kind, "synthetic"):
         return "source_mismatch", f"mask source {record.source!r} but mask_kind={mask_kind!r}"
     return "ok", ""
+
+
+def record_codes(record: MaskRecord) -> tuple[int, ...]:
+    """Distinct class codes of a record (cached by lazy records, so a check per item does not re-scan)."""
+    cached = getattr(record, "present_codes", None)
+    if callable(cached):
+        return tuple(int(c) for c in cached())
+    return tuple(int(c) for c in np.unique(np.asarray(record.array)))
+
+
+def roi_summary(mask: np.ndarray, roi_classes: Sequence[int]) -> tuple[int, str]:
+    """``(ROI voxel count, half-open bbox text)`` of the native mask; bbox ``""`` when empty."""
+    roi = np.isin(np.asarray(mask), np.asarray(list(roi_classes)))
+    count = int(np.count_nonzero(roi))
+    if not count:
+        return 0, ""
+    spans = []
+    for axis in range(roi.ndim):
+        present = np.flatnonzero(roi.any(axis=tuple(a for a in range(roi.ndim) if a != axis)))
+        spans.append(f"{int(present[0])}:{int(present[-1]) + 1}")
+    return count, ",".join(spans)
 
 
 def resolve_mask(provider: MaskProvider, key: ImageKey, *, fold: int | None, expected: Geometry | None,
@@ -100,10 +129,11 @@ def resolve_mask(provider: MaskProvider, key: ImageKey, *, fold: int | None, exp
     status, detail = check_mask(record, key, expected, mask_kind)
     if status != "ok":
         return _apply_policy(MaskDecision(key, status, "", record, detail, purpose), invalid_policy, raise_errors)
-    if not np.isin(np.asarray(record.array), np.asarray(list(roi_classes))).any():
+    if not set(record_codes(record)).intersection(int(c) for c in roi_classes):
         return _apply_policy(MaskDecision(key, "empty", "", record, f"no voxels of ROI classes {list(roi_classes)}",
-                                          purpose), empty_policy, raise_errors)
-    return MaskDecision(key, "ok", "use", record, "", purpose)
+                                          purpose, roi_voxels=0), empty_policy, raise_errors)
+    voxels, bbox = roi_summary(record.array, roi_classes)
+    return MaskDecision(key, "ok", "use", record, "", purpose, roi_voxels=voxels, roi_bbox=bbox)
 
 
 def roi_array(mask: np.ndarray, roi_classes: Sequence[int]) -> np.ndarray:

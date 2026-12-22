@@ -216,6 +216,16 @@ written. Tests: `tests/unit/test_archive_frozen.py` (6), `tests/slurm/test_submi
 moved to `campaign_v2`. **Not done:** the same freeze on Helios and an archive of the v1 checkpoints on scratch
 (`configs/campaign/README.md`, "Freezing v1 on Helios").
 
+## 4f. Cache and memory review (executed 2026-12-22, local PC, synthetic data only)
+Mask records no longer hold voxels (the cause of the C02/C03 200G requirement: every study's int64 mask stayed
+in the item tables), native-grid crops load one phase at a time, cache schema 2 (uncompressed `.npz`, gzip
+sources keyed by content, native grid not cached, lock fallback), MRI-CORE embeddings cached per study and
+resumable, segmentation reuse requires the same box. Tests: `test_imaging_cache_memory.py` (14),
+`test_mricore_memory.py` (8); full suite incl. slow e2e: 637 passed, 2 skipped, 2 xfailed, 1 failed (pre-existing
+`test_probabilities_are_float64_and_do_not_saturate`). **Not verified:** RAM on Helios (C02/C03 now 48G, segmentation
+and embedding 16G are estimates; check `sacct MaxRSS`); the existing `$SCRATCH/duke/prepared` cache is rebuilt
+once under schema 2 (run `--prepare` before the campaign).
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

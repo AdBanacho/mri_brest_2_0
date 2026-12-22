@@ -38,19 +38,52 @@ Legacy references point to `C:\code\mri_brest` (`mriBreastDuke/...`).
 
 ## 3. Deterministic cache (`prepared_root`, `subtraction_root`)
 
-Key = sha256 of `{cache_schema_version, kind (phase|difference), sources [uid, size,
-mtime_ns, sha256(first 64 KiB)], target_size, normalisation, resize_backend,
-align_corners, dtype}`. Legacy keyed only on `abspath(image_root)` + size, so
-preparation variants could share entries. Layout:
-`<root>/<kind>/<key[:2]>/<key>.nii.gz` + `<key>.json` (key payload) + `<key>.lock`.
-The NIfTI `descrip` holds `mbc1:<sha256 of voxels>`.
+Key = sha256 of `{cache_schema_version (2), kind (phase|difference), sources [uid, size,
+sha256(first 64 KiB), sha256(last 64 KiB) (+ mtime_ns for uncompressed files)], target_size,
+normalisation, resize_backend, align_corners, dtype}`. For `.nii.gz` sources the last 8 bytes are
+the gzip CRC32 + length of the whole stream, so the key follows the content: copies, `touch` and a
+restored scratch keep it; changed voxels change it. Nothing that does not change the array is in
+the key (`image_root` path, model, `box_mode`, margins, `phase_count`, mask settings), so every
+run/config with the same target size, subtraction and normalisation shares the same entries (all
+campaign configs share `$SCRATCH/duke/prepared`). Legacy keyed only on `abspath(image_root)` + size.
 
-Readers take a shared lock (`fcntl.flock` / Windows `LockFileEx`; fallback
-`filelock.FileLock`, exclusive). A miss or corrupt entry (load error or checksum
-mismatch) takes the exclusive lock, re-checks, builds from the read-only sources,
-writes a temp file in the entry directory and publishes with `os.replace`.
-Non-corruption errors (e.g. `PermissionError`) are raised, never rebuilt.
-Augmentations are never cached. 2D slicing uses the same cache at original size.
+Layout: `<root>/<kind>/<key[:2]>/<key>.npz` (uncompressed zip: `data` float32, `affine`, `version`)
++ `<key>.json` (key payload, shape, voxel sha256; audit only) + `<key>.lock`. Uncompressed because
+z-scored float32 hardly compresses (gzip saved ~10 %) while inflating it was ~10x slower (0.30 s vs
+0.03 s per 256x256x64 phase on a laptop). `np.load` verifies each member's zip CRC32: a truncated,
+damaged or old-schema entry is rebuilt from the read-only sources; other read errors (e.g.
+`PermissionError`) are raised, never rebuilt. Disk: 16.8 MB per phase at 256x256x64, i.e. ~84 MB per
+5-phase study (~22 GB for 257 studies, ~170 GB for 2000).
+
+**Only the target grid is cached.** Native-grid volumes (2D slicing, `roi_crop` / `dual_stream`
+crops) are z-scored from the source on every load: a native float32 entry is ~2x the int16 source
+(~180 MB per Duke phase, ~1.8 TB for 2000 studies) and reading it (3.6 s) was slower than recomputing
+(2.0 s per 512x512x170 phase). Schema-1 `.nii.gz` entries are ignored and can be deleted.
+
+Concurrency: readers take a shared lock (`fcntl.flock` / Windows `LockFileEx`; fallback
+`filelock.FileLock`, exclusive). A miss or corrupt entry takes the exclusive lock, re-checks, removes
+this key's temp files older than 1 h (left by killed jobs), builds, writes a temp file in the entry
+directory, fsyncs it and publishes with `os.replace`. `flock` locks die with their process, so a
+killed Slurm task never leaves a held lock. On Lustre, locks are cluster-wide only with the `flock`
+mount option (`localflock`: node-local); if `flock` is unsupported (ENOSYS/EOPNOTSUPP/ENOLCK) the lock
+becomes a no-op with one warning. Either way readers only see complete entries; at worst an entry is
+built twice. Augmentations are never cached.
+
+`python -m mribreast prepare` (`run_experiment.sh --prepare`) warms the cache once for the whole
+cohort (`ImageBranch.warm_cache`, `num_workers` threads), so training tasks only read it.
+
+### Memory (verified 2026-12-22 with unit tests; no cluster measurement)
+
+Nothing is preloaded: datasets hold the item table, and every item is read from the cache when it
+is used. Per item, channels are prepared one at a time into one preallocated array. Native-grid crops
+(`box_mode=roi_crop|dual_stream`, 3D `mask_mode=roi_crop`) load the native grid one phase at a time
+and keep only the crop, so peak memory is one native phase plus the crop (it was all phases twice, ~1.8 GB
+per worker for a 5-phase Duke study). `roi_crop` with a box no longer reads the target volume. The 3D
+dataset keeps no study memo (the 2D one keeps one study for consecutive slices). Item tables keep
+mask decisions for audits without their voxel arrays (`datasets.audit_copy`), so RAM no longer grows
+with the cohort (before: one int64 native mask per study, ~0.3 GB each). Estimate for the 3D baseline
+(5 x 256x256x64, batch 4, 4 workers, prefetch 2): batch 335 MB; in-flight batches ~2.7 GB; workers
+~0.5 GB each; main process ~4-6 GB (torch/CUDA/Lightning). Peak ~10-14 GB, independent of cohort size.
 
 ## 4. Annotation boxes (`use_annotation_boxes`)
 
@@ -219,8 +252,8 @@ side, joint crop then joint resize), `mask_channel` (binary ROI appended), and
 ROI geometry is always computed on the **native mask grid** (2D and 3D):
 
 * `roi_crop`: bbox on the native grid; image and mask are cropped at native
-  resolution and then resized to the target (3D uses an uncached-size native
-  volume, i.e. phases z-scored / differences built on the original grid, then
+  resolution and then resized to the target (3D uses an uncached native
+  volume, loaded only inside the ROI bbox, i.e. phases z-scored / differences built on the original grid, then
   crop+resize; cannot be combined with `use_annotation_boxes`).
 * `mask_channel` / `foreground_only`: the binary ROI is resampled to the target
   grid with the image's own interpolation (bilinear/trilinear, `align_corners=False`)

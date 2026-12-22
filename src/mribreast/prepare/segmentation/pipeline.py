@@ -8,7 +8,11 @@ torch and is tested with a fake. Two inputs:
 * Ready 2D images (image manifest with a ``lesion_box`` column ``[h0, h1, w0, w1]``): one PNG per image key.
 
 Outputs are published atomically per study. A rerun skips studies whose sidecar carries the same
-``settings_fingerprint``.
+``settings_fingerprint`` and, for NIfTI studies, the same annotation box and series UIDs (a corrected box
+or a re-converted study is segmented again).
+
+Memory is per study, not per cohort: one input volume (float32) and its uint8 mask; only the clipped
+prompted slices are copied, and QC/manifest rows are small dicts.
 """
 
 from __future__ import annotations
@@ -154,20 +158,31 @@ def load_input_volume(uids: Sequence[str], image_root: str | os.PathLike, spec: 
     return np.ascontiguousarray(volume, dtype=np.float32), tuple(ref.shape), ref_affine
 
 
-def clip_volume(volume: np.ndarray, percentiles: tuple[float, float]) -> tuple[np.ndarray, float]:
+def clip_range(volume: np.ndarray, percentiles: tuple[float, float]) -> tuple[float, float]:
     lo, hi = np.percentile(volume, percentiles)
-    return np.clip(volume, lo, hi).astype(np.float32), float(lo)
+    return float(lo), float(hi)
+
+
+def clip_volume(volume: np.ndarray, percentiles: tuple[float, float]) -> tuple[np.ndarray, float]:
+    lo, hi = clip_range(volume, percentiles)
+    return np.clip(volume, lo, hi).astype(np.float32), lo
+
+
+def clipped_slice(volume: np.ndarray, axis: int, index: int, lo: float, hi: float) -> np.ndarray:
+    """One plane clipped to the volume's percentile range (no clipped copy of the whole volume)."""
+    return np.clip(extract_slice(volume, axis, index, channel_first=False), lo, hi).astype(np.float32)
 
 
 def segment_volume(volume: np.ndarray, box: Box, settings: SegmentSettings, segmenter
                    ) -> tuple[np.ndarray, dict[str, Any], int]:
     """Return ``(uint8 mask on the volume grid, qc, index of the slice with the largest mask)``."""
-    clipped, fill = clip_volume(volume, settings.clip_percentiles)
+    fill, hi = clip_range(volume, settings.clip_percentiles)
     axis = settings.slice_axis
     slices = list(g.slice_range(box, axis, volume.shape[axis], settings.slice_margin))
-    planes = [extract_slice(clipped, axis, i, channel_first=False) for i in slices]
+    planes = [clipped_slice(volume, axis, i, fill, hi) for i in slices]
     box2d = g.box_in_plane(box, axis)
     outcomes = segment_planes(planes, box2d, settings, segmenter, fill)
+    del planes
     mask = np.zeros(volume.shape, dtype=np.uint8)
     for index, outcome in zip(slices, outcomes):
         where = [slice(None)] * 3
@@ -235,14 +250,21 @@ class _Run:
                 "grid_source": grid_source, "training_provenance": self.settings.training_provenance,
                 "known_overlap": self.settings.known_overlap, "fold": "", "prompt_source": PROMPT_SOURCE}
 
-    def reuse(self, sidecar: Path, mask_path: Path) -> dict[str, Any] | None:
+    def reuse(self, sidecar: Path, mask_path: Path, expect: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+        """Sidecar of a finished item when its settings (and ``expect``: box, series UIDs) still match."""
         if not (sidecar.is_file() and mask_path.is_file()):
             return None
         try:
             data = read_json(sidecar)
         except (OSError, ValueError):
             return None
-        return data if data.get("settings_fingerprint") == self.fingerprint else None
+        if data.get("settings_fingerprint") != self.fingerprint:
+            return None
+        for name, value in (expect or {}).items():
+            # sidecars written before a field was recorded lack it: accepted (same settings fingerprint)
+            if name in data and _jsonable(data[name]) != _jsonable(value):
+                return None
+        return data
 
     def preview(self, name: str, image: np.ndarray, mask: np.ndarray, key: ImageKey, meta: Mapping[str, Any]) -> None:
         if self.n_previews >= self.previews:
@@ -253,6 +275,10 @@ class _Run:
         write_mask_preview(image, mask, self.output_dir / "previews" / f"{name}.preview", key=key.as_tuple(),
                            metadata=dict(meta))
         self.n_previews += 1
+
+
+def _jsonable(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=str))
 
 
 def _prepare_output_dir(output_dir: Path, fingerprint: str, overwrite: bool) -> None:
@@ -349,7 +375,8 @@ def run_nifti(studies: pd.DataFrame, boxes: Mapping[str, Box], image_root: str |
         rel = f"masks/{name}.nii.gz"
         mask_path, sidecar = output_dir / rel, output_dir / "masks" / f"{name}.json"
         started = time.time()
-        reused = run.reuse(sidecar, mask_path)
+        expect = {"box": box, "series_uids": list(uids)}
+        reused = run.reuse(sidecar, mask_path, expect)
         if reused is not None:
             run.qc.append({**base, **reused["qc"], "reused": True})
             run.rows.append(run.manifest_row(key, rel, key.series_id))
@@ -365,13 +392,15 @@ def run_nifti(studies: pd.DataFrame, boxes: Mapping[str, Box], image_root: str |
             continue
         qc = {"status": "segmented", "detail": qc.pop("detail", ""), **qc, "seconds": round(time.time() - started, 3)}
         write_json_atomic(sidecar, {"settings_fingerprint": fingerprint, "study_id": study, "box": box,
-                                    "grid_shape": shape, "qc": qc})
+                                    "series_uids": list(uids), "grid_shape": shape, "qc": qc})
         run.qc.append({**base, **qc, "reused": False})
         run.rows.append(run.manifest_row(key, rel, key.series_id))
-        clipped, _ = clip_volume(volume, settings.clip_percentiles)
-        run.preview(name, extract_slice(clipped, settings.slice_axis, best, channel_first=False),
-                    extract_slice(mask, settings.slice_axis, best, channel_first=False), key,
-                    {"slice_index": best, "slice_axis": settings.slice_axis, "box": box, "input": settings.input})
+        if run.n_previews < run.previews:          # no clipping work once the preview quota is used
+            lo, hi = clip_range(volume, settings.clip_percentiles)
+            run.preview(name, clipped_slice(volume, settings.slice_axis, best, lo, hi),
+                        extract_slice(mask, settings.slice_axis, best, channel_first=False), key,
+                        {"slice_index": best, "slice_axis": settings.slice_axis, "box": box, "input": settings.input})
+        del volume, mask
         log(f"[ok] {study}: {qc['mask_voxels']} voxels on {qc['n_slices_nonempty']}/{qc['n_slices_prompted']} slices")
     return _finish(run, inputs={"image_root": str(image_root), "n_studies": int(len(studies)), **(inputs or {})},
                    coverage=coverage, studies=studies)

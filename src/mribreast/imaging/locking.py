@@ -8,12 +8,22 @@
 Locks are advisory and block until acquired. They protect a cache entry while a
 reader has the published file open (Windows cannot ``os.replace`` an open file)
 and serialise writers so an entry is built once.
+
+Shared filesystems: ``flock`` locks are released by the kernel when the holder dies
+(a killed Slurm task leaves the ``.lock`` file but never a held lock). On Lustre they
+are coherent across nodes only with the ``flock`` mount option; with ``localflock``
+they are node-local, and with ``noflock`` ``flock`` fails with ENOSYS/EOPNOTSUPP. In
+that last case the lock degrades to a no-op with a one-time warning: cache entries are
+still published atomically (temp file + ``os.replace``), so readers never see partial
+data; at worst two tasks build the same entry.
 """
 
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
+import warnings
 from pathlib import Path
 from typing import Iterator
 
@@ -23,6 +33,21 @@ except ImportError:  # pragma: no cover - Windows
     fcntl = None  # type: ignore[assignment]
 
 _WINDOWS = os.name == "nt"
+# flock not supported by the filesystem (e.g. Lustre mounted with noflock, some NFS setups)
+_UNSUPPORTED_ERRNOS = {errno.ENOSYS, errno.EOPNOTSUPP, getattr(errno, "ENOTSUP", errno.EOPNOTSUPP), errno.ENOLCK}
+_warned_unsupported: set[str] = set()
+
+
+def _flock_unsupported(error: OSError, path: Path) -> bool:
+    if error.errno not in _UNSUPPORTED_ERRNOS:
+        return False
+    directory = str(path.parent)
+    if directory not in _warned_unsupported:
+        _warned_unsupported.add(directory)
+        warnings.warn(f"file locks are not supported under {directory} ({error}); continuing without locks "
+                      "(entries are still published atomically, an entry may be built twice)", RuntimeWarning,
+                      stacklevel=3)
+    return True
 
 
 def _windows_lock(fd: int, exclusive: bool) -> None:  # pragma: no cover - platform specific
@@ -83,17 +108,24 @@ class ReadWriteFileLock:
             return
         fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o666)
         try:
+            locked = True
             if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+                except OSError as error:
+                    if not _flock_unsupported(error, self.path):
+                        raise
+                    locked = False
             else:
                 _windows_lock(fd, exclusive)
             try:
                 yield
             finally:
-                if fcntl is not None:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                else:
-                    _windows_unlock(fd)
+                if locked:
+                    if fcntl is not None:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    else:
+                        _windows_unlock(fd)
         finally:
             os.close(fd)
 

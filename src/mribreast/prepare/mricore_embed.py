@@ -26,6 +26,13 @@ Output (written atomically, never next to or inside ``image_root``):
 * ``<output stem>_provenance.json`` - checkpoint sha256, MRI-CORE git commit, arguments,
   weight-loading check, counts.
 
+Per-study cache (``--cache_dir``, default ``<output stem>_cache/``): every embedded study is written
+atomically to ``<cache_dir>/<settings key>/<study>.json`` as soon as it is done. The settings key hashes the
+checkpoint sha256 and every argument that changes a vector (phase, subtract_phase, pool, layer,
+image_size, max_slices, roi_margin); an entry is reused only when its series UIDs, box and input file
+size/mtime still match. A killed or timed-out job therefore resumes where it stopped, and a larger cohort
+only embeds the new studies. Memory is one study's volume plus the model, not the cohort.
+
 Box convention: :mod:`mribreast.imaging.annotations` (array axes ``(column, row, slice)``).
 """
 
@@ -34,6 +41,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
+import re
 import subprocess
 import sys
 import types
@@ -50,6 +59,8 @@ LAYERS = ("neck", "blocks")
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 PATCH_SIZE = 16
+CACHE_VERSION = "mricore-embed-cache-v1"
+VECTOR_ARGS = ("phase", "subtract_phase", "pool", "layer", "image_size", "max_slices", "roi_margin")
 
 
 # ----------------------------------------------------------------------------- pure helpers
@@ -59,7 +70,9 @@ def normalise_volume(volume: np.ndarray, low: float = 0.5, high: float = 99.5) -
     lo, hi = np.percentile(volume, [low, high])
     if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
         return np.zeros_like(volume)
-    return np.clip((volume - lo) / (hi - lo), 0.0, 1.0).astype(np.float32)
+    out = volume - np.float32(lo)                  # one float32 copy, then in place
+    out /= np.float32(hi - lo)
+    return np.clip(out, 0.0, 1.0, out=out)
 
 
 def select_slices(start: int, end: int, max_slices: int) -> list[int]:
@@ -292,12 +305,117 @@ def cohort_studies(clinical_features_file: str, metadata_file: str, profile: str
     return frame[[PATIENT_ID, STUDY_ID, SERIES_UIDS]].reset_index(drop=True)
 
 
+def cache_key(checkpoint_sha256: str, arguments: Mapping[str, Any]) -> str:
+    """Hash of everything that changes an embedding vector (not device, batch size, paths or limit)."""
+    payload = {"version": CACHE_VERSION, "checkpoint": checkpoint_sha256,
+               "args": {k: arguments.get(k) for k in VECTOR_ARGS}}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+class EmbeddingCache:
+    """One JSON file per study under ``<directory>/<key>/``, published with ``os.replace``."""
+
+    def __init__(self, directory: Path, key: str):
+        self.directory = Path(directory) / key
+        self.key = key
+        self.hits = 0
+        self.writes = 0
+
+    def _path(self, study: str) -> Path:
+        return self.directory / (re.sub(r"[^A-Za-z0-9._-]", "_", str(study)) + ".json")
+
+    def load(self, study: str, expect: Mapping[str, Any]) -> dict[str, Any] | None:
+        path = self._path(study)
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if data.get("key") != self.key or data.get("study_id") != str(study):
+            return None
+        if any(json.dumps(data.get(k), default=str) != json.dumps(v, default=str) for k, v in expect.items()):
+            return None
+        self.hits += 1
+        return data
+
+    def store(self, study: str, payload: Mapping[str, Any]) -> None:
+        from mribreast.artifacts import write_json_atomic
+
+        self.directory.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(self._path(study), {"key": self.key, "study_id": str(study), **payload})
+        self.writes += 1
+
+
+def _input_stamp(paths: Sequence[Path]) -> list[list[Any]]:
+    out = []
+    for path in paths:
+        stat = os.stat(path)
+        out.append([path.name, int(stat.st_size), int(stat.st_mtime_ns)])
+    return out
+
+
+def embed_studies(studies: pd.DataFrame, matched: Mapping[str, Any], box_status: Mapping[str, tuple[str, str]],
+                  image_root: Path, args, *, encoder, final_norm, columns: Sequence[str], device: str,
+                  cache: EmbeddingCache | None = None) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+    """Embed every study (one at a time; vectors kept as float arrays, not per-feature dicts)."""
+    from mribreast.imaging.geometry import SeriesNotFoundError, load_series, parse_series_uids, series_path
+
+    meta, vectors, audit = [], [], []
+    for n, study in enumerate(studies.itertuples(index=False), start=1):
+        patient, sid = getattr(study, PATIENT_ID), getattr(study, STUDY_ID)
+        uids = parse_series_uids(getattr(study, SERIES_UIDS))
+        record = {PATIENT_ID: patient, STUDY_ID: sid, "status": "ok", "detail": ""}
+        try:
+            if args.phase >= len(uids):
+                raise ValueError(f"study has {len(uids)} phases, --phase {args.phase} requested")
+            box = matched[sid][0] if sid in matched else None
+            if box is None and args.pool != "global":
+                status, detail = box_status.get(sid, ("missing_box", ""))
+                raise LookupError(f"box {status}: {detail}".rstrip(": "))
+            phases = [args.phase] + ([] if args.subtract_phase is None else [args.subtract_phase])
+            paths = [series_path(image_root, uids[k]) for k in phases]
+            expect = {"series_uids": [uids[k] for k in phases], "box": box, "inputs": _input_stamp(paths)}
+            cached = cache.load(sid, expect) if cache is not None else None
+            if cached is not None:
+                vector, used = np.asarray(cached["vector"], dtype=np.float64), int(cached["n_slices"])
+            else:
+                volume, _ = load_series(paths[0])
+                volume = np.asarray(volume, dtype=np.float32)
+                if args.subtract_phase is not None:
+                    base, _ = load_series(paths[1])
+                    if base.shape != volume.shape:
+                        raise ValueError(f"phase shapes differ: {volume.shape} vs {base.shape}")
+                    volume -= np.asarray(base, dtype=np.float32)
+                    del base
+                volume = normalise_volume(volume)
+                vector, used = study_embedding(
+                    volume, box, encoder=encoder, layer=args.layer, pool=args.pool,
+                    image_size=args.image_size, max_slices=args.max_slices, roi_margin=args.roi_margin,
+                    batch_size=args.batch_size, device=device, final_norm=final_norm)
+                del volume
+                if len(vector) != len(columns):
+                    raise ValueError(f"encoder gave {len(vector)} features, expected {len(columns)}")
+                if cache is not None:
+                    cache.store(sid, {**expect, "n_slices": used, "vector": [float(v) for v in vector]})
+            meta.append({PATIENT_ID: patient, STUDY_ID: sid, "series_uid": uids[args.phase], "phase": args.phase,
+                         "n_slices": used})
+            vectors.append(np.asarray(vector, dtype=np.float64))
+            record["detail"] = f"slices={used}" + (" (cached)" if cached is not None else "")
+        except (SeriesNotFoundError, FileNotFoundError, LookupError, ValueError) as exc:
+            record.update(status="skipped", detail=str(exc))
+        audit.append(record)
+        print(f"[{n}/{len(studies)}] {patient} {record['status']} {record['detail']}", flush=True)
+    head = pd.DataFrame(meta, columns=[PATIENT_ID, STUDY_ID, "series_uid", "phase", "n_slices"])
+    values = pd.DataFrame(np.vstack(vectors) if vectors else np.empty((0, len(columns))), columns=list(columns))
+    return pd.concat([head, values], axis=1), audit
+
+
 def run(args) -> int:
     import torch
 
     from mribreast.artifacts import write_json_atomic, write_text_atomic
     from mribreast.imaging.annotations import annotation_coverage, load_annotation_boxes
-    from mribreast.imaging.geometry import SeriesNotFoundError, load_series, parse_series_uids, series_path
 
     output = Path(args.output)
     image_root = Path(args.image_root).resolve()
@@ -320,51 +438,27 @@ def run(args) -> int:
     dim = 256 if args.layer == "neck" else 768
     columns = feature_columns(args.pool, dim)
 
-    rows, audit = [], []
-    for n, study in enumerate(studies.itertuples(index=False), start=1):
-        patient, sid = getattr(study, PATIENT_ID), getattr(study, STUDY_ID)
-        uids = parse_series_uids(getattr(study, SERIES_UIDS))
-        record = {PATIENT_ID: patient, STUDY_ID: sid, "status": "ok", "detail": ""}
-        try:
-            if args.phase >= len(uids):
-                raise ValueError(f"study has {len(uids)} phases, --phase {args.phase} requested")
-            box = matched[sid][0] if sid in matched else None
-            if box is None and args.pool != "global":
-                status, detail = box_status.get(sid, ("missing_box", ""))
-                raise LookupError(f"box {status}: {detail}".rstrip(": "))
-            volume, _ = load_series(series_path(image_root, uids[args.phase]))
-            volume = np.asarray(volume, dtype=np.float32)
-            if args.subtract_phase is not None:
-                base, _ = load_series(series_path(image_root, uids[args.subtract_phase]))
-                if base.shape != volume.shape:
-                    raise ValueError(f"phase shapes differ: {volume.shape} vs {base.shape}")
-                volume = volume - np.asarray(base, dtype=np.float32)
-            vector, used = study_embedding(
-                normalise_volume(volume), box, encoder=encoder, layer=args.layer, pool=args.pool,
-                image_size=args.image_size, max_slices=args.max_slices, roi_margin=args.roi_margin,
-                batch_size=args.batch_size, device=device, final_norm=final_norm)
-            rows.append({PATIENT_ID: patient, STUDY_ID: sid, "series_uid": uids[args.phase], "phase": args.phase,
-                         "n_slices": used, **dict(zip(columns, vector))})
-            record["detail"] = f"slices={used}"
-        except (SeriesNotFoundError, LookupError, ValueError) as exc:
-            record.update(status="skipped", detail=str(exc))
-        audit.append(record)
-        print(f"[{n}/{len(studies)}] {patient} {record['status']} {record['detail']}", flush=True)
+    ckpt = Path(args.checkpoint)
+    checkpoint_sha256 = _sha256(ckpt.resolve())
+    cache = EmbeddingCache(Path(args.cache_dir) if args.cache_dir else Path(f"{output.with_suffix('')}_cache"),
+                           cache_key(checkpoint_sha256, vars(args)))
+    table, audit = embed_studies(studies, matched, box_status, image_root, args, encoder=encoder,
+                                 final_norm=final_norm, columns=columns, device=device, cache=cache)
+    embedded = len(table)
 
     output.parent.mkdir(parents=True, exist_ok=True)
     stem = output.with_suffix("")
-    table = pd.DataFrame(rows, columns=[PATIENT_ID, STUDY_ID, "series_uid", "phase", "n_slices", *columns])
     write_text_atomic(output, table.to_csv(index=False, float_format="%.7g"))
     write_text_atomic(Path(f"{stem}_audit.csv"), pd.DataFrame(audit).to_csv(index=False))
-    ckpt = Path(args.checkpoint)
     write_json_atomic(Path(f"{stem}_provenance.json"), {
         "mricore_repo": str(Path(args.mricore_repo).resolve()), "mricore_commit": _git_commit(Path(args.mricore_repo)),
-        "checkpoint": str(ckpt.resolve()), "checkpoint_sha256": _sha256(ckpt.resolve()),
+        "checkpoint": str(ckpt.resolve()), "checkpoint_sha256": checkpoint_sha256,
         "weight_check": weight_check, "device": device, "torch": torch.__version__,
         "arguments": {k: v for k, v in vars(args).items() if k != "func"},
-        "studies": len(studies), "embedded": len(rows), "skipped": len(audit) - len(rows), "features": len(columns)})
-    print(f"wrote {output} ({len(rows)}/{len(studies)} studies, {len(columns)} features)")
-    return 0 if rows else 1
+        "studies": len(studies), "embedded": embedded, "skipped": len(audit) - embedded, "features": len(columns),
+        "cache": {"dir": str(cache.directory), "reused": cache.hits, "computed": cache.writes}})
+    print(f"wrote {output} ({embedded}/{len(studies)} studies, {len(columns)} features)")
+    return 0 if embedded else 1
 
 
 def add_parser(sub) -> None:
@@ -390,4 +484,6 @@ def add_parser(sub) -> None:
     p.add_argument("--batch_size", type=int, default=8)
     p.add_argument("--device", default=None, help="default: cuda if available, else cpu")
     p.add_argument("--limit", type=int, default=0, help="first N studies only (smoke runs)")
+    p.add_argument("--cache_dir", default=None,
+                   help="per-study embedding cache (default <output stem>_cache); reruns reuse finished studies")
     p.set_defaults(func=run)
