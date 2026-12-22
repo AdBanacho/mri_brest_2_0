@@ -204,7 +204,7 @@ committed; `runs/campaign` and `runs/archive` frozen; all cluster paths in root 
 
 1. ~~Primary endpoints: TN (B) and pCR ypT0/is (A), as proposed?~~ **Decided 2026-12-22 (user): yes** — `tn_hr` for B, `pcr_pooled` (ypT0/is ypN0) for A.
 2. Primary image model R1 (frozen MRI-CORE embeddings + LR), with R2/R3 as secondary comparisons?
-3. TCGA held out entirely (never trained on)?
-4. Approve the Helios budget (≈ 100–200 GPU-h, up to 350 with R3; ≈ 250 GB scratch).
-5. One paper with A and B, or two papers on the same infrastructure? The design supports both; the analysis plan
-   is written so that A and B can be split without changing it.
+3. ~~TCGA held out entirely?~~ **Decided 2026-12-22 (user): yes**, never trained on or tuned on; applied once in paper B.
+4. ~~Helios budget?~~ **Approved 2026-12-22 (user):** ≈ 100–200 GPU-h, up to 350 with R3; ≈ 250 GB scratch.
+5. ~~One paper or two?~~ **Decided 2026-12-22 (user): two papers** (A pCR, B virtual biopsy) on one infrastructure; each
+   has its own primary hypothesis at α = 0.05 (no Holm across papers).

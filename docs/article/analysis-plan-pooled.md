@@ -27,7 +27,8 @@ earlier, separate analysis.
 * **Fused model (A): F** = `α·p_R1 + (1−α)·p_T0`, α from {0.25, 0.5, 0.75} chosen in inner CV.
 * **Primary hypothesis A:** on the held-out **ISPY2** collection, AUC(F) − AUC(T0) > 0 (paired DeLong, two-sided).
 * **Primary hypothesis B:** on the held-out **ISPY2** collection, AUC(R1, `tn_hr`) > 0.5 (DeLong, two-sided).
-* α = 0.05 per paper; Holm across the two primary hypotheses if A and B are published together.
+* α = 0.05 per paper. A and B are **two separate papers** (decided 2026-12-22), each with one primary hypothesis,
+  so no correction across them. Each manuscript cites the other and this shared plan.
 * ISPY2 is the primary held-out collection because it is the largest (980; 316 pCR, ≈ 360 TN) and gives a 95 % CI
   half-width of about ±0.04. The DUKE held-out result is the **key secondary** analysis.
 * Wording: a non-significant ΔAUC is reported as such ("numerically higher", never "no difference" or "equivalent").
