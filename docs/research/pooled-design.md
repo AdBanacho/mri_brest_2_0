@@ -117,12 +117,31 @@ generalised from the current Duke-only `mricore-embed` (box ROI) to mask ROI for
 | Id | Representation | Head | Training data per LOCO fold | Purpose |
 |---|---|---|---|---|
 | T0 | none | penalised logistic regression on receptors (+ age) | pooled | **receptor baseline** (A) |
-| R1 | frozen MRI-CORE ROI embeddings (768-d, pre / early / late post and enhancement maps, mask ROI, pooled over lesion slices) | penalised LR per target (single-task) | pooled | **primary image model**: cheap, low overfitting risk, uses the foundation model |
+| R1 | frozen MRI-CORE ROI embeddings (768-d, pre / early / late post and enhancement maps, mask ROI, pooled over lesion slices) | penalised LR per target (single-task) | pooled | **key secondary**: cheap, low overfitting risk, uses the foundation model |
 | R1-mt | same embeddings | small MLP with one head per target, label masking | pooled | does multi-task help on frozen features? |
-| R2 | 3D DenseNet121 (existing image branch) on lesion crops, 3 phases + enhancement | multi-task heads, label masking | pooled | end-to-end comparison |
+| **R2** | 3D CNN on lesion crops (pre, early post, late post, enhancement map = 4 channels); DenseNet121 from scratch **or** ResNet18 with MedicalNet weights, chosen by gate G-init | multi-task heads (one per target), label masking; **primary prediction = mean of 5 seeds** | pooled | **primary image model** (decided 2026-12-22) |
+| R2-pre / R2-scratch | the R2 initialisation not chosen by G-init | as R2 | pooled | does 3D pretraining help? |
+| R2-seg | R2 + auxiliary lesion-segmentation decoder trained on the expert masks | as R2 + Dice loss | pooled | does attending to the tumour help? |
+| R1-juno | frozen Juno 3D breast-MRI encoder (NKI-AI, preprint 2026) ROI features + penalised LR | per target | pooled | breast-specific 3D foundation model; only if its licence allows research use and its pretraining data exclude our cohorts |
 | R3 | MRI-CORE encoder fine-tuned with adapters (2.5D: lesion slices, attention pooling) | multi-task heads | pooled | does fine-tuning the foundation model help over frozen? (GPU-heavy; gate G-R3) |
 | R1-single | R1 trained on one collection only | per target | ISPY2 only, Duke only | **does pooling help?** |
-| F | late fusion `p = α·p_image + (1−α)·p_receptor`, α chosen in inner CV | | pooled | fused model (A) |
+| F | late fusion `p = α·p_R2 + (1−α)·p_T0`, α chosen in inner CV | | pooled | fused model (A) |
+
+**R2 safeguards (fixed before the analysis plan is fixed).** Architecture, crop size and spacing, channels,
+augmentations, optimiser, learning-rate schedule, epochs and early-stopping rule are written into
+`configs/pooled/base.conf` and copied into the analysis plan. No hyperparameter search uses a held-out collection;
+early stopping, α, calibration and thresholds use inner folds only. The primary prediction is the mean probability
+of 5 seeds, so no seed is picked. Balanced sampling across collections; time-based phases; lesion-centred crops.
+
+**Other foundation models considered (literature check 2026-12-22).**
+
+| Model | What | Fit for us | Decision |
+|---|---|---|---|
+| MRI-CORE (`mri_foundation`) | 2D ViT-B, DINOv2 on MRI, plus SAM decoder | already integrated (embeddings, segmentation) | R1, R3, segmentation |
+| MedicalNet (Tencent) | 3D ResNet10–200 pretrained on 23 CT/MRI segmentation datasets, MIT licence | matches our `resnet10`/`resnet18` (MONAI); weights on Hugging Face | candidate R2 initialisation (G-init) |
+| Juno (NKI-AI, arXiv 2612.29117, Dec 2026) | 3D ViT-B, DINOv2-style on 27,732 breast MRI exams (NKI, Radboudumc) | breast-specific and 3D; authors report frozen features weak for lesion/subtype classification; licence and possible Duke/I-SPY overlap unverified | R1-juno, secondary, after licence + overlap check |
+| Pillar-0 (general 3D medical FM; used for longitudinal I-SPY2 pCR, arXiv 2608.09991) | 3D, 155k scans | that work needs serial scans; licence unchecked | not used |
+| 2D natural-image or CT-only FMs (DINOv2, SwinUNETR-CT) | | no MRI / no 3D benefit over MRI-CORE | not used |
 
 Label masking: a patient contributes loss only for the targets it has; each head's loss is averaged over labelled
 patients and weighted equally across heads. pCR heads are trained only on NAC patients.
@@ -175,17 +194,22 @@ committed; `runs/campaign` and `runs/archive` frozen; all cluster paths in root 
 | Segmentation S0 + S1 (4 LOCO + final) + S3 | < 5 GB | 30–60 |
 | R1 embeddings, all ≈ 2,150 studies × 3 phases | < 1 GB | 5–10 |
 | R1 / R1-mt / T0 / F, LOCO + internal, 5 seeds | – | CPU or < 5 |
-| R2 multi-task 3D, 3 LOCO folds + final, 5 seeds | cache ≈ 20 GB | 60–120 |
+| R2 multi-task 3D, 3 LOCO folds + final, 5 seeds; G-init pilot; R2-seg | cache ≈ 20 GB | 90–170 |
 | R3 fine-tuned MRI-CORE (only if gate G-R3 passes) | – | 60–150 |
-| **Total** | ≈ 250 GB peak scratch | **≈ 100–200**, up to 350 with R3 |
+| **Total** | ≈ 250 GB peak scratch | **≈ 130–230**, up to 380 with R3 (R2 primary adds G-init and R2-seg; within the approved order of magnitude) |
 
 ## 8. Gates (pre-specified)
 
 * **G-S**: segmentation quality (§3) before any mask-based run on Duke non-NAC patients.
-* **G-HR**: R1 `hr_pos` on the held-out ISPY2 fold must reach AUC ≥ 0.60 (positive control). If not, the pipeline
+* **G-HR**: R2 `hr_pos` in internal patient-grouped CV within the training collections (never a held-out fold) must
+  reach AUC ≥ 0.60 (positive control). If not, the pipeline
   is debugged before any pCR or TN result is looked at.
-* **G-R3**: R3 runs only if R2 beats R1 on at least one primary target in the internal ISPY2 CV, so the expensive
-  model is justified by data the held-out folds never see.
+* **G-init**: R2's initialisation (DenseNet121 from scratch vs ResNet18 with MedicalNet weights) is chosen on the
+  control target `hr_pos`, internal patient-grouped CV within DUKE and UCSF-sagittal only (ISPY2 labels unseen,
+  no primary or secondary endpoint looked at). Higher mean AUC wins; if |ΔAUC| < 0.01, DenseNet121 (the tested
+  existing branch). Decided before the analysis plan is fixed, and written into it.
+* **G-R3**: R3 runs only if a pilot on `hr_pos` (same data as G-init) shows it trains stably; it is a secondary
+  comparison either way.
 * No gate looks at held-out collection pCR or TN results.
 
 ## 9. Risks
@@ -203,7 +227,8 @@ committed; `runs/campaign` and `runs/archive` frozen; all cluster paths in root 
 ## 10. Decisions for the user
 
 1. ~~Primary endpoints: TN (B) and pCR ypT0/is (A), as proposed?~~ **Decided 2026-12-22 (user): yes** — `tn_hr` for B, `pcr_pooled` (ypT0/is ypN0) for A.
-2. Primary image model R1 (frozen MRI-CORE embeddings + LR), with R2/R3 as secondary comparisons?
+2. ~~Primary image model?~~ **Decided 2026-12-22 (user): R2** (3D CNN, multi-task, mean of 5 seeds, safeguards
+   above); R1 is the key secondary; R2-pre/R2-scratch, R2-seg, R3 and R1-juno are secondary.
 3. ~~TCGA held out entirely?~~ **Decided 2026-12-22 (user): yes**, never trained on or tuned on; applied once in paper B.
 4. ~~Helios budget?~~ **Approved 2026-12-22 (user):** ≈ 100–200 GPU-h, up to 350 with R3; ≈ 250 GB scratch.
 5. ~~One paper or two?~~ **Decided 2026-12-22 (user): two papers** (A pCR, B virtual biopsy) on one infrastructure; each

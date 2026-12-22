@@ -20,13 +20,17 @@ earlier, separate analysis.
 
 ## 2. Primary models and comparison
 
-* **Image model (both papers): R1**, frozen MRI-CORE encoder ROI embeddings (mask ROI; pre-contrast, early and late
-  post-contrast and enhancement map, selected by acquisition time) with an L2-penalised logistic regression per target,
-  penalty chosen in inner CV.
+* **Image model (both papers): R2**, a 3D CNN on lesion-centred crops (mask ROI; pre-contrast, early and late
+  post-contrast selected by acquisition time, and the enhancement map as four channels), one output head per target,
+  trained on all training collections with label masking and balanced sampling across collections. The
+  **prediction is the mean probability of 5 seeds**. The backbone (DenseNet121 from scratch or ResNet18 with MedicalNet
+  weights) is chosen by gate G-init (§6) and, with every training setting, written into this section before the plan
+  is fixed: *[to fill from `configs/pooled/base.conf`: backbone, crop, spacing, augmentations, optimiser, schedule,
+  epochs, early stopping]*. No setting is tuned on a held-out collection.
 * **Receptor baseline (A): T0**, logistic regression on HR, HER2 and age.
-* **Fused model (A): F** = `α·p_R1 + (1−α)·p_T0`, α from {0.25, 0.5, 0.75} chosen in inner CV.
+* **Fused model (A): F** = `α·p_R2 + (1−α)·p_T0`, α from {0.25, 0.5, 0.75} chosen in inner CV.
 * **Primary hypothesis A:** on the held-out **ISPY2** collection, AUC(F) − AUC(T0) > 0 (paired DeLong, two-sided).
-* **Primary hypothesis B:** on the held-out **ISPY2** collection, AUC(R1, `tn_hr`) > 0.5 (DeLong, two-sided).
+* **Primary hypothesis B:** on the held-out **ISPY2** collection, AUC(R2, `tn_hr`) > 0.5 (DeLong, two-sided).
 * α = 0.05 per paper. A and B are **two separate papers** (decided 2026-12-22), each with one primary hypothesis,
   so no correction across them. Each manuscript cites the other and this shared plan.
 * ISPY2 is the primary held-out collection because it is the largest (980; 316 pCR, ≈ 360 TN) and gives a 95 % CI
@@ -47,7 +51,7 @@ earlier, separate analysis.
 A:
 1. Same comparison on the held-out DUKE and UCSF-sagittal collections.
 2. Within HR×HER2 strata (four strata, each held-out collection).
-3. R1 image-only AUC vs 0.5.
+3. R2 image-only AUC vs 0.5.
 4. Strict definition `pcr_pooled_strict` (ypT0 ypN0).
 5. I-SPY2 treatment arm added to the receptor baseline (reported, not part of the primary model).
 
@@ -60,8 +64,9 @@ B:
 Both:
 1. **Does pooling help?** R1 trained on the training collections vs R1 trained on a single collection (ISPY2-only
    applied to DUKE; Duke-only applied to ISPY2).
-2. **Multi-task and end-to-end:** R1-mt, R2 (3D DenseNet121, multi-task) and, if gate G-R3 passes, R3 (fine-tuned
-   MRI-CORE), each vs R1.
+2. **Model comparisons (each vs R2, paired DeLong):** R1 (frozen MRI-CORE features + LR; key secondary), R1-mt,
+   the R2 initialisation not chosen by G-init, R2-seg (auxiliary segmentation head), R3 (fine-tuned MRI-CORE) and
+   R1-juno (frozen Juno features, only if its licence and pretraining data allow).
 3. **Lesion location:** Duke with box crops instead of masks.
 4. **Phase selection:** by index (0–2) instead of by acquisition time.
 5. Calibration (intercept, slope), Brier and ΔBrier, sensitivity and specificity at the inner-CV threshold.
@@ -70,7 +75,7 @@ Both:
 
 ## 5. Confounding and bias checks (reported, not tested)
 
-* Collection classifier on R1 embeddings (expected AUC ≈ 1).
+* Collection classifier on R2 and R1 representations (expected AUC ≈ 1).
 * Results by vendor and field strength inside each held-out collection.
 * Label prevalence per collection; calibration-in-the-large per held-out collection.
 * Segmentation provenance per case (`mask_kind` expert or predicted) and Dice of the segmenter on held-out expert masks.
@@ -80,7 +85,8 @@ Both:
 Gates may look only at quantities that are not primary or secondary outcomes on a held-out collection:
 
 * G-S: segmenter Dice on expert masks.
-* G-HR: R1 `hr_pos` internal CV within the training collections (positive control). **Amendment needed** if the
+* G-init: R2 backbone choice on `hr_pos`, internal CV within DUKE and UCSF-sagittal only (rule in the design §8).
+* G-HR: R2 `hr_pos` internal CV within the training collections (positive control). **Amendment needed** if the
   final plan moves this gate to a held-out collection.
 * Pipeline checks on synthetic data and descriptive cohort tables (counts, prevalence, acquisition parameters).
 
