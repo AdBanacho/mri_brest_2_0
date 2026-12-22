@@ -505,12 +505,23 @@ def duke_profile_series(meta: Path, profile: str, phase_order: str, phase_count:
     return uids
 
 
+def duke_dce_series(meta: Path) -> set[str]:
+    """Every DCE phase series (pre + all post passes, phase index parsed from the description as the ``general``
+    profile does) of every Duke study: the full cohort (design stage W0.2), no label filter."""
+    from mribreast.data.duke import assign_phase_indices, read_metadata_digest
+
+    digest = assign_phase_indices(read_metadata_digest(meta / DUKE_DIGEST))
+    return set(digest.loc[digest["phase_index"].notna(), "series_uid"].dropna().astype(str))
+
+
 def _derive_duke(meta: Path, sel: Mapping[str, str], subset: str, limit: int,
-                 profile_series: Callable[..., set[str]] | None = None):
+                 profile_series: Callable[..., set[str]] | None = None,
+                 all_series: Callable[[Path], set[str]] | None = None):
     from mribreast.prepare import nbia
 
-    if sel.get("cohort", "outcome") != "outcome":
-        raise ExternalError("Duke selection supports cohort=outcome only (the Oncotype cohort)")
+    cohort = sel.get("cohort", "outcome")
+    if cohort not in ("outcome", "all"):
+        raise ExternalError("Duke selection supports cohort=outcome (the Oncotype cohort) or all (full cohort, W0.2)")
     profile_series = profile_series or duke_profile_series
     used: set[str] = set()
     per_profile = {}
@@ -519,6 +530,10 @@ def _derive_duke(meta: Path, sel: Mapping[str, str], subset: str, limit: int,
         uids = profile_series(meta, profile, order, int(count))
         per_profile[spec] = len(uids)
         used |= uids
+    if cohort == "all":   # every DCE phase of every patient, plus what the Oncotype profiles use
+        dce = (all_series or duke_dce_series)(meta)
+        per_profile["all_dce_phases"] = len(dce)
+        used |= dce
     digest = nbia.read_nbia_metadata(meta / DUKE_DIGEST)
     rows = digest[digest["series_uid"].isin(used)]
     rows = _first_patients(rows, limit)

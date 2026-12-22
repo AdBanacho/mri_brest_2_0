@@ -61,6 +61,8 @@ class SeriesGeometry:
     files: list[str] = field(default_factory=list)   # sorted by slice position
     rescale: bool = False
     dtype: str = ""
+    acquisition_time_s: float | None = None     # series start (s after midnight; phases.series_start_time)
+    time_source: str = ""                       # DICOM tag it came from (pooled phase selection by time)
 
 
 def _require_pydicom():
@@ -156,13 +158,16 @@ def inspect_series(series_dir: str | os.PathLike, expected_uid: str, *, expected
     ras = np.diag([-1.0, -1.0, 1.0, 1.0]) @ lps
     import nibabel as nib
 
+    from mribreast.prepare.phases import series_start_time
+
+    start, time_tag = series_start_time(headers)
     slopes = {float(getattr(ds, "RescaleSlope", 1) or 1) for _, ds in headers}
     intercepts = {float(getattr(ds, "RescaleIntercept", 0) or 0) for _, ds in headers}
     return SeriesGeometry(
         series_uid=str(expected_uid), study_uid=study_uid, patient_id=str(getattr(first, "PatientID", "")),
         shape=(cols, rows, len(files)), spacing=(float(pixel_spacing[1]), float(pixel_spacing[0]), step),
         affine=ras.tolist(), orientation="".join(nib.aff2axcodes(ras)), files=files,
-        rescale=slopes != {1.0} or intercepts != {0.0})
+        rescale=slopes != {1.0} or intercepts != {0.0}, acquisition_time_s=start, time_source=time_tag)
 
 
 def _volume_nibabel(geometry: SeriesGeometry) -> np.ndarray:
@@ -206,6 +211,14 @@ def _write_sidecar(sidecar: Path, geometry, backend: str, reconstructed: bool = 
     os.replace(tmp, sidecar)
 
 
+def _sidecar_complete(sidecar: Path) -> bool:
+    """Sidecar present and written by a converter that records ``acquisition_time_s`` (the value may be null)."""
+    try:
+        return "acquisition_time_s" in json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+
+
 def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root: str | os.PathLike, *,
                    expected_study_uid: str | None = None, backend: str = "nibabel", overwrite: bool = False,
                    write_sidecar: bool = True) -> dict[str, Any]:
@@ -216,11 +229,18 @@ def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root
     target = output_root / f"{expected_uid}.nii.gz"
     sidecar = output_root / SIDE_CAR_DIR / f"{expected_uid}.json"
     if target.exists() and not overwrite:
-        if write_sidecar and not sidecar.exists():
-            # NIfTI from an earlier run without its sidecar: annotation boxes need the DICOM file order
-            # (box_convention=tcia), which the headers give without reconverting the pixels.
-            geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid)
-            _write_sidecar(sidecar, geometry, backend, reconstructed=True)
+        if write_sidecar and not _sidecar_complete(sidecar):
+            # NIfTI from an earlier run without its sidecar (or a sidecar without the acquisition time): annotation
+            # boxes need the DICOM file order (box_convention=tcia) and the pooled phase selection the series time,
+            # which the headers give without reconverting the pixels.
+            try:
+                geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid)
+            except ConversionError:
+                if not sidecar.exists():
+                    raise
+                geometry = None          # keep the older sidecar (file order intact); the series has no time
+            if geometry is not None:
+                _write_sidecar(sidecar, geometry, backend, reconstructed=True)
         return {"series_uid": expected_uid, "status": "skipped_existing", "output": str(target), "error": ""}
     geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid)
     volume = _volume_nibabel(geometry) if backend == "nibabel" else _volume_sitk(series_dir, geometry)

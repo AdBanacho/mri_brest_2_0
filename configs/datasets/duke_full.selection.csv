@@ -1,0 +1,5 @@
+key,value,reason
+source,nbia,TCIA Duke-Breast-Cancer-MRI; series from meta/Duke-Breast-Cancer-MRI_v2_20220609-nbia-digest.xlsx + Clinical_and_Other_Features.xlsx
+cohort,all,"pooled cohort (docs/research/pooled-design.md P2, design stage W0.2): every DCE phase (pre + all post passes) of all 922 patients, so the time-based phase selection can pick any post phase; used by pipeline.sh stage pooled_data via SELECTION"
+profiles,general:explicit:4|duke_legacy_3d:metadata:5,"kept from duke.selection.csv so the Oncotype campaign's series (incl. the D01 legacy series) stay in the download list and are never reported as outside the selection"
+expected,series=unmeasured;gb=350,"design estimate (pooled-design.md section 7: ~350 GB DICOM transient, ~90-130 GB NIfTI); not measured on the digest"

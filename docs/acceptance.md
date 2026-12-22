@@ -380,6 +380,33 @@ Open limits:
 * The pooled predictors are age, HR and HER2 only. ER and PR are left out because ISPY2 lacks them, so their
   missingness would encode the collection.
 
+## 4p. Pooled image preparation, P2 (executed 2026-12-23, local PC, unit tests and fake Slurm only)
+
+Time-based phase selection with an index fallback: `prepare/phases.py`, command `pooled-phases`, rule
+`pooled-phases-v1`.
+
+Verified:
+
+* 26 unit tests pass. They cover axial ISPY2/Duke and sagittal ISPY1/NACT timings, ties, the midnight wrap and
+  missing, mismatched or non-increasing times. They also check the records, audit and summary written from
+  synthetic MAMA-MIA, TCGA and Duke inputs.
+* Tested on synthetic data and tiny synthetic DICOM:
+  * MAMA-MIA filtering: DUKE images are never fetched or converted.
+  * The Duke full-cohort selection (`configs/datasets/duke_full.selection.csv`, `cohort=all`).
+  * The converter's sidecar acquisition time, including backfill on a re-run.
+* `pipeline.sh` stage `pooled_data` and `prepare_mama_mia.slurm STAGE=phases`, checked with fake Slurm:
+  * results: `test_pipeline.sh` 12/12, `test_prepare_mama_mia.sh` 7/7, `test_prepare_external.sh` 9/9,
+    `test_controller_bash.py` 13 passed;
+  * covered: stage order, dependencies, resume, the Synapse token never in a job or argv, and `POOLED_DUKE_FULL=0`.
+* The rule was applied to the local MAMA-MIA clinical table (aggregate counts only, no image read). The counts are in
+  `docs/imaging.md` §9b.
+
+Open limits:
+
+* Nothing ran on Helios, and no image was downloaded or converted.
+* Unverified: the Duke full-cohort download (about 350 GB of DICOM), DICOM acquisition times on real Duke and TCGA
+  series, and the CPU partition and account.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

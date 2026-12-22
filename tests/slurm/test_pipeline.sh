@@ -2,7 +2,9 @@
 # pipeline.sh (one entry point for Helios) against fake sbatch/squeue/sacct/python/module: stage order of the plan,
 # dependency wiring between stages, --from/--only, resume (queued jobs reused, finished outputs skipped), MAMA-MIA
 # skipped without $SYNAPSE and the token never on a command line or in a job, and no login-node Python beyond the
-# allowed steps (external-fetch; select/check/download only when downloads run on the login node).
+# allowed steps (external-fetch; select/check/download only when downloads run on the login node), and the pooled_data
+# stage (MAMA-MIA ISPY1/ISPY2/NACT fetch on the login node -> convert job; Duke full cohort with its own selection;
+# phase-records job after both conversions and the TCGA cohort; never DUKE images from MAMA-MIA).
 #
 # The pipeline runs in a mirror of the project (scripts, configs, fields.tsv) whose Helios scratch path is replaced
 # by a temporary directory, so the real campaign configs, submit.sh, prepare_external.slurm, segment_mri_core.slurm
@@ -17,7 +19,7 @@ SCR=$TMP/scratch
 EXTR=$SCR/external
 mkdir -p "$P/src/mribreast/config" "$P/configs"
 cp "$ROOT"/pipeline.sh "$ROOT"/run_experiment.sh "$ROOT"/run_experiment.slurm "$ROOT"/prepare_external.slurm \
-  "$ROOT"/segment_mri_core.slurm "$ROOT"/run_mricore_embed.slurm "$P/"
+  "$ROOT"/segment_mri_core.slurm "$ROOT"/run_mricore_embed.slurm "$ROOT"/prepare_mama_mia.slurm "$P/"
 cp -r "$ROOT/configs/campaign" "$ROOT/configs/datasets" "$ROOT/configs/targets" "$P/configs/"
 cp "$ROOT/configs/duke_2d_mri_core_mask.conf" "$P/configs/"
 cp "$ROOT/src/mribreast/config/fields.tsv" "$P/src/mribreast/config/"
@@ -28,18 +30,19 @@ JOBS=$SCR/pipeline/jobs.tsv
 REPO=$TMP/mri_foundation
 
 export BASE_PYTHON="$TMP/bin/bootstrap-python" MODULES=stub-module MRI_FOUNDATION_REPO=$REPO
+export PYTHON_BIN="$TMP/bin/bootstrap-python" MODULE_NAME=stub-module   # prepare_mama_mia.slurm (login-node fetch)
 export CAMPAIGN_RUNS='A03 B01 C02'   # one run per dependency kind: embeddings, plain, segmentation masks
 export TARGETS_RUNS='T01 T03'           # one tabular run + the image run (skipped: FULL_COHORT_IMAGES unset)
 export FAKE_SQUEUE_ACTIVE=$TMP/active FAKE_SACCT_STATES=$TMP/sacct
 unset SYNAPSE COMPUTE_INTERNET EXTERNAL_ROOT STATE_DIR ACCOUNT PARTITION SUBSET DATASET STAGE FROM_STAGE TMUX STY \
-  FULL_COHORT_IMAGES || true
+  FULL_COHORT_IMAGES POOLED_ROOT MAMA_ROOT POOLED_DUKE_FULL SELECTION AFTER || true
 : > "$FAKE_SQUEUE_ACTIVE"; : > "$FAKE_SACCT_STATES"
 
 nsub() { cat "$FAKE_SBATCH_LOG.count" 2>/dev/null || echo 0; }
 job_of() { awk -F'\t' -v u="$1" '$2 == u {id = $3} END {print id}' "$JOBS"; }
 dep_of() { sed -n 's/^--dependency=//p' "$FAKE_SBATCH_LOG.job$1"; }
 py_steps() { local f; for f in "$FAKE_PY_LOG"/*.lines; do [[ -f "$f" ]] && printf '%s %s\n' "$(sed -n 2p "$f")" "$(sed -n 3p "$f")"; done; true; }
-stage_headers() { sed -n 's/^== \([a-z]*\):.*/\1/p' <<< "$1" | tr '\n' ' '; }
+stage_headers() { sed -n 's/^== \([a-z_]*\):.*/\1/p' <<< "$1" | tr '\n' ' '; }
 mark_fetched() { # write meta/FETCHED.csv with every listed file present (what a finished external-fetch leaves)
   mkdir -p "$EXTR/$1/meta"
   awk -F, 'NR == 1 {print "file,source_url,auth,status,detail,sha256,bytes,date"; next} {print $1 ",x,none,present,,,,"}' \
@@ -49,7 +52,7 @@ DUKE_BOOKS=(Clinical_and_Other_Features.xlsx Duke-Breast-Cancer-MRI_v2_20220609-
 
 # --------------------------------------------------------------------------------------------- plan: nothing changes
 out=$(bash "$PIPE" plan)
-assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external extcheck ' 'stage order'
+assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data extcheck ' 'stage order'
 assert_contains "$out" 'T01_tabular_clinical'
 assert_contains "$out" 'T03_image_reference: skipped (needs the full-cohort Duke images'
 assert_contains "$out" 'mama_mia: skipped: $SYNAPSE is not set'
@@ -65,12 +68,14 @@ assert_contains "$out" 'C02_2d_mricore_roi_crop'
 assert_contains "$out" 'afterok:@warmup,afterok:@mricore.seg'
 assert_contains "$out" 'external_cohort_file'
 assert_contains "$out" 'afterany:@campaign.validate.B01_models'
+assert_contains "$out" 'tcga_breast: after cohort job @ext.tcga_breast.cohort'
+assert_contains "$out" 'SKIPPED: MAMA-MIA images need $SYNAPSE'
 assert_contains "$out" 'Nothing was changed.'
 [[ "$(nsub)" == 0 && "$(py_calls)" == 0 ]] || die 'plan submitted or ran Python'
 [[ ! -e "$SCR" && ! -e "$P/data" && ! -e "$REPO" ]] || die 'plan wrote files'
 expect_fail_msg 'BLOCKED' bash "$PIPE" submit
 [[ "$(nsub)" == 0 && "$(py_calls)" == 0 && ! -e "$SCR" ]] || die 'a blocked submit started something'
-pass 'plan: 9 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
+pass 'plan: 10 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
 
 expect_fail_msg 'unknown command' bash "$PIPE" go
 expect_fail_msg '--from and --only cannot be combined' bash "$PIPE" plan --from duke --only env
@@ -78,7 +83,8 @@ expect_fail_msg "unknown stage 'train'" bash "$PIPE" plan --only train
 expect_fail_msg "unknown dataset 'ispy1'" bash "$PIPE" plan --datasets ispy1
 expect_fail_msg 'COMPUTE_INTERNET must be 0 or 1' env COMPUTE_INTERNET=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --from campaign)
-assert_eq "$(stage_headers "$out")" 'campaign targets external extcheck ' '--from campaign'
+assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data extcheck ' '--from campaign'
+expect_fail_msg 'POOLED_DUKE_FULL must be 0 or 1' env POOLED_DUKE_FULL=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --only env,extcheck)
 assert_eq "$(stage_headers "$out")" 'env extcheck ' '--only'
 pass 'argument checks; --from and --only select stages'
@@ -222,5 +228,64 @@ assert_eq "$(sort -u "$FAKE_SBATCH_LOG.env")" 'SYNAPSE=unset' 'token reached a j
 assert_not_contains "$out" 'tok-SECRET'
 assert_not_contains "$(cat "$FAKE_SBATCH_LOG.all" "$FAKE_PY_LOG"/*.lines "$JOBS" "$SCR"/pipeline/configs/*)" 'tok-SECRET'
 pass 'MAMA-MIA: skipped without $SYNAPSE; with it the token is only in the login-node environment, never an argument or a job'
+
+# --------------------------------------------------------------------------------------------- pooled_data (P2)
+POOL=$SCR/pooled MAMA=$SCR/mama_mia
+out=$(bash "$PIPE" submit --only pooled_data)
+assert_contains "$out" 'tcga_breast: cohort.csv present'
+assert_contains "$out" 'SKIPPED: MAMA-MIA images need $SYNAPSE'
+before=$(nsub); reset_py
+out=$(bash "$PIPE" plan --only pooled_data)
+[[ "$(nsub)" == "$before" && "$(py_calls)" == 0 && ! -e "$POOL" && ! -e "$MAMA" ]] || die 'pooled_data plan changed something'
+
+# COMPUTE_INTERNET=0 (default): MAMA-MIA fetch and the Duke full-cohort download run here, then three CPU jobs
+out=$(SYNAPSE=tok-SECRET bash "$PIPE" submit --only pooled_data)
+assert_eq "$(py_steps | awk '{print $2}' | tr '\n' ' ')" 'mama-mia-fetch external-select external-check external-download ' 'pooled_data login-node steps'
+fetch=$(grep -l '^mama-mia-fetch$' "$FAKE_PY_LOG"/*.lines)
+assert_eq "$(arg_values --image_collections 3 "$fetch")" 'ISPY1 ISPY2 NACT' 'MAMA-MIA images: ISPY1/ISPY2/NACT'
+assert_eq "$(arg_value --dest "$fetch")" "$MAMA/raw"
+assert_eq "$(arg_value --token_env "$fetch")" SYNAPSE 'token by variable name only'
+select=$(grep -l '^external-select$' "$FAKE_PY_LOG"/*.lines)
+assert_eq "$(arg_value --selection "$select")" "$P/configs/datasets/duke_full.selection.csv" 'Duke full-cohort selection'
+assert_eq "$(($(nsub) - before))" 3 'jobs: MAMA-MIA convert, Duke convert, phase records'
+mconv=$(job_of pooled.mama.convert) dconv=$(job_of pooled.duke.convert) phj=$(job_of pooled.phases)
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$mconv")" 'STAGE=convert'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$mconv")" 'IMAGE_COLLECTIONS=ISPY1 ISPY2 NACT'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$mconv")" 'prepare_mama_mia.slurm'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$dconv")" "SELECTION=$P/configs/datasets/duke_full.selection.csv"
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$dconv")" 'STAGE=convert'
+assert_eq "$(dep_of "$phj")" "afterany:$mconv,afterany:$dconv" 'phase records after both conversions'
+job=$(cat "$FAKE_SBATCH_LOG.job$phj")
+assert_contains "$job" 'STAGE=phases'
+assert_contains "$job" "POOLED_ROOT=$POOL"
+assert_contains "$job" "TCGA_ROOT=$EXTR/tcga_breast"
+assert_contains "$job" "METADATA=$EXTR/duke/meta/Duke-Breast-Cancer-MRI_v2_20220609-nbia-digest.xlsx"
+assert_contains "$job" 'PHASE_SOURCES=mama_mia tcga_breast duke'
+assert_not_contains "$(cat "$FAKE_SBATCH_LOG.all")" 'IMAGE_COLLECTIONS=DUKE'
+assert_eq "$(sort -u "$FAKE_SBATCH_LOG.env")" 'SYNAPSE=unset' 'token reached a pooled job'
+assert_not_contains "$out" 'tok-SECRET'
+assert_not_contains "$(cat "$FAKE_SBATCH_LOG.all" "$FAKE_PY_LOG"/*.lines "$JOBS")" 'tok-SECRET'
+pass 'pooled_data: MAMA-MIA (no DUKE images) and Duke full cohort prepared, phase records queued after both; token stays on the login node'
+
+cut -f3 "$JOBS" > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub); reset_py
+out=$(SYNAPSE=tok-SECRET bash "$PIPE" submit --only pooled_data)
+assert_contains "$out" "queued: phase-records job $phj"
+assert_eq "$(nsub)/$(py_calls)" "$before/0" 'queued pooled jobs are reused'
+: > "$FAKE_SQUEUE_ACTIVE"
+mkdir -p "$MAMA/converted" "$POOL"; echo 'patient_id' > "$MAMA/converted/study_table.csv"
+printf 'patient_id,study_id\nP1,S1\nP2,S2\n' > "$POOL/phase_records.csv"
+out=$(bash "$PIPE" submit --only pooled_data)
+assert_contains "$out" "done: $POOL/phase_records.csv"
+rm "$POOL/phase_records.csv"
+out=$(POOLED_DUKE_FULL=0 bash "$PIPE" submit --only pooled_data)   # MAMA-MIA converted: no token needed
+assert_contains "$out" 'mama_mia: done'
+assert_contains "$out" 'full cohort off'
+assert_eq "$(($(nsub) - before))" 1 'only the phase-records job'
+assert_eq "$(dep_of "$(job_of pooled.phases)")" '' 'nothing left to wait for'
+printf 'patient_id,study_id\nP1,S1\nP2,S2\n' > "$POOL/phase_records.csv"
+out=$(bash "$PIPE" status)
+assert_contains "$out" 'phase_records.csv: 2 studies'
+assert_contains "$out" 'study_table.csv: 0 studies'
+pass 'pooled_data resume: queued jobs reused, finished outputs skipped, POOLED_DUKE_FULL=0, status rows'
 
 printf 'All %d pipeline checks passed\n' "$PASSED"

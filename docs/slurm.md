@@ -27,6 +27,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 | `campaign` | `configs/campaign/submit.sh`: train -> validate per run file -> one summarize (+ `paper`) | GPU jobs | warmup (`afterok`), MRI-CORE (`afterok`, runs that use it) | `runs/campaign_v2/summary/ranked_configurations.csv` exists |
 | `targets` | `configs/targets/submit.sh`: multi-target campaign W1 (train -> validate per run file -> one summarize; roots `targets_v1`); the image run T03 only with `FULL_COHORT_IMAGES=1` (`configs/targets/README.md`) | GPU partition (T01/T02/T04/T05 are CPU work) | warmup (`afterok`) | `runs/targets_v1/summary/targets/target_summary.csv` exists, or no `configs/targets` |
 | `external` | `prepare_external.slurm` per dataset -> `cohort.csv` | download as `duke`; MAMA-MIA download always on the login node | fetch | `<EXTERNAL_ROOT>/<ds>/cohort.csv` exists |
+| `pooled_data` | pooled cohort images (P2, section "Pooled cohort images" below): MAMA-MIA ISPY1/ISPY2/NACT fetch -> `prepare_mama_mia.slurm STAGE=convert`; Duke full cohort (`SELECTION=configs/datasets/duke_full.selection.csv` through `prepare_external.slurm`); then `prepare_mama_mia.slurm STAGE=phases` -> `<POOLED_ROOT>/phase_records.csv` | MAMA-MIA fetch: login node (`$SYNAPSE`); Duke download as `duke`; convert + phases: CPU jobs | TCGA cohort job, Oncotype Duke convert (`afterany`) | `<POOLED_ROOT>/phase_records.csv` exists. Waits (starts nothing) without a TCGA cohort, or without `$SYNAPSE` while MAMA-MIA is not converted |
 | `extcheck` | `validate --external_cohort_file` for `--runs` (default: `EXTCHECK_RUNS` in the campaign `base.conf`, the paper's B1 + B11; without it `B01_models:mri_model=densenet121`), then a final summarize with the external table | GPU jobs | that run's Duke validation + cohort jobs (`afterany`) | a `COMPLETE` `ext-<ds>-*` evaluation of that run exists |
 
 * **Resume.** Every stage is skipped from its outputs. Job ids are recorded in `$STATE_DIR/jobs.tsv` (default
@@ -36,7 +37,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 * **Options:** `--datasets duke,ispy2,tcga_breast,mama_mia` (Duke is always prepared), `--runs B01:mri_model=densenet121,...`
   (run-file prefix + `key=value` fixes), `--campaign DIR`, `--dry-run` (= `plan`). Settings (environment):
   `EXTERNAL_ROOT`, `STATE_DIR`, `COMPUTE_INTERNET`, `ACCOUNT`/`PARTITION` (CPU jobs of `prepare_external.slurm`),
-  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`. Paths, GPU accounts
+  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1). Paths, GPU accounts
   and resources come from `configs/campaign/base.conf` and the existing scripts.
 * **Order.** `external` runs after `campaign` so that, with login-node downloads, the GPU work is queued before the
   external downloads start.
@@ -47,7 +48,8 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
   (git clone), the SAM ViT-B weights (from the URL in that repo's README). The compute venv is built by the first
   job and needs package-index access from the compute node.
 * **Durations (from the docs above, not measured end to end):** Duke images ~85-104 GB, I-SPY2 pilot 14.9 GB, TCGA
-  16.1 GB, MAMA-MIA 2.7 GB (download time on Helios unmeasured); one full 3D training ~8-10 h (GH200 smoke run
+  16.1 GB, MAMA-MIA 2.7 GB (download time on Helios unmeasured); `pooled_data` adds MAMA-MIA ISPY1+ISPY2+NACT images
+  (~50 GB) and the Duke full cohort (~350 GB DICOM transient, ~90-130 GB NIfTI; design estimate); one full 3D training ~8-10 h (GH200 smoke run
   estimate); validation 1-3 min per task.
 * **`data/duke/nifti`** must be missing (the pipeline links it) or already link to `<EXTERNAL_ROOT>/duke/nifti`. An
   existing link to the legacy `tciaNifti` store without sidecars is refused with instructions (remove the link).
@@ -373,7 +375,9 @@ DATASET=duke STAGE=check CHECK_ARGS="--audit_only --download_root <dicom dir> --
 ```
 
 * **Settings** (environment or `--export`): `DATASET EXTERNAL_ROOT SUBSET LIMIT FROM_STAGE ACCOUNT PARTITION LOG_DIR
-  VENV_ROOT MODULES BASE_PYTHON DOWNLOAD_TASKS DOWNLOAD_CONCURRENT CONVERT_TASKS MAX_GB_PER_TASK CHECK_ARGS`. Venv
+  VENV_ROOT MODULES BASE_PYTHON DOWNLOAD_TASKS DOWNLOAD_CONCURRENT CONVERT_TASKS MAX_GB_PER_TASK CHECK_ARGS SELECTION
+  AFTER` (`SELECTION`: another selection file for select/check/download, e.g. the Duke full cohort; `AFTER`: Slurm
+  dependency of the first submitted stage). Venv
   `$VENV_ROOT/<arch>/prepare-external-v1` (pandas, openpyxl, xlrd, pydicom, nibabel, filelock, scipy,
   scikit-learn, synapseclient; ML-bundle NumPy/Torch as constraints), built once under `flock`.
 * **Account/partition:** optional `ACCOUNT`/`PARTITION`; empty = Slurm's default. Only the GH200 grant is
@@ -390,9 +394,41 @@ DATASET=duke STAGE=check CHECK_ARGS="--audit_only --download_root <dicom dir> --
   D01 (`duke_legacy_3d`, metadata order, 5 series) uses 1,303, including 196 non-fat-sat `ax t1` series. Union:
   1,380 series, 101.5 GB, so 78 series (2.4 GB) are downloaded and never used; without D01, 430 series (18.9 GB).
   `--cohort all` (368 GB) is used by no experiment. Subtraction (B04/B14/B15) is computed from the selected phases.
-* The older per-dataset scripts `prepare_ispy2.slurm`, `prepare_tcga_breast.slurm` and `prepare_mama_mia.slurm`
-  (layout `dicom/`, `tables/`; non-image inputs copied by hand) are superseded by this flow; their Python commands
-  are reused unchanged.
+* The older per-dataset scripts `prepare_ispy2.slurm` and `prepare_tcga_breast.slurm` (layout `dicom/`, `tables/`;
+  non-image inputs copied by hand) are superseded by this flow; their Python commands are reused unchanged.
+  `prepare_mama_mia.slurm` is kept for the pooled cohort (next section) and the Duke box check.
+
+## Pooled cohort images (`pipeline.sh` stage `pooled_data`, P2; added 2026-12-23; fake-Slurm and unit tested only, not run on Helios)
+
+Prepares the images of the pooled pCR/receptor study (`docs/research/pooled-design.md` sections 2.1, 2.3, task P2)
+and writes one phase record per study. Nothing here downloads on the local PC.
+
+| Part | What | Where | Output |
+|---|---|---|---|
+| MAMA-MIA | `STAGE=fetch bash prepare_mama_mia.slurm` (tables + expert masks of all four collections, **images of ISPY1, ISPY2 and NACT only**: `IMAGE_COLLECTIONS`, DUKE refused), then `STAGE=convert` (lossless reorientation to LPS) | fetch: login node, `$SYNAPSE` in the environment only; convert: CPU job | `<MAMA_ROOT>/converted/{nifti/,masks/,study_table.csv,mask_manifest.csv,convert_audit.csv}` |
+| Duke full cohort (W0.2) | `prepare_external.slurm` with `SELECTION=configs/datasets/duke_full.selection.csv` (`cohort=all`: every DCE phase of all 922 patients, plus the Oncotype profiles' series) into the same `<EXTERNAL_ROOT>/duke` tree; conversion skips existing NIfTI and backfills the series time into old sidecars | select/check/download: login node (`COMPUTE_INTERNET=0`) or jobs; convert: CPU job after the Oncotype Duke conversion (`AFTER`) | `<EXTERNAL_ROOT>/duke/nifti/<uid>.nii.gz` + `_conversion/<uid>.json` (`acquisition_time_s`, `time_source`) |
+| TCGA | the `external` stage (`tcga_breast`, reoriented to LPS) | as `external` | `<EXTERNAL_ROOT>/tcga_breast/{cohort.csv,tables/tcga_study_table.csv,nifti/}` |
+| Phase records | `STAGE=phases bash prepare_mama_mia.slurm` -> `python -m mribreast.prepare.phases pooled-phases` (also `python -m mribreast.prepare pooled-phases`) | CPU job, `afterany` on the three parts | `<POOLED_ROOT>/{phase_records.csv,phase_audit.csv,phase_summary.json}` |
+
+```bash
+export SYNAPSE=<token>                         # interactive shell only
+bash pipeline.sh plan --only pooled_data       # what would run
+bash pipeline.sh submit --only pooled_data     # needs the TCGA cohort (stage external) or its queued job
+POOLED_DUKE_FULL=0 bash pipeline.sh submit --only pooled_data   # Duke: only the series already converted
+```
+
+* `phase_records.csv` (one row per usable study; P3/P5 read it): `patient_id, study_id, collection, source
+  (mama_mia|tcga_breast|duke), plane, image_root, series_uids` (all phases, pre first, `|`), `n_phases, phase_times_s`
+  (relative to the pre phase), `time_source` (`mama_mia_table|dicom_headers|dicom_acquisition_time`), `time_status`
+  (`ok|missing|length_mismatch|not_increasing`), `primary_rule` (`time|index`), `pre_series, early_series, late_series`
+  (the primary selection: NIfTI stems under `image_root`), `time_phases, time_series, time_early_s, time_late_s,
+  early_rule, late_rule` (time rule), `index_phases, index_series` (index fallback, the pre-specified sensitivity
+  analysis), `rules_agree, rule_version`. `phase_audit.csv` lists every candidate study (`included|excluded` + reason);
+  `phase_summary.json` holds aggregates only (rule use, time status, agreement and median times per collection) and
+  the input paths (incl. the MAMA-MIA mask manifest). A patient key may occur in one image source only (the job fails
+  otherwise). The rule itself: `docs/imaging.md` section 9b.
+* Overridable in `prepare_mama_mia.slurm`: `IMAGE_COLLECTIONS POOLED_ROOT TCGA_ROOT PHASE_SOURCES` (besides the
+  existing settings); `pipeline.sh` passes absolute paths derived from `base.conf` `SCRATCH` and `EXTERNAL_ROOT`.
 
 ## Differences from the reference controller
 

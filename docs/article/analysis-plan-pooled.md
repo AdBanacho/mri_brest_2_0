@@ -27,6 +27,11 @@ earlier, separate analysis.
   weights) is chosen by gate G-init (§6) and, with every training setting, written into this section before the plan
   is fixed: *[to fill from `configs/pooled/base.conf`: backbone, crop, spacing, augmentations, optimiser, schedule,
   epochs, early stopping]*. No setting is tuned on a held-out collection.
+  Phase rule `pooled-phases-v1` (`docs/imaging.md` §9b): pre = phase 0. Early = the post phase at 120–180 s nearest
+  150 s, else the first post. Late = among post phases **after the early one**, the one at 450–600 s nearest 525 s,
+  else the last post, else the early phase. Studies without strictly increasing times per phase use phases 0, 1, 2 by
+  index. The "after the early one" condition was added during implementation (P2, 2026-12-23) and still needs the
+  user's confirmation.
 * **Receptor baseline (A): T0**, logistic regression on HR, HER2 and age.
 * **Fused model (A): F** = `α·p_R2 + (1−α)·p_T0`, α from {0.25, 0.5, 0.75} chosen in inner CV.
 * **Primary hypothesis A:** on the held-out **ISPY2** collection, AUC(F) − AUC(T0) > 0 (paired DeLong, two-sided).

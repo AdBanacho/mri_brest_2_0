@@ -19,6 +19,9 @@
 #   targets   configs/targets/submit.sh: multi-target campaign W1 (runs/targets_v1), after warmup; image runs only
 #             with FULL_COHORT_IMAGES=1 (configs/targets/README.md)
 #   external  external cohorts (prepare_external.slurm): select/check/download -> convert -> cohort.csv
+#   pooled_data  pooled cohort images (docs/research/pooled-design.md P2): MAMA-MIA ISPY1/ISPY2/NACT fetch (login
+#             node, $SYNAPSE) -> convert (CPU job); Duke full cohort (W0.2, configs/datasets/duke_full.selection.csv);
+#             TCGA from the external stage; then one CPU job writes the per-study phase records (time-based phases)
 #   extcheck  validate --external_cohort_file for the --runs trainings, then a final summarize (external table)
 # A stage is skipped when its outputs exist; a job recorded in $STATE_DIR/jobs.tsv that is still in squeue is
 # reused as the dependency instead of being submitted again. --force ignores the outputs (never a queued job).
@@ -30,6 +33,8 @@
 #   MRI_FOUNDATION_REPO (default <project>/../mri_foundation)  CAMPAIGN_RUNS="B01 A01" (campaign run-file filter)
 #   TARGETS_RUNS="T01 T02" (targets run-file filter)  FULL_COHORT_IMAGES=0|1 (targets image runs, default 0)
 #   EXTCHECK_ALPHA (fusion_alpha of the external check, default 0.5; image branch only, so it labels the eval only)
+#   POOLED_ROOT (default <SCRATCH>/pooled: phase records)  MAMA_ROOT (default <SCRATCH>/mama_mia: prepare_mama_mia.slurm)
+#   POOLED_DUKE_FULL=0|1 (default 1: download + convert every Duke DCE phase of all 922 patients, ~350 GB DICOM)
 # Everything else (paths, accounts, GPU resources) comes from configs/campaign/base.conf and the existing scripts.
 set -euo pipefail
 set +x   # never trace: the environment may hold $SYNAPSE
@@ -43,13 +48,13 @@ cd -- "$ROOT"
 SYNAPSE_TOKEN=${SYNAPSE:-}
 unset SYNAPSE STAGE FROM_STAGE DATASET
 
-STAGES=(env fetch duke mricore warmup campaign targets external extcheck)
+STAGES=(env fetch duke mricore warmup campaign targets external pooled_data extcheck)
 KNOWN_DATASETS=(duke ispy2 tcga_breast mama_mia)
 MRI_FOUNDATION_GIT=https://github.com/mazurowski-lab/mri_foundation.git                  # docs/slurm.md
 SAM_URL=https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth             # mri_foundation README
 MRICORE_DRIVE='https://drive.google.com/file/d/1nPkTI3H0vsujlzwY8jxjKwAbOCTJv4yW/view'  # mri_foundation README
 
-usage() { sed -n '2,35p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,38p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------------ arguments
 command=${1:-}
@@ -143,6 +148,12 @@ JOBS=$STATE_DIR/jobs.tsv
 COMPUTE_INTERNET=${COMPUTE_INTERNET:-0}
 [[ "$COMPUTE_INTERNET" == 0 || "$COMPUTE_INTERNET" == 1 ]] || fail 'COMPUTE_INTERNET must be 0 or 1'
 EXTCHECK_ALPHA=${EXTCHECK_ALPHA:-0.5}
+POOLED_ROOT=${POOLED_ROOT:-$C_SCRATCH/pooled}
+MAMA_ROOT=${MAMA_ROOT:-$C_SCRATCH/mama_mia}
+POOLED_DUKE_FULL=${POOLED_DUKE_FULL:-1}
+[[ "$POOLED_DUKE_FULL" == 0 || "$POOLED_DUKE_FULL" == 1 ]] || fail 'POOLED_DUKE_FULL must be 0 or 1'
+DUKE_FULL_SELECTION=$ROOT/configs/datasets/duke_full.selection.csv
+DUKE_DIGEST_NAME=$(basename -- "${CV[3]}")
 MRI_FOUNDATION_REPO=$(realpath -m -- "${MRI_FOUNDATION_REPO:-$ROOT/../mri_foundation}")
 DUKE_NIFTI=$EXTERNAL_ROOT/duke/nifti
 read -r -a CAMPAIGN_FILTERS <<< "${CAMPAIGN_RUNS:-}"
@@ -520,6 +531,90 @@ stage_external() {
   done
 }
 
+# ------------------------------------------------------------------------------------------------ pooled data (P2)
+mama_converted() { [[ -f "$MAMA_ROOT/converted/study_table.csv" ]]; }
+duke_full_done() { # the Duke download list comes from the full-cohort selection and every listed series is converted
+  local summary=$EXTERNAL_ROOT/duke/selection_summary.json list=$EXTERNAL_ROOT/duke/download_list.csv
+  local report=$DUKE_NIFTI/_conversion/conversion_report.csv
+  [[ -f "$summary" && -f "$list" && -f "$report" ]] && grep -q '"cohort": "all"' "$summary" || return 1
+  awk -F, 'NR == FNR {if (FNR == 1) {for (i = 1; i <= NF; i++) if ($i == "series_uid") c = i; next} need[$c] = 1; next}
+           FNR == 1 {for (i = 1; i <= NF; i++) {if ($i == "series_uid") u = i; if ($i == "status") s = i}; next}
+           $s == "converted" || $s == "skipped_existing" {delete need[$u]}
+           END {for (k in need) exit 1}' "$list" "$report"
+}
+JOB_ID=
+pooled_job() { # unit dependency KEY=VALUE... -> queue prepare_mama_mia.slurm (CPU job); id in JOB_ID
+  local unit=$1 dep=$2; shift 2
+  local log=$C_SCRATCH/slurm
+  local -a args=(--parsable --chdir="$ROOT" --job-name="pooled_${unit##*.}" --output="$log/prepare_mama_mia-%x-%j.out"
+                 --error="$log/prepare_mama_mia-%x-%j.err" --export="ALL,$(IFS=,; printf '%s' "$*")")
+  [[ -z "${ACCOUNT:-}" ]] || args+=(--account="$ACCOUNT")
+  [[ -z "${PARTITION:-}" ]] || args+=(--partition="$PARTITION")
+  [[ -z "$dep" ]] || args+=(--dependency="$dep")
+  if is_dry; then say "would submit: $(cmdline sbatch "${args[@]}" "$ROOT/prepare_mama_mia.slurm")"; JOB_ID=$(placeholder "$unit"); return 0; fi
+  mkdir -p -- "$log"
+  JOB_ID=$(env -u SYNAPSE sbatch "${args[@]}" "$ROOT/prepare_mama_mia.slurm") ||
+    fail "submission failed: $unit -- re-run pipeline.sh to resume"
+  JOB_ID=${JOB_ID%%;*}
+  say "submitted $unit: Slurm ID $JOB_ID"
+  record "$unit" "$JOB_ID"
+}
+
+stage_pooled_data() {
+  header "pooled_data: pooled cohort images (MAMA-MIA ISPY1/ISPY2/NACT, Duke full cohort, TCGA) -> phase records"
+  local records=$POOLED_ROOT/phase_records.csv id from s
+  local -a deps=()
+  if [[ -f "$records" && $FORCE == false ]]; then say "done: $records"; return 0; fi
+  id=$(queued pooled.phases); if [[ -n "$id" ]]; then say "queued: phase-records job $id"; return 0; fi
+  # Prerequisites first, so that nothing starts when the stage cannot finish.
+  if [[ -f "$EXTERNAL_ROOT/tcga_breast/cohort.csv" ]]; then say "tcga_breast: cohort.csv present"
+  elif [[ -n "${EXT_COHORT[tcga_breast]:-}" ]]; then
+    say "tcga_breast: after cohort job ${EXT_COHORT[tcga_breast]}"; deps+=("afterany:${EXT_COHORT[tcga_breast]}")
+  else
+    say 'WAITING: no tcga_breast cohort.csv and no cohort job (stage external with --datasets ...,tcga_breast first); nothing started'
+    return 0
+  fi
+  local mama_todo=true
+  if mama_converted && [[ $FORCE == false ]]; then mama_todo=false; say "mama_mia: done ($MAMA_ROOT/converted/study_table.csv)"
+  else
+    id=$(queued pooled.mama.convert)
+    if [[ -n "$id" ]]; then mama_todo=false; say "mama_mia: queued: convert job $id"; deps+=("afterany:$id")
+    elif [[ -z "$SYNAPSE_TOKEN" ]]; then
+      say 'SKIPPED: MAMA-MIA images need $SYNAPSE (export SYNAPSE=<token> in this shell); nothing started'
+      return 0
+    fi
+  fi
+  if [[ $mama_todo == true ]]; then   # images of ISPY1/ISPY2/NACT only (never DUKE); token on the login node only
+    with_token act env STAGE=fetch OUT_ROOT="$MAMA_ROOT" COLLECTIONS='DUKE ISPY1 ISPY2 NACT' \
+      IMAGE_COLLECTIONS='ISPY1 ISPY2 NACT' bash "$ROOT/prepare_mama_mia.slurm"
+    pooled_job pooled.mama.convert '' STAGE=convert "OUT_ROOT=$MAMA_ROOT" 'IMAGE_COLLECTIONS=ISPY1 ISPY2 NACT'
+    deps+=("afterany:$JOB_ID")
+  fi
+  if [[ $POOLED_DUKE_FULL == 0 ]]; then
+    say 'duke: full cohort off (POOLED_DUKE_FULL=0): the records use the Duke series already converted'
+    [[ -z "$DEP_DUKE" ]] || deps+=("$DEP_DUKE")
+  elif duke_full_done && [[ $FORCE == false ]]; then say "duke: full cohort converted ($DUKE_NIFTI)"
+  elif id=$(queued pooled.duke.convert); [[ -n "$id" ]]; then say "duke: queued: full-cohort convert job $id"; deps+=("afterany:$id")
+  else   # same tree as the Oncotype Duke stage: the selection is a superset, conversion skips what exists
+    from=select
+    if login_downloads duke; then
+      for s in select check download; do
+        act env DATASET=duke STAGE=$s SELECTION="$DUKE_FULL_SELECTION" EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" run
+      done
+      from=convert
+    fi
+    local -a dry=(); is_dry && dry=(--dry-run)
+    capture env DATASET=duke SELECTION="$DUKE_FULL_SELECTION" FROM_STAGE=$from AFTER="$DEP_DUKE" EXTERNAL_ROOT="$EXTERNAL_ROOT" \
+      bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
+    id=$(slurm_id 'convert: '); id=${id:-$(placeholder pooled.duke.convert)}
+    [[ -n "$id" ]] || fail 'no Duke full-cohort convert job id in the prepare_external.slurm output'
+    record pooled.duke.convert "$id"; deps+=("afterany:$id")
+  fi
+  pooled_job pooled.phases "$(join_dep "${deps[@]+"${deps[@]}"}")" STAGE=phases "OUT_ROOT=$MAMA_ROOT" \
+    "POOLED_ROOT=$POOLED_ROOT" "TCGA_ROOT=$EXTERNAL_ROOT/tcga_breast" "METADATA=$EXTERNAL_ROOT/duke/meta/$DUKE_DIGEST_NAME" \
+    "IMAGE_ROOT=$DUKE_NIFTI" 'PHASE_SOURCES=mama_mia tcga_breast duke'
+}
+
 run_file() { # prefix -> the one run file it names (Oncotype campaign A-D, or the target campaign T)
   local -a hits=()
   for f in "$CAMPAIGN_DIR"/[A-D][0-9][0-9]_*.conf "$TARGETS_DIR"/T[0-9][0-9]_*.conf; do
@@ -668,6 +763,11 @@ do_status() {
     show external "$ds" "$([[ -f "$f" ]] && echo "cohort.csv: $(rows "$f") studies" || echo 'cohort.csv missing')" "$(jobline "ext.$ds.cohort")"
     show extcheck "$ds" "$(count "$C_VALIDATION"/*/ext-"$ds"-*/COMPLETE) complete external evaluations" ''
   done
+  f=$MAMA_ROOT/converted/study_table.csv
+  show pooled_data mama_mia "$([[ -f "$f" ]] && echo "study_table.csv: $(rows "$f") studies" || echo 'not converted')" "$(jobline pooled.mama.convert)"
+  show pooled_data duke_full "$(duke_full_done && echo 'all selected series converted' || echo 'not (fully) converted')" "$(jobline pooled.duke.convert)"
+  f=$POOLED_ROOT/phase_records.csv
+  show pooled_data records "$([[ -f "$f" ]] && echo "phase_records.csv: $(rows "$f") studies" || echo missing)" "$(jobline pooled.phases)"
   while IFS= read -r unit; do show extcheck "${unit#extcheck.}" '' "$(jobline "$unit")"; done < <(units_like extcheck.)
   show summary external "$([[ -f "$C_SUMMARY/external_evaluations.csv" ]] && echo 'external_evaluations.csv present' || echo 'no external table yet')" "$(jobline final.summarize)"
 }
@@ -685,7 +785,7 @@ if ((${#BLOCKERS[@]})); then
 fi
 if ! is_dry && [[ -z "${TMUX:-}${STY:-}" ]]; then
   for ds in duke "${EXT[@]+"${EXT[@]}"}"; do
-    if login_downloads "$ds" && { selected duke || selected external; }; then
+    if login_downloads "$ds" && { selected duke || selected external || selected pooled_data; }; then
       printf 'NOTE: downloads run on this login node and can take many hours (Duke ~100 GB): use tmux; a re-run resumes.\n'
       break
     fi

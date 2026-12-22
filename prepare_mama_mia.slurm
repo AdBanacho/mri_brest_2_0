@@ -1,31 +1,40 @@
 #!/bin/bash -l
-# MAMA-MIA (Synapse syn60868042) on Helios: fetch -> convert into our layout -> box check against Duke.
+# MAMA-MIA (Synapse syn60868042) on Helios: fetch -> convert into our layout -> box check against Duke, and the
+# pooled cohort's per-study phase records (STAGE=phases; pipeline.sh stage pooled_data queues it).
 #
 #   cd <project root>
 #   STAGE=fetch    bash prepare_mama_mia.slurm        # login node (has internet); see "Internet" below
 #   sbatch -A <cpu-account> -p <cpu-partition> --export=ALL,STAGE=convert   prepare_mama_mia.slurm
 #   sbatch -A <cpu-account> -p <cpu-partition> --export=ALL,STAGE=box-check prepare_mama_mia.slurm
-#   sbatch ... --export=ALL,STAGE=convert,COLLECTIONS=DUKE,LIMIT=3 prepare_mama_mia.slurm   # smoke run
+#   sbatch ... --export=ALL,STAGE=convert,IMAGE_COLLECTIONS=NACT,LIMIT=3 prepare_mama_mia.slurm   # smoke run
+#   sbatch ... --export=ALL,STAGE=phases prepare_mama_mia.slurm                      # after convert + Duke + TCGA
 #
 # Account/partition: docs/slurm.md names only the GPU partition (plgrid-gpu-gh200), so this CPU job sets
 # neither; pass -A/-p on the sbatch command line (CPU partition name on Helios unverified).
 # Slurm logs: /net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/slurm/ (must exist before sbatch).
 #
-# Stages (STAGE=fetch|convert|box-check|all, default all):
-#   fetch      Synapse download of PARTS (default: tables masks images) for COLLECTIONS into $OUT_ROOT/raw.
+# Stages (STAGE=fetch|convert|box-check|all|phases, default all = fetch convert box-check):
+#   fetch      Synapse download of PARTS (default: tables masks images) into $OUT_ROOT/raw: tables and masks for
+#              COLLECTIONS (default all four), images for IMAGE_COLLECTIONS only (default ISPY1 ISPY2 NACT: MAMA-MIA
+#              DUKE images are never used, our own Duke NIfTI is the only Duke image source).
 #              Needs a Synapse personal access token in the environment variable named by TOKEN_ENV
 #              (default SYNAPSE). The token is read by Python from the environment only: it is never
 #              written to disk, put on a command line or logged (xtrace stays off). Resumable.
 #   convert    $OUT_ROOT/raw -> $OUT_ROOT/converted/{nifti/,masks/,study_table.csv,mask_manifest.csv,
-#              convert_audit.csv}; lossless reorientation to AXCODES (default LPS = our Duke converter).
+#              convert_audit.csv} for IMAGE_COLLECTIONS; lossless reorientation to AXCODES (default LPS = our Duke
+#              converter's codes, the same permutation/flip as external-reorient).
 #   box-check  expert-mask boxes of the Duke cases vs data/duke/Annotation_Boxes.xlsx on the grid of our
 #              Duke NIfTI (data/duke/nifti/<uid>.nii.gz + _conversion/ sidecars): $OUT_ROOT/box_check/.
+#   phases     pooled-phases -> $POOLED_ROOT/{phase_records.csv,phase_audit.csv,phase_summary.json}: time-based
+#              pre/early/late selection (index fallback recorded) for PHASE_SOURCES (default mama_mia tcga_breast
+#              duke): MAMA-MIA converted studies, TCGA cohort ($TCGA_ROOT), Duke full cohort (METADATA + IMAGE_ROOT
+#              sidecars). No token needed.
 # Internet: login nodes reach synapse.org; compute-node internet access is UNVERIFIED, so run STAGE=fetch
 # with `bash` on a login node (downloads are I/O bound; ~94 GB for all images) unless a test job shows
 # that compute nodes can reach repo-prod.prod.sagebase.org.
 #
-# Overridable via the environment / --export: STAGE OUT_ROOT COLLECTIONS PARTS LIMIT AXCODES TOKEN_ENV
-#   IMAGE_ROOT BOXES METADATA VENV_ROOT PYTHON_BIN MODULE_NAME
+# Overridable via the environment / --export: STAGE OUT_ROOT COLLECTIONS IMAGE_COLLECTIONS PARTS LIMIT AXCODES
+#   TOKEN_ENV IMAGE_ROOT BOXES METADATA POOLED_ROOT TCGA_ROOT PHASE_SOURCES VENV_ROOT PYTHON_BIN MODULE_NAME
 #SBATCH --job-name=prepare_mama_mia
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
@@ -40,6 +49,7 @@ cd "$ROOT"
 STAGE=${STAGE:-all}
 OUT_ROOT=${OUT_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/mama_mia}
 COLLECTIONS=${COLLECTIONS:-DUKE ISPY1 ISPY2 NACT}
+IMAGE_COLLECTIONS=${IMAGE_COLLECTIONS:-ISPY1 ISPY2 NACT}
 PARTS=${PARTS:-tables masks images}
 LIMIT=${LIMIT:-0}
 AXCODES=${AXCODES:-LPS}
@@ -49,11 +59,17 @@ BOXES=${BOXES:-data/duke/Annotation_Boxes.xlsx}
 METADATA=${METADATA:-data/duke/Duke-Breast-Cancer-MRI_v2_20220609-nbia-digest.xlsx}
 PYTHON_BIN=${PYTHON_BIN:-python3}
 MODULE_NAME=${MODULE_NAME:-ML-bundle}
+POOLED_ROOT=${POOLED_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/pooled}
+TCGA_ROOT=${TCGA_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/external/tcga_breast}
+PHASE_SOURCES=${PHASE_SOURCES:-mama_mia tcga_breast duke}
 
 case "$STAGE" in
-  fetch|convert|box-check|all) ;;
-  *) echo "prepare_mama_mia: unknown STAGE=$STAGE (fetch|convert|box-check|all)" >&2; exit 2;;
+  fetch|convert|box-check|all|phases) ;;
+  *) echo "prepare_mama_mia: unknown STAGE=$STAGE (fetch|convert|box-check|all|phases)" >&2; exit 2;;
 esac
+for c in $IMAGE_COLLECTIONS; do
+  [[ "$c" != DUKE ]] || { echo "prepare_mama_mia: MAMA-MIA DUKE images are not used (our own Duke NIfTI is the Duke image source); drop DUKE from IMAGE_COLLECTIONS" >&2; exit 2; }
+done
 if [[ "$STAGE" == fetch || "$STAGE" == all ]] && [[ -z "${!TOKEN_ENV:-}" ]]; then
   echo "prepare_mama_mia: set the Synapse personal access token in \$$TOKEN_ENV (export, not on the command line)" >&2
   exit 2
@@ -64,6 +80,8 @@ if [[ "$STAGE" == box-check || "$STAGE" == all ]]; then
   done
 fi
 read -r -a collections <<< "$COLLECTIONS"
+read -r -a image_collections <<< "$IMAGE_COLLECTIONS"
+read -r -a phase_sources <<< "$PHASE_SOURCES"
 read -r -a parts <<< "$PARTS"
 
 export PYTHONNOUSERSITE=1
@@ -93,17 +111,34 @@ extra=()
 
 if [[ "$STAGE" == fetch || "$STAGE" == all ]]; then
   run mama-mia-fetch --source synapse --dest "$OUT_ROOT/raw" --parts "${parts[@]}" \
-    --collections "${collections[@]}" --token_env "$TOKEN_ENV" "${extra[@]}"
+    --collections "${collections[@]}" --image_collections "${image_collections[@]}" --token_env "$TOKEN_ENV" "${extra[@]}"
 fi
 if [[ "$STAGE" == convert || "$STAGE" == all ]]; then
   meta=()
   [[ ! -e "$METADATA" ]] || meta=(--metadata_file "$METADATA")
   run mama-mia-convert --table "$TABLE" --images_root "$OUT_ROOT/raw/images" \
     --masks_root "$OUT_ROOT/raw/segmentations/expert" --out_root "$OUT_ROOT/converted" \
-    --collections "${collections[@]}" --axcodes "$AXCODES" "${meta[@]}" "${extra[@]}"
+    --collections "${image_collections[@]}" --axcodes "$AXCODES" "${meta[@]}" "${extra[@]}"
 fi
 if [[ "$STAGE" == box-check || "$STAGE" == all ]]; then
   run mama-mia-box-check --table "$TABLE" --annotation_boxes_file "$BOXES" \
     --masks_root "$OUT_ROOT/raw/segmentations/expert" --image_root "$IMAGE_ROOT" \
     --output_dir "$OUT_ROOT/box_check" "${extra[@]}"
+fi
+if [[ "$STAGE" == phases ]]; then
+  inputs=()
+  for source in "${phase_sources[@]}"; do
+    case "$source" in
+      mama_mia) inputs+=(--mama_study_table "$OUT_ROOT/converted/study_table.csv" --mama_image_root "$OUT_ROOT/converted/nifti"
+                         --mama_mask_manifest "$OUT_ROOT/converted/mask_manifest.csv") ;;
+      tcga_breast) inputs+=(--tcga_cohort "$TCGA_ROOT/cohort.csv" --tcga_study_table "$TCGA_ROOT/tables/tcga_study_table.csv"
+                            --tcga_image_root "$TCGA_ROOT/nifti") ;;
+      duke) inputs+=(--duke_metadata_file "$METADATA" --duke_image_root "$IMAGE_ROOT") ;;
+      *) echo "prepare_mama_mia: unknown phase source $source (mama_mia tcga_breast duke)" >&2; exit 2 ;;
+    esac
+  done
+  # the MAMA-MIA table also gives the acquisition times of the 291 Duke NAC patients (Duke fallback source)
+  [[ ! -e "$TABLE" ]] || inputs+=(--mama_table "$TABLE")
+  PYTHONPATH=src "$ENV_DIR/bin/python" -m mribreast.prepare.phases pooled-phases --out_dir "$POOLED_ROOT" \
+    --sources "${phase_sources[@]}" "${inputs[@]}"
 fi

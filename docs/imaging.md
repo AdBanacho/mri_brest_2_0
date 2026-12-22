@@ -363,7 +363,7 @@ so external entries share `prepared_root` without collisions) and resize. What d
 * **Phases.** `series_uids` is pre first, then posts. The first `phase_count` phases are used; studies with fewer are
   excluded (`insufficient_phases`), never zero-padded (the Duke legacy profile pads, which on external data would
   look like no enhancement). Phase timing differs between cohorts (I-SPY2 ~90 s vs Duke); choosing phases by time is
-  the preparation side's job and is not checked here. Subtraction modes need identical phase grids:
+  the preparation side's job (section 9b) and is not checked here. Subtraction modes need identical phase grids:
   `phase_grid_mismatch` excludes the study instead of failing the run.
 * **Missing files.** `missing_series_file` excludes the study (audited) instead of a loader error mid-run.
 * **Boxes.** External cohorts have no Duke annotation boxes: `box_mode` models are rejected for the external check.
@@ -371,3 +371,36 @@ so external entries share `prepared_root` without collisions) and resize. What d
 * **Masks.** `mask_provider=local_files` reads `<dataset>/masks_manifest.csv` (LocalFileMaskProvider format, key
   series = phase 0). The usual mask policies apply; a mask whose `source` differs from the model's `mask_kind` is an
   invalid mask (`mask_invalid_policy`), so a model trained on MRI-CORE predictions is not silently fed expert masks.
+
+## 9b. Phase selection for pooled runs (time-based; added 2026-12-23, P2)
+
+Collections acquire their post-contrast phases at different times (first post, median [5th-95th percentile] from
+the MAMA-MIA table: ISPY2 129 s [90-248], DUKE 210 s [156-454], ISPY1 376 s [266-572], NACT 420 s [360-589]), so
+phase *k* is not the same contrast state across sites. The pooled study therefore picks
+its three DCE inputs by acquisition time (`src/mribreast/prepare/phases.py`, rule version `pooled-phases-v1`;
+pre-specified in `docs/research/pooled-design.md` section 2.3):
+
+| Input | Time rule (primary) | Index rule (fallback, sensitivity analysis) |
+|---|---|---|
+| pre | phase 0 (t = 0; times are made relative to it) | phase 0 |
+| early post | the post phase in **120-180 s** nearest to 150 s (tie: earlier); none in the window: the **first** post | phase 1 |
+| late post | among the post phases **after the early one**, the one in **450-600 s** nearest to 525 s; none: the **last** post; no post after the early one: the early one (`same_as_early`) | phase 2 (phase 1 with two phases) |
+
+* The time rule is used when the study has one time per phase and the times increase strictly; otherwise the index
+  rule is primary for that study and `time_status` says why (`missing`, `length_mismatch`, `not_increasing`).
+  Studies with fewer than two phases are excluded. Both selections are always recorded (`phase_records.csv`,
+  `docs/slurm.md` "Pooled cohort images").
+* "After the early one" is a clarification of the design text: without it a Duke study with its first post at 584 s
+  would use the same phase as early and late. It must be written into the analysis plan with the rest of the rule.
+* Times come from the MAMA-MIA table (`acquisition_times`, ISPY1/ISPY2/NACT and the 291 Duke NAC cases), the TCGA
+  DICOM headers (`tcga_study_table.csv` `phase_times_s`) and, for Duke, the converter sidecar (`acquisition_time_s`:
+  earliest `AcquisitionTime`, else `ContentTime`, else `SeriesTime`; a clock time before the pre's counts as after
+  midnight). Sidecars of earlier conversions are backfilled from the DICOM headers when the conversion is re-run.
+* The rule applied to the MAMA-MIA table (MOESM2 `acquisition_times`, all 1,506 cases; aggregates computed locally,
+  no image read): time rule primary for DUKE 291/291, ISPY1 158/171, ISPY2 960/980, NACT 64/64 (times missing for the
+  others: index rule). Early = window / first post: ISPY2 483/477, DUKE 60/231, ISPY1 4/154, NACT 0/64. Late = window
+  / last post: ISPY2 868/92, DUKE 159/132, ISPY1 37/121, NACT 0/64. Same phases as the index rule: ISPY2 6, DUKE 24,
+  ISPY1 146, NACT 58. So the time rule changes almost every ISPY2 and Duke selection (mainly the late phase) and
+  rarely the sagittal ones. The full Duke cohort's times come from the sidecars on Helios (not yet available).
+* Geometry: MAMA-MIA and TCGA volumes are reoriented losslessly to LPS during preparation (permutation/flip, no
+  resampling); sagittal ISPY1/NACT keep their in-plane resolution on axes 1-2 (plane is recorded per study).

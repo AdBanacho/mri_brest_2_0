@@ -169,6 +169,10 @@ import numpy as np  # noqa: E402
 USER_AGENT = "mribreast-prepare/2.0 (dataset import)"
 PROJECT_ID = "syn60868042"
 COLLECTIONS = ("DUKE", "ISPY1", "ISPY2", "NACT")
+# Collections whose MAMA-MIA *images* the pooled cohort uses (docs/research/pooled-design.md section 2.1). DUKE images
+# (44.1 GB) duplicate our own Duke NIfTI, which is the only Duke image source (one canonical image source per
+# patient); DUKE masks and table rows are still fetched (box-convention reference, Duke acquisition times).
+POOLED_IMAGE_COLLECTIONS = ("ISPY1", "ISPY2", "NACT")
 SYNAPSE_LAYOUT = {
     "clinical_table": ("syn64854989", "clinical_and_imaging_info.xlsx"),
     "train_test_splits": ("syn60880777", "train_test_splits.csv"),
@@ -238,6 +242,20 @@ def duke_patient_id(case_id: str) -> str:
     if not match:
         raise ValueError(f"not a MAMA-MIA Duke case id: {case_id!r}")
     return f"Breast_MRI_{int(match.group(1)):03d}"
+
+
+def pooled_image_collections(requested: Iterable[str] | None = None, *, allow_duke_images: bool = False
+                             ) -> tuple[str, ...]:
+    """Collections whose images are fetched/converted: :data:`POOLED_IMAGE_COLLECTIONS` by default. DUKE is refused
+    unless ``allow_duke_images`` (a deliberate exception, e.g. a box-convention smoke test on MAMA-MIA's grid)."""
+    wanted = tuple(dict.fromkeys(c.upper() for c in (requested or POOLED_IMAGE_COLLECTIONS)))
+    unknown = sorted(set(wanted) - set(COLLECTIONS))
+    if unknown:
+        raise ValueError(f"unknown MAMA-MIA collections {unknown}; choose from {COLLECTIONS}")
+    if "DUKE" in wanted and not allow_duke_images:
+        raise ValueError("MAMA-MIA DUKE images are not used: our own Duke NIfTI is the only Duke image source "
+                         "(pass --allow_duke_images for a deliberate exception)")
+    return wanted
 
 
 def patient_id_for_case(case_id: str) -> str:
@@ -453,10 +471,13 @@ def _is_folder(entry: Mapping[str, Any]) -> bool:
 
 
 def synapse_plan(client: SynapseLister, parts: Iterable[str] = ("tables",), *,
-                 collections: Iterable[str] | None = None, limit: int = 0) -> pd.DataFrame:
+                 collections: Iterable[str] | None = None, limit: int = 0,
+                 image_collections: Iterable[str] | None = None) -> pd.DataFrame:
     """Files to fetch: ``syn_id, path`` (relative; mirrors the Synapse layout), ``part, case_id``.
-    ``collections`` / ``limit`` (first N cases in name order) apply to the per-case parts only."""
+    ``collections`` / ``limit`` (first N cases in name order) apply to the per-case parts only;
+    ``image_collections`` (default: ``collections``) restricts the ``images`` part further."""
     wanted = {c.upper() for c in collections} if collections else None
+    wanted_images = {c.upper() for c in image_collections} if image_collections is not None else wanted
     rows: list[dict[str, str]] = []
     for part in parts:
         if part not in FETCH_PARTS:
@@ -467,12 +488,13 @@ def synapse_plan(client: SynapseLister, parts: Iterable[str] = ("tables",), *,
                 rows.append({"syn_id": syn_id, "path": rel, "part": part, "case_id": ""})
                 continue
             per_case = key != "nnunet_weights"
+            keep = wanted_images if key == "images" else wanted
             children = sorted(client.getChildren(syn_id, includeTypes=["file", "folder"]), key=lambda e: e["name"])
             cases = 0
             for entry in children:
                 case = entry["name"] if _is_folder(entry) else entry["name"].split(".")[0]
                 if per_case:
-                    if wanted is not None and collection_of(case) not in wanted:
+                    if keep is not None and collection_of(case) not in keep:
                         continue
                     if limit and cases >= limit:
                         break
@@ -1126,7 +1148,14 @@ def _cmd_fetch(args) -> int:
         fetch_zip_members(MEDVISION_ZIP_URL, dest, lambda n: n == MEDVISION_PLAN_MEMBER, strip_prefix="MAMA-MIA/")
         print(f"mama-mia-fetch medvision-plan: {dest / Path(MEDVISION_PLAN_MEMBER).name}")
         return 0
-    plan = synapse_plan(AnonymousSynapseREST(), args.parts, collections=args.collections, limit=args.limit)
+    images = None
+    if "images" in args.parts:
+        requested = args.image_collections or [c for c in (args.collections or POOLED_IMAGE_COLLECTIONS) if c != "DUKE"]
+        images = pooled_image_collections(requested, allow_duke_images=args.allow_duke_images)
+        if args.collections:
+            images = tuple(c for c in images if c in args.collections)
+    plan = synapse_plan(AnonymousSynapseREST(), args.parts, collections=args.collections, limit=args.limit,
+                        image_collections=images)
     dest.mkdir(parents=True, exist_ok=True)
     plan.to_csv(dest / "synapse_plan.csv", index=False, lineterminator="\n")
     if args.dry_run:
@@ -1143,8 +1172,9 @@ def _cmd_convert(args) -> int:
 
     info = read_dataset_info(args.table)
     duke = nbia.read_nbia_metadata(args.metadata_file) if args.metadata_file else None
+    collections = pooled_image_collections(args.collections, allow_duke_images=args.allow_duke_images)
     studies, masks, audit = convert_cases(info, args.images_root, args.masks_root, args.out_root,
-                                          collections=args.collections, limit=args.limit, axcodes=args.axcodes,
+                                          collections=collections, limit=args.limit, axcodes=args.axcodes,
                                           duke_metadata=duke, mask_source=args.mask_source)
     counts = _counts(audit["status"])
     print(f"mama-mia-convert: {len(studies)} studies, {len(masks)} masks, status {counts}")
@@ -1207,6 +1237,11 @@ def add_parser(sub) -> None:
     p.add_argument("--collections", nargs="+", default=None, type=str.upper, choices=COLLECTIONS)
     p.add_argument("--limit", type=int, default=0, help="first N cases per per-case part (smoke runs)")
     p.add_argument("--token_env", default=TOKEN_ENV, help="environment variable holding the Synapse access token")
+    p.add_argument("--image_collections", nargs="+", default=None, type=str.upper, choices=COLLECTIONS,
+                   help="collections of the 'images' part (default: --collections without DUKE, i.e. "
+                        f"{' '.join(POOLED_IMAGE_COLLECTIONS)})")
+    p.add_argument("--allow_duke_images", action="store_true",
+                   help="also fetch DUKE images (they duplicate our own Duke NIfTI; not used by the pooled cohort)")
     p.add_argument("--dry_run", action="store_true", help="write the Synapse plan (anonymous metadata) only")
     p.set_defaults(func=_cmd_fetch)
     p = sub.add_parser("mama-mia-convert", help="MAMA-MIA images + expert masks -> NIfTI, study table, mask manifest")
@@ -1215,7 +1250,10 @@ def add_parser(sub) -> None:
     p.add_argument("--masks_root", required=True, help="segmentations/expert (<CASE>.nii.gz)")
     p.add_argument("--out_root", required=True)
     p.add_argument("--metadata_file", default=None, help="Duke NBIA digest: Duke cases get their Study UID")
-    p.add_argument("--collections", nargs="+", default=None, type=str.upper, choices=COLLECTIONS)
+    p.add_argument("--collections", nargs="+", default=None, type=str.upper, choices=COLLECTIONS,
+                   help=f"image collections to convert (default {' '.join(POOLED_IMAGE_COLLECTIONS)}; DUKE only with "
+                        "--allow_duke_images)")
+    p.add_argument("--allow_duke_images", action="store_true", help="convert DUKE images too (not used by the pooled cohort)")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--axcodes", default="LPS", help="target nibabel axis codes or 'keep' (default LPS, as our converter)")
     p.add_argument("--mask_source", default="expert", choices=("expert", "automatic"))

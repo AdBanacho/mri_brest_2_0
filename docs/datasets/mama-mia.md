@@ -360,3 +360,21 @@ Run with `prepare_external.slurm` (`docs/slurm.md` "External cohorts"; contract
 * **`cohort.csv` coding:** `age, er, pr, her2, pcr` from `dataset_info`; `hr_pos` = `hr`; `subtype` from `hr` ×
   `her2` (never `tumor_subtype`); `grade` = `nottingham_grade` low/intermediate/high → 1/2/3; `oncotype_score`
   only for DUKE rows; `masks_manifest.csv` = `mama-mia-convert`'s manifest restricted to cohort studies.
+
+## 11. Pooled cohort images (P2, 2026-12-23)
+
+For the pooled pCR/receptor study (`docs/research/pooled-design.md` section 2.1) MAMA-MIA is the image source of
+**ISPY1, ISPY2 and NACT**; DUKE images are never fetched or converted (our own Duke NIfTI is the only Duke image
+source). Run by `pipeline.sh` stage `pooled_data` with `prepare_mama_mia.slurm` (`docs/slurm.md` "Pooled cohort
+images"); unit and fake-Slurm tested only, not run on Helios.
+
+* `mama-mia-fetch --image_collections` (default: `--collections` without DUKE) restricts the `images` part; tables and
+  expert masks still cover all four collections (box-convention reference, Duke acquisition times).
+  `mama-mia-convert --collections` defaults to ISPY1 ISPY2 NACT. DUKE images need `--allow_duke_images` (Python) and
+  are refused by the job script (`IMAGE_COLLECTIONS`).
+* Output under `<MAMA_ROOT>` (default `<SCRATCH>/mama_mia`, separate from `<EXTERNAL_ROOT>/mama_mia`, whose selection
+  stays ISPY1|NACT for the external check of Duke-trained models).
+* ISPY2 images come from MAMA-MIA here, not from the TCIA I-SPY2 dataset (`ispy2/`): the pooled cohort must not load
+  both (same patients, `ISPY2_<id>`).
+* Phases are chosen by acquisition time from the table's `acquisition_times` (`docs/imaging.md` section 9b); the
+  `view` column gives the plane recorded per study.

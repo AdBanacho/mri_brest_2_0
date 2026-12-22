@@ -13,6 +13,8 @@ Commands (each reads inputs read-only and writes only below its output path):
 * ``mricore-embed``  - frozen MRI-CORE encoder embeddings per study (feature group ``mricore``)
 * ``external-fetch|select|check|download|cohort`` - external cohorts on Helios: committed non-image file lists,
   selection-derived image download list, contract cohort table (docs/datasets/external-contract.md)
+* ``pooled-phases``  - per-study DCE phase records of the pooled cohort (MAMA-MIA ISPY1/ISPY2/NACT, TCGA, Duke full
+  cohort): time-based pre/early/late selection with the index-based fallback (``prepare/phases.py``)
 """
 
 from __future__ import annotations
@@ -271,7 +273,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--overwrite", action="store_true", help="replace outputs made with different settings")
     p.set_defaults(func=_segment)
 
-    from mribreast.prepare import external, ispy2, mricore_embed, tcga_breast
+    from mribreast.prepare import external, ispy2, mricore_embed, phases, tcga_breast
 
     mricore_embed.add_parser(sub)
     # External cohorts (docs/datasets/): each module registers its own subcommands.
@@ -279,6 +281,7 @@ def build_parser() -> argparse.ArgumentParser:
     ispy2.add_parser(sub)          # ispy2-select | -download | -convert | -tables
     tcga_breast.add_parser(sub)    # tcga-breast-manifest | -download | -convert | -tables
     external.add_parser(sub)       # external-fetch | -select | -check | -download | -cohort (all datasets)
+    phases.add_parser(sub)         # pooled-phases (time-based DCE phase selection, pooled cohort)
     return parser
 
 
