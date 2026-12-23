@@ -22,7 +22,8 @@ class AuxiliaryLeakageError(RuntimeError):
 
 def auxiliary_fit_rows(table: AuxiliaryTable, plan: pd.DataFrame, cohort: pd.DataFrame, fold: int) -> pd.DataFrame:
     """Auxiliary rows usable for fitting ``fold``: the fold's ``fit`` studies (``aux_only=False``) and studies whose
-    patient has no main-target label at all (``aux_only=True``), outside the fold's held-out collection group.
+    patient has no main-target label at all (``aux_only=True``), outside the fold's held-out collection group and, with
+    ``loco_train_groups``, inside the training groups.
 
     A patient of the cohort in any other role is left out even if another of its studies is not in the plan."""
     part = plan[plan[FOLD] == fold]
@@ -33,11 +34,18 @@ def auxiliary_fit_rows(table: AuxiliaryTable, plan: pd.DataFrame, cohort: pd.Dat
     in_fit = frame[STUDY_ID].astype(str).isin(fit_studies)
     in_cohort = frame[PATIENT_ID].astype(str).isin(set(cohort[PATIENT_ID].astype(str)))
     held = frame[COLLECTION_GROUP].astype(str).isin(held_groups)
-    out = frame[in_fit | (~in_cohort & ~held)].copy()
+    allowed = _in_train_groups(frame, part)
+    out = frame[in_fit | (~in_cohort & ~held & allowed)].copy()
     out[AUX_ONLY] = ~in_fit[out.index]
     out = out.reset_index(drop=True)
     check_auxiliary_rows(out, part, cohort)
     return out
+
+
+def _in_train_groups(rows: pd.DataFrame, part: pd.DataFrame) -> pd.Series:
+    """Rows of the training groups of a restricted leave_collection_out plan (every row without a restriction)."""
+    groups = splits.train_groups_of(part)
+    return rows[COLLECTION_GROUP].astype(str).isin(groups) if groups else pd.Series(True, index=rows.index)
 
 
 def check_auxiliary_rows(rows: pd.DataFrame, part: pd.DataFrame, cohort: pd.DataFrame) -> None:
@@ -52,6 +60,7 @@ def check_auxiliary_rows(rows: pd.DataFrame, part: pd.DataFrame, cohort: pd.Data
         problems += sorted(set(patients[rows[COHORT_ROLE].astype(str) != "development"]))
     held_groups = set(splits.held_out_groups(part).values())
     problems += sorted(set(patients[rows[COLLECTION_GROUP].astype(str).isin(held_groups)]))
+    problems += sorted(set(patients[~_in_train_groups(rows, part)]))
     if problems:
         raise AuxiliaryLeakageError(f"auxiliary labels of patients outside the fit role: {problems[:5]}")
 

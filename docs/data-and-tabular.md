@@ -414,6 +414,11 @@ survival) say why they are not implemented and are rejected by `validate_combina
 * **Collection filter** (task P4): `filter_collection_groups(table, cfg)` keeps the development rows of the groups in
   `collection_filter` (`DEVELOPMENT_GROUPS = DUKE, ISPY2, UCSF_SAGITTAL`; empty = all), audits the rest as
   `collection_filter`, leaves `external_test` rows to the split (docs/protocol.md §1.2).
+* **Training groups** (task P5c): `loco_train_groups` does **not** filter the cohort. All development groups stay in
+  `cohort.csv`; the split plan keeps the other groups out of the training roles (docs/protocol.md §1.5). Coverage notes
+  of the cohort therefore describe all groups.
+* **Duke boxes** (task P5c): with `duke_lesion_source=annotation_box` the patient ids of `annotation_boxes_file` are
+  mapped to the canonical key (`canonical_patient_key`) before matching (docs/imaging.md §9e).
 * **Multi-task labels** (task P5): `PooledCohortSource.labels_for(cfg, targets)` returns `study_id` + one label column
   per target (NaN = unlabelled), each loaded with its own registry rule.
 * **Series and image roots** (task P5): with `phase_records_file` a study needs only two phases, `series_uids` become

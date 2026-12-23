@@ -69,7 +69,7 @@ def required_inputs(cfg: Mapping[str, Any]) -> list[str]:
         else:
             keys.append("image_root" if cfg["image_source"] == "nifti" else "image_manifest_file")
         keys += [k for k in schema.WEIGHT_PATH_FIELDS if cfg.get(k)]
-        if cfg["use_annotation_boxes"] or cfg.get("box_mode", "none") != "none":
+        if cfg["use_annotation_boxes"] or cfg.get("box_mode", "none") != "none" or schema.boxes_for_duke(cfg):
             keys.append("annotation_boxes_file")
         if cfg["mask_provider"] == "local_files":
             keys.append("mask_manifest_file")

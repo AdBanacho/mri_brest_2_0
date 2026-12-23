@@ -147,6 +147,15 @@ every development patient). The composition root builds the table (`cli.build_au
 holds a label of a held-out patient. `protocol/ensemble.py` wraps any `BranchTrainer`. New modules:
 `imaging/pooled_input.py`, `models/{multitask,multitask_networks,samplers,mricore_encoder}.py`.
 
+**Task P5c (2026-12-23).** Three opt-in fields; earlier ids are pinned in
+`test_loco_transfer.py::test_ids_from_before_p5c_are_unchanged`:
+
+| Field | Enters the identity |
+| --- | --- |
+| `recalibration` (validate) | `eval_id`, only when not `none` (docs/protocol.md §4.1; module `protocol/recalibration.py`) |
+| `loco_train_groups` (train) | `train_id`, only when set, sorted (docs/protocol.md §1.5); restricted plans carry the extra column `loco_train_groups` |
+| `duke_lesion_source` (train) | `train_id`, only when `annotation_box`; then also `box_convention`, `box_missing_policy` and the content of `annotation_boxes_file` (docs/imaging.md §9e) |
+
 ## 4. Data schemas
 
 Cohort (`cohort.csv`, one row per study): `patient_id, study_id, label,
@@ -179,7 +188,9 @@ inner_seed`. Its sha256 (`split_hash`) is stored in manifests.
 Image key: `(patient_id, study_id, series_id, slice_id)`.
 
 Predictions (`predictions_<split>.csv`): `fold, patient_id, study_id, label,
-branch, split, prob_0..prob_{C-1}, decision`.
+branch, split, prob_0..prob_{C-1}, decision`; with `recalibration=platt` also
+`probability_raw, probability_recalibrated` (positive class; `prob_*` are then the
+recalibrated values).
 
 ## 5. Artifact layout and versioning
 
@@ -204,6 +215,7 @@ branch, split, prob_0..prob_{C-1}, decision`.
   decision_thresholds.json  threshold_calibration_metrics.csv
   predictions_calibration.csv  predictions_validation.csv  branch_comparison.csv
   confusion_matrices.json  roc_<branch>.png  confusion_<branch>.png  validation_report.md  COMPLETE
+  recalibration_parameters.csv (only recalibration=platt)
 <validation_root>/<train_id>/ext-<dataset>-<hash8>/          (external check, docs/protocol.md §9)
   evaluation_manifest.json (evaluation_kind=external)  validation_config.json  external_predictions.csv
   external_metrics.csv  external_cohort_audit.csv  external_geometry_audit.csv  external_report.md  COMPLETE

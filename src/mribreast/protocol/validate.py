@@ -10,6 +10,11 @@ shared     calibration              calibration             outer_eval
 separate   selection                threshold               outer_eval
 outer      outer_eval (historical)  outer_eval              outer_eval
 =========  =======================  ======================  ===========
+
+Order inside one fold (every fitted step uses the threshold-tuning rows only): branch probabilities (seed-ensemble
+mean) -> alpha (``fusion_alpha_selection=inner``) and fusion on raw probabilities -> aggregation to the report unit ->
+recalibration of every branch and of the fused probability (``recalibration=platt``) -> thresholds on the recalibrated
+scale -> one evaluation of the outer fold.
 """
 
 from __future__ import annotations
@@ -32,6 +37,7 @@ from mribreast.protocol.fusion import branch_frame, choose_alpha, fuse_aligned, 
 from mribreast.protocol.manifests import (EVALUATION_MANIFEST, SPLIT_MANIFEST, TRAIN_MANIFEST, check_schema,
                                           cohort_csv_text, prepared_frame, text_fingerprint, verify_fold,
                                           verify_train_manifest)
+from mribreast.protocol.recalibration import PlattModel, fit_platt
 from mribreast.protocol.thresholds import decide, tune_branch_thresholds
 from mribreast.reporting import plots, tables
 from mribreast.reporting.report import validation_report
@@ -86,6 +92,30 @@ def _predict(trainers: Mapping[str, BranchTrainer], predictors: Mapping[str, Any
 def _refuse(predictions: Mapping[str, np.ndarray], alpha: float) -> dict[str, np.ndarray]:
     """The same branch probabilities with another fusion weight."""
     return {**predictions, "fusion": fuse_probabilities(predictions["image"], predictions["tabular"], alpha)}
+
+
+RECALIBRATION_FILE = "recalibration_parameters.csv"
+
+
+def _with_raw(rows: pd.DataFrame, raw: np.ndarray | None, reported: np.ndarray, positive: int) -> pd.DataFrame:
+    """Recalibrated runs: positive-class probability before and after recalibration (``prob_*`` = after)."""
+    if raw is None:
+        return rows
+    return rows.assign(probability_raw=raw[:, positive], probability_recalibrated=reported[:, positive])
+
+
+def _recalibration_report(params: pd.DataFrame, roles: tuple[str, ...]) -> str:
+    lines = ["", "## Probability recalibration", "",
+             "Every probability, threshold and metric above is on the recalibrated scale: "
+             "`logit(p) = intercept + slope * logit(p_raw)`, fitted per fold and branch on the inner "
+             f"{'+'.join(roles)} rows. The fused probability is mixed from the raw branch probabilities and then "
+             "recalibrated itself. `intercept_only` = the fitted slope was not positive (or the scores were constant), "
+             "so only the intercept was fitted and the ranking is unchanged.", "",
+             "| fold | branch | method | intercept | slope | rows | positive |",
+             "| --- | --- | --- | --- | --- | --- | --- |"]
+    lines += [f"| {r.fold} | {r.branch} | {r.method} | {r.intercept:.4f} | {r.slope:.4f} | {r.n} | {r.n_positive} |"
+              for r in params.itertuples(index=False)]
+    return "\n".join(lines) + "\n"
 
 
 def _check_applied_once(out_dir: Path) -> None:
@@ -149,6 +179,10 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
     alpha = float(cfg["fusion_alpha"])
     alpha_inner = schema.selects_alpha(cfg)
     alpha_folds: dict[str, dict[str, Any]] = {}
+    recalibrate = schema.recalibrates(cfg)
+    if recalibrate and (num_classes != 2 or mode == "outer"):
+        raise ValueError("recalibration needs a binary target and inner threshold rows")
+    recalibration_rows: list[dict[str, Any]] = []
     unit = cfg["report_unit"]
     primary = schema.primary_branch(cfg)
     eval_branches = tables.ordered_branches(branches + (["fusion"] if set(branches) == {"image", "tabular"} else []))
@@ -195,6 +229,14 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         ev_units, ev_probs = _units(ev_kept, ev_pred, unit)
         cal_labels = cal_units[LABEL].to_numpy(dtype=np.int64)
         ev_labels = ev_units[LABEL].to_numpy(dtype=np.int64)
+        cal_raw, ev_raw = cal_probs, ev_probs
+        if recalibrate:   # fitted on inner rows; the outer fold is only transformed
+            models: dict[str, PlattModel] = {
+                b: fit_platt((cal_labels == positive).astype(int), cal_raw[b][:, positive]) for b in eval_branches}
+            cal_probs = {b: m.apply_matrix(cal_raw[b], positive) for b, m in models.items()}
+            ev_probs = {b: m.apply_matrix(ev_raw[b], positive) for b, m in models.items()}
+            recalibration_rows.extend({"fold": fold, "branch": b, **m.to_json(), "fit_roles": "+".join(thr_roles),
+                                       "report_unit": unit} for b, m in models.items())
 
         thresholds, table = tune_branch_thresholds(strategy if num_classes == 2 else "fixed_0.5", cal_labels,
                                                    {b: cal_probs[b] for b in eval_branches}, num_classes, positive)
@@ -210,6 +252,7 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         row: dict[str, Any] = {
             "fold": fold,
             **({splits.HELD_OUT_GROUP: meta[splits.HELD_OUT_GROUP]} if splits.HELD_OUT_GROUP in meta else {}),
+            **({splits.TRAIN_GROUPS: "+".join(splits.train_groups_of(plan))} if splits.train_groups_of(plan) else {}),
             "checkpoint_path": str(checkpoint) if checkpoint else str(fold_dir / branches[0]),
             "inner_fit_rows": fit_rows,
             "inner_calibration_rows": heldout_rows,
@@ -224,10 +267,12 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
             ev_dec = decide(ev_probs[b], thresholds[b], positive)
             metrics = tables.branch_metrics(ev_labels, ev_probs[b], thresholds[b], num_classes, positive)
             row.update(tables.prefixed(b, metrics, num_classes))
-            calibration_preds.append(predictions_frame(fold, cal_units, cal_probs[b], b, "+".join(thr_roles))
-                                     .assign(decision=cal_dec))
-            validation_preds.append(predictions_frame(fold, ev_units, ev_probs[b], b, "outer_eval")
-                                    .assign(decision=ev_dec))
+            calibration_preds.append(_with_raw(
+                predictions_frame(fold, cal_units, cal_probs[b], b, "+".join(thr_roles)).assign(decision=cal_dec),
+                cal_raw[b] if recalibrate else None, cal_probs[b], positive))
+            validation_preds.append(_with_raw(
+                predictions_frame(fold, ev_units, ev_probs[b], b, "outer_eval").assign(decision=ev_dec),
+                ev_raw[b] if recalibrate else None, ev_probs[b], positive))
             pooled[b]["labels"].append(ev_labels)
             pooled[b]["probs"].append(ev_probs[b])
             pooled[b]["decisions"].append(ev_dec)
@@ -279,12 +324,19 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         "num_folds": len(folds),
         **({"held_out_groups": {str(k): v for k, v in splits.held_out_groups(plan).items()}}
            if splits.is_loco_plan(plan) else {}),
+        **({splits.TRAIN_GROUPS: list(splits.train_groups_of(plan))} if splits.train_groups_of(plan) else {}),
         "branches_trained": branches,
         "branches_evaluated": eval_branches,
         "primary_branch": primary,
         "fusion_alpha": None if alpha_inner else alpha,
         **({"fusion_alpha_selection": {"mode": "inner", "grid": list(schema.alpha_grid(cfg)), "criterion": "auc_roc",
                                        "roles": list(thr_roles), "folds": alpha_folds}} if alpha_inner else {}),
+        **({"recalibration": cfg["recalibration"],
+            "recalibration_details": {"fit_roles": list(thr_roles), "report_unit": unit,
+                                      "order": ["alpha selection and fusion on raw probabilities",
+                                                "recalibration per branch and of the fused probability",
+                                                "thresholds on recalibrated probabilities"],
+                                      "parameters": recalibration_rows}} if recalibrate else {}),
         "threshold_strategy": strategy,
         "decision_rule": "p[:, positive_class] >= threshold" if num_classes == 2 else "argmax",
         "report_unit": unit,
@@ -307,6 +359,7 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
                          "primary_branch_resolved": primary, "num_classes": num_classes,
                          "threshold_strategy_effective": strategy, "experiment_name": tid}
 
+    recalibration_params = pd.DataFrame(recalibration_rows)
     with atomic_dir(out_dir) as staging:
         write_json_atomic(staging / EVALUATION_MANIFEST, eval_manifest)
         write_json_atomic(staging / "validation_config.json", validation_config)
@@ -319,6 +372,8 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
                           _csv(pd.concat(threshold_tables, ignore_index=True)))
         write_text_atomic(staging / "predictions_calibration.csv", _csv(pd.concat(calibration_preds, ignore_index=True)))
         write_text_atomic(staging / "predictions_validation.csv", _csv(pd.concat(validation_preds, ignore_index=True)))
+        if recalibrate:
+            write_text_atomic(staging / RECALIBRATION_FILE, _csv(recalibration_params))
         write_text_atomic(staging / "branch_comparison.csv", _csv(comparison))
         write_text_atomic(staging / "excluded_studies.csv",
                           _csv(pd.DataFrame(exclusions, columns=["fold", "split", STUDY_ID, "reason"])))
@@ -334,6 +389,7 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
                                  np.asarray(confusion[b]["pooled"]), class_names)
         write_text_atomic(staging / "validation_report.md", validation_report(
             manifest=eval_manifest, cfg=cfg, metrics=metrics_df, summary=summary, comparison=comparison,
-            thresholds=thresholds_json, class_names=class_names))
+            thresholds=thresholds_json, class_names=class_names)
+            + (_recalibration_report(recalibration_params, thr_roles) if recalibrate else ""))
         mark_complete(staging, {"train_id": tid, "eval_id": eid, "folds": folds})
     return out_dir

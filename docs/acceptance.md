@@ -522,6 +522,31 @@ Open limits:
 * Missing: probability recalibration, training on one collection and testing on the others (R1-single), the Duke
   box-crop sensitivity analysis for pooled runs, and R1-juno.
 
+## 4u. Pooled protocol options, P5c (executed 2026-12-23, local PC, CPU, synthetic data only)
+
+Three opt-in options:
+
+* `recalibration=platt`: logistic recalibration per fold, fitted on inner rows only. Order: seed mean, alpha and
+  fusion on raw probabilities, recalibration, thresholds.
+* `loco_train_groups`: trains on a subset of the collections and tests on the same held-out patients as the pooled
+  runs (R1-single).
+* `duke_lesion_source=annotation_box`: centres the Duke crops on the annotation box (sensitivity analysis).
+
+Verified:
+
+* 624 targeted tests passed, 1 skipped (PyRadiomics not installed), including leakage, tampered-plan, resume and
+  end-to-end CLI tests.
+* Ten earlier id pairs and all shipped-config ids are unchanged.
+
+Open limits:
+
+* Not verified: real images, the real Duke box workbook with this option, GPU or Helios runs, and the full test suite.
+* Recalibration carries the prevalence of the training collections, so calibration in a held-out collection is not
+  guaranteed. It is rejected for the multiclass target `subtype4_hr`.
+* A single-collection model also has fewer training patients, so that comparison shows the effect of adding
+  collections, not of diversity at equal sample size.
+* `split_scheme=final` is evaluated once, so `recalibration` must be decided before that run.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

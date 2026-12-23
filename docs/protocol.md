@@ -108,6 +108,28 @@ rows of selection patients a third time. Checkpoint selection sees the main labe
 `train_manifest.json::auxiliary_labels` (a change blocks a resume), row counts are in every `fold_manifest.json`.
 Tests: `tests/review/test_review_pooled_models.py`.
 
+### 1.5 Training on some collections only (`loco_train_groups`, task P5c, 2026-12-23)
+
+For "does pooling help" (R1-single, any model): `split_scheme=leave_collection_out` with
+`loco_train_groups=DUKE` (csv of `DUKE|ISPY2|UCSF_SAGITTAL`, default empty = §1.2 unchanged).
+
+* **Folds**: one per group that still has a training group other than itself. With one training group G the folds are the
+  other groups and G gets no fold; with two groups every group keeps a fold. A held-out group is evaluated on exactly
+  the patients of the pooled run, so paired comparison is possible. **Pair by `held_out_group` and `patient_id`, not by
+  `fold`**: folds are numbered 1..K over the groups that have one.
+* **Inner roles** (fit, calibration, selection, threshold) come from the training groups only; the other development
+  groups are absent from the fold. The same function and seeds as §1.2 (`seed+k`) make the inner split, so two folds
+  with the same training group are two separate fits with different inner splits.
+* **Extra heads** (§1.4): `aux_only` patients must also belong to the training groups; checked twice.
+* **Plan**: extra column `loco_train_groups` (`+`-joined), part of `split_hash`. `validate_split_plan` requires that a
+  fold holds exactly the held-out group and the training groups. A plan with another restriction than the configuration
+  is an `ArtifactMismatch`. Naming every group is rejected (that is the pooled run).
+* **Outputs**: `loco_train_groups` in `train_manifest.json`, `evaluation_manifest.json` and `validation_metrics.csv`.
+* A single-collection model also has fewer training patients than the pooled one: the comparison shows the effect of
+  adding the other collections, not of heterogeneity at equal sample size.
+
+Tests: `tests/unit/test_loco_transfer.py`, `tests/review/test_review_p5c_leakage.py`.
+
 ## 2. What data each decision uses
 
 | mode | fit (weights, preprocessing, selector, tabular model) | checkpoint selection / early stopping (`FoldData.selection`) | threshold tuning | evaluation |
@@ -159,6 +181,42 @@ the column `fusion_alpha_selected` of `validation_metrics.csv`. It is one inner 
 `selection_split=shared` the same rows also chose the image checkpoint, which favours the image weight; `separate`
 avoids that. The default `fixed` is unchanged.
 
+### 4.1 Probability recalibration (`recalibration=platt`, task P5c, 2026-12-23)
+
+Class-balanced losses shift the predicted probabilities, so raw probabilities are not risks. `recalibration=platt`
+(validate; default `none`; binary targets) fits `logit(p) = intercept + slope · logit(p_raw)` per fold, separately for
+image, tabular and fusion (`protocol/recalibration.py`). Order inside a fold; every fitted step uses only the
+**threshold rows** (calibration for `shared`, threshold for `separate`) in the report unit:
+
+1. raw branch probabilities (mean of the seed ensemble, then the patient mean with `report_unit=patient`);
+2. alpha (fixed, or `inner` on the **raw** probabilities), fusion of the **raw** probabilities;
+3. recalibration of image, tabular and the fused probability, each with its own two parameters;
+4. thresholds tuned on the recalibrated probabilities;
+5. the outer fold is transformed with these parameters and decided with these thresholds.
+
+So alpha, ranking and per-fold AUC are the same with and without recalibration, and thresholds are on the scale of the
+reported probabilities. The reported fused probability is **not** the alpha mix of the reported branch probabilities;
+it is the recalibrated mix of the raw ones. Pooled-over-folds AUC can change (each fold has its own monotone map).
+
+* **Fit**: maximum likelihood with Platt's smoothed targets (finite when the classes are separated); logits clipped at
+  1e-6 for the fit only. The map is non-decreasing and keeps ties.
+* **Slope not positive** (≤ 0.001) or constant scores: the slope is fixed at 1 and only the intercept is fitted
+  (`method=intercept_only`, `reason`, `fitted_slope`). A wrong-way model keeps its AUC below 0.5; it is never flipped.
+* **One class** among the threshold rows: error, no silent fallback.
+* **Rejected**: targets with more than two classes (`subtype4_hr`), `selection_split=outer` (no inner rows),
+  `external_cohort_file` (§9 applies raw probabilities, and it skips recalibrated evaluations when it looks for
+  thresholds).
+* **Outputs**: `prob_*` are the recalibrated probabilities. Extra columns `probability_raw` and
+  `probability_recalibrated` (positive class; the latter equals `prob_<positive class>`) in both prediction files,
+  `recalibration_parameters.csv`, `evaluation_manifest.json::recalibration` (`"platt"`) and `::recalibration_details`,
+  a section in `validation_report.md`. With `none` nothing is added and `eval_id` is unchanged.
+* **Limits**: with `shared` the same rows chose the checkpoint, set the threshold and fit the two parameters; the outer
+  fold stays untouched, but `separate` is cleaner. The parameters carry the prevalence of the training collections, so
+  calibration in a held-out collection is an open question that the outer fold measures. A final model (§1.3) is
+  evaluated once: decide on `recalibration` before that evaluation, a second setting is refused.
+
+Tests: `tests/unit/test_recalibration.py`, `tests/review/test_review_p5c_leakage.py`.
+
 ## 5. Training loop and resume (`protocol.train.run_training`)
 
 1. `train_id = schema.train_id(cfg, input_fingerprints)`; directory `<checkpoint_root>/<train_id>/`.
@@ -184,8 +242,7 @@ networks, 1 otherwise. Resume is per seed: each finished member is published (at
 `<train_id>/_partial/`, survives an interruption of the fold, and is copied into the fold artifact when the fold is
 complete.
 
-The protocol has no probability recalibration step (Platt or isotonic); class-balanced losses shift predicted
-probabilities, so calibration curves of these models need recalibration on inner rows first (open for P6).
+Class-balanced losses shift predicted probabilities; `recalibration=platt` corrects them on inner rows (§4.1).
 
 `validation_config.json::num_folds` holds the number of folds actually evaluated for leave_collection_out and final
 runs, so `summarize` judges their completeness correctly.
@@ -200,7 +257,8 @@ runs, so `summarize` judges their completeness correctly.
 | `validation_summary.csv` | `metric, mean, std (ddof=0), pooled` |
 | `decision_thresholds.json` | `{threshold_strategy, positive_class, threshold_split, report_unit, folds: {"k": {branch: t}}}` |
 | `threshold_calibration_metrics.csv` | `fold, branch, threshold, balanced_accuracy, sensitivity, specificity, strategy, calibration_rows, threshold_split, report_unit` |
-| `predictions_calibration.csv`, `predictions_validation.csv` | `contracts.predictions_frame` + `decision`, long format over branches |
+| `predictions_calibration.csv`, `predictions_validation.csv` | `contracts.predictions_frame` + `decision`, long format over branches; with `recalibration=platt` also `probability_raw, probability_recalibrated` |
+| `recalibration_parameters.csv` | only with `recalibration=platt`: `fold, branch, method, intercept, slope, reason, fitted_slope, n, n_positive, fit_roles, report_unit` |
 | `branch_comparison.csv` | per branch `<metric>_{mean,std,pooled}`, `is_primary` |
 | `confusion_matrices.json` | per branch pooled + per fold (rows true, columns predicted) |
 | `roc_<branch>.png`, `confusion_<branch>.png`, `validation_report.md` | pooled charts; report with data-usage statement |

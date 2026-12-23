@@ -464,3 +464,32 @@ to the same canonical key.
 * Studies without any frozen feature, or dropped by a mask policy, get no prediction and leave every branch.
 * Verified on CPU with synthetic volumes and random weights only (`tests/unit/test_pooled_input.py`,
   `test_pooled_models.py`, `tests/e2e/test_e2e_pooled_models.py`): no real image, published weight file or GPU run.
+
+## 9e. Duke boxes in pooled runs (`duke_lesion_source=annotation_box`; added 2026-12-23, P5c)
+
+Sensitivity analysis: DUKE rows take the lesion location from the Duke annotation box, all other collections keep their
+masks. Default `mask` = §9c for every row. `box_mode` / `use_annotation_boxes` stay rejected for pooled cohorts.
+
+**Why mixing is sound.** In §9c the lesion location only sets the centre of a window of fixed physical size. Neither the
+mask nor the box is a network input, and no crop size depends on it, so a box gives the same four channels on the same
+1 mm grid. What can differ is the centre: a box and a mask of one lesion need not share a midpoint, so the lesion may
+sit a few mm off. The rule applies to every DUKE row in every role (no per-study choice, no fall-back to the mask), but
+collection and location source are confounded, as with the mask provenance in §9c.
+
+* **Box reading** as §4 with `box_convention=tcia` (1-based, slice order from the converter sidecar, flip when
+  descending; `legacy` is rejected). `annotation_coverage` must say `eligible`: pre, early and late on one grid with one
+  slice order, box inside the volume, one study per patient. The half-open array box becomes a filled volume on the
+  pre-contrast grid and goes through steps 2-6 of §9c. A box gives one connected part, so the "largest part" rule for
+  multifocal lesions does not apply.
+* **Not eligible**: `box_missing_policy=error` (default) stops, `drop` leaves the study out of every role; `full_image`
+  is rejected. The box is needed at training **and** inference.
+* **2D**: every slice of a box has the same area, so `mask_max_area` centres on the middle slice of the box; `mask_all`
+  spreads the slices over the box.
+* **Masks**: `mask_manifest_file` is still required for the other collections; Duke masks are not read, and
+  `mask_origin_filter` / `mask_qc_filter` do not apply to Duke rows.
+* **Rejected**: `seg_loss_weight > 0` (a box is not a contour), `feature_mlp` / `feature_lr` (their features were
+  extracted with masks).
+* **Cache and audit**: the box is part of the cache key; entries made from masks keep their keys. `mask_audit.csv` has
+  `source=annotation_box` and the coverage status for these rows; `image_branch.json` records `duke_lesion_source`.
+* The slice-order sidecars are not part of `input_fingerprints` (as for `box_mode`).
+* Verified with synthetic volumes only (`tests/unit/test_pooled_duke_box.py`, `tests/e2e/test_e2e_p5c.py`).

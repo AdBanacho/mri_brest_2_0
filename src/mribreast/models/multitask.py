@@ -37,8 +37,8 @@ from mribreast.data import targets as target_registry
 from mribreast.data.pooled import feature_columns
 from mribreast.imaging.datasets import aggregate_study_probs
 from mribreast.imaging.masks.policies import summarize_mask_audit
-from mribreast.imaging.pooled_input import (CHANNELS, N_CHANNELS, PooledStudyInput, StudyInput, augment_light,
-                                            group_values, pooled_settings_from_cfg)
+from mribreast.imaging.pooled_input import (BOX_SOURCE, CHANNELS, N_CHANNELS, PooledStudyInput, StudyInput,
+                                            augment_light, group_values, pooled_settings_from_cfg)
 from mribreast.models.classifier import compute_balanced_class_weights, trainer_options
 from mribreast.models.multitask_networks import MultiTaskCNN, MultiTaskMLP, SliceAttentionNet, load_medicalnet
 from mribreast.models.samplers import BalancedGroupBatchSampler, EpochBatchSampler
@@ -456,7 +456,9 @@ class MultiTaskImageBranch:
 
     def _input_meta(self) -> dict[str, Any]:
         if self.settings is not None:
-            return {"channel_set": "dce4", "channels": list(CHANNELS), **self.settings.geometry_params()}
+            boxes = {"duke_lesion_source": BOX_SOURCE, "box_convention": self.settings.box_convention,
+                     "requires_box_at_inference": "DUKE rows"} if self.settings.annotation_boxes_file else {}
+            return {"channel_set": "dce4", "channels": list(CHANNELS), **self.settings.geometry_params(), **boxes}
         return {"feature_groups": sorted(self.cfg["image_feature_groups"])}
 
     # ------------------------------------------------------------------ fit

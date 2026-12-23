@@ -363,6 +363,15 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
             alpha_grid(cfg)
         elif cfg["fusion_alpha_grid"] != FIELDS["fusion_alpha_grid"].default:
             bad("fusion_alpha_grid needs fusion_alpha_selection=inner")
+        if recalibrates(cfg):
+            if multiclass:
+                bad(f"recalibration=platt is a binary logistic recalibration; target={target} has {n_classes} classes "
+                    "(leave recalibration=none)")
+            if cfg["selection_split"] == "outer":
+                bad("recalibration=platt is fitted on inner rows; selection_split=outer has none")
+            if cfg["external_cohort_file"]:
+                bad("the external check applies uncalibrated probabilities and the thresholds of an uncalibrated "
+                    "evaluation: leave recalibration=none")
         external_cutoff(cfg)
         if cfg["external_cohort_file"]:
             # external check: only the image branch transfers (docs/protocol.md section 9)
@@ -383,6 +392,9 @@ def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec",
     loco = cfg.get("split_scheme", "per_run") == LEAVE_COLLECTION_OUT
     final = cfg.get("split_scheme", "per_run") == FINAL_SPLIT
     chosen = tuple(cfg.get("collection_filter") or ())
+    train_groups = tuple(cfg.get("loco_train_groups") or ())
+    if train_groups and not loco:
+        bad("loco_train_groups restricts the training part of split_scheme=leave_collection_out")
     if not pooled:
         if given:
             bad(f"{', '.join(given)} only apply to cohort_profile=pooled (they would be ignored)")
@@ -414,7 +426,7 @@ def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec",
         bad("split_scheme=master is the Duke master table; it does not cover the pooled collections")
     if cfg["box_mode"] != "none" or cfg["use_annotation_boxes"]:
         bad("Duke annotation boxes exist for Duke only: cohort_profile=pooled needs box_mode=none and "
-            "use_annotation_boxes=false (use masks for every collection)")
+            "use_annotation_boxes=false (use masks for every collection, or duke_lesion_source=annotation_box)")
     if "tabular" in cfg["branches"]:
         other = [g for g in cfg["feature_groups"] if g not in POOLED_FEATURE_GROUPS]
         if other:
@@ -444,6 +456,16 @@ def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec",
     if missing:
         bad(f"collection_filter names {missing}, which no configured input provides (DUKE needs "
             "clinical_features_file; ISPY2/UCSF_SAGITTAL need mama_mia_cohort_file or ispy2_cohort_file)")
+    if boxes_for_duke(cfg):
+        if "DUKE" not in (set(chosen) if chosen else available):
+            bad("duke_lesion_source=annotation_box concerns DUKE rows, and this cohort has none")
+        if not cfg.get("annotation_boxes_file"):
+            bad("duke_lesion_source=annotation_box needs annotation_boxes_file (at training AND inference)")
+        if cfg["box_convention"] != "tcia":
+            bad("duke_lesion_source=annotation_box needs box_convention=tcia (legacy misreads the slice "
+                "order of about 10 % of the series)")
+        if cfg["box_missing_policy"] == "full_image":
+            bad("channel_set=dce4 has no full-image fallback: set box_missing_policy to error or drop")
     if final:
         if not cfg.get("tcga_cohort_file"):
             bad("split_scheme=final evaluates on TCGA once: it needs tcga_cohort_file")
@@ -460,6 +482,11 @@ def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec",
         if len(groups) < 2:
             bad(f"split_scheme=leave_collection_out needs >= 2 collection groups, got {sorted(groups)} "
                 "(collection_filter / configured inputs)")
+        if set(train_groups) - groups:
+            bad(f"loco_train_groups names {sorted(set(train_groups) - groups)}, which are not in the cohort "
+                f"{sorted(groups)} (collection_filter / configured inputs)")
+        if set(train_groups) == groups:
+            bad("loco_train_groups names every collection group: that is the pooled run, leave it empty")
         if cfg["selection_split"] == "outer":
             bad("selection_split=outer would select checkpoints and tune thresholds on the held-out collection; "
                 "leave_collection_out needs selection_split=shared or separate")
@@ -484,6 +511,7 @@ def _validate_image_arch(cfg: Mapping[str, Any], spec: "target_registry.TargetSp
                 "seg_loss_weight": seg != 0, "image_feature_groups": bool(cfg["image_feature_groups"]),
                 "augmentation": cfg["augmentation"] != "none", "crop_spacing": cfg["crop_spacing"] != 1.0,
                 "batch_sampling": cfg["batch_sampling"] != "legacy",
+                "duke_lesion_source": boxes_for_duke(cfg),
                 "pretrained_weights_file": bool(cfg.get("pretrained_weights_file")),
                 "sam_checkpoint_file": bool(cfg.get("sam_checkpoint_file")),
                 "mricore_checkpoint_file": bool(cfg.get("mricore_checkpoint_file"))}
@@ -510,7 +538,7 @@ def _validate_image_arch(cfg: Mapping[str, Any], spec: "target_registry.TargetSp
     if features:
         if not cfg["image_feature_groups"]:
             bad(f"image_arch={arch} needs image_feature_groups")
-        wrong = [k for k in ("channel_set", "seg_loss_weight", "augmentation", "crop_spacing",
+        wrong = [k for k in ("channel_set", "seg_loss_weight", "augmentation", "crop_spacing", "duke_lesion_source",
                              "pretrained_weights_file", "sam_checkpoint_file", "mricore_checkpoint_file")
                  if settings[k]]
         if wrong:
@@ -542,6 +570,9 @@ def _validate_image_arch(cfg: Mapping[str, Any], spec: "target_registry.TargetSp
                 "mask_invalid_policy to error or drop")
         if format_value(FIELDS["roi_margin"], cfg["roi_margin"]) != FIELDS["roi_margin"].default:
             bad("roi_margin is not used by channel_set=dce4 (the window is target size x crop_spacing mm)")
+        if boxes_for_duke(cfg) and seg:
+            bad("seg_loss_weight learns lesion contours from expert masks; duke_lesion_source=annotation_box replaces "
+                "the Duke masks by boxes. Run the box sensitivity analysis without the decoder")
         if not 0.1 <= cfg["crop_spacing"] <= 10:
             bad("crop_spacing must be within 0.1..10 mm")
         if cfg["image_dim"] == "2d":
@@ -573,6 +604,11 @@ def _validate_image_arch(cfg: Mapping[str, Any], spec: "target_registry.TargetSp
             "would give single-collection batches)")
     if cfg["batch_sampling"].startswith("balanced") and cfg["batch_size"] < 2:
         bad("balanced batches need batch_size >= 2")
+
+
+def boxes_for_duke(cfg: Mapping[str, Any]) -> bool:
+    """Pooled crops of DUKE rows are centred on the annotation box instead of the mask."""
+    return cfg.get("duke_lesion_source", "mask") == "annotation_box"
 
 
 def uses_multitask(cfg: Mapping[str, Any]) -> bool:
@@ -634,7 +670,9 @@ DEFAULT_OMITTED_IDENTITY_FIELDS = ("target", "split_scheme", "cohort_profile", "
                                    # pooled image models (task P5)
                                    "phase_selection", "channel_set", "crop_spacing", "mask_origin_filter",
                                    "mask_qc_filter", "image_arch", "image_feature_groups", "multitask_targets",
-                                   "seg_loss_weight", "batch_sampling", "augmentation")
+                                   "seg_loss_weight", "batch_sampling", "augmentation",
+                                   # task P5c
+                                   "loco_train_groups", "duke_lesion_source")
 #: split scheme that holds out whole collection groups (protocol/splits.py, docs/protocol.md section 1.2)
 LEAVE_COLLECTION_OUT = "leave_collection_out"
 #: split scheme of the final model: every development collection trains, external_test (TCGA) is evaluated once
@@ -642,7 +680,8 @@ FINAL_SPLIT = "final"
 #: seeds of ``ensemble_seeds=0`` (automatic) for the pooled image networks (pooled design section 4)
 POOLED_ENSEMBLE_SEEDS = 5
 #: identity fields whose (csv) value is order-free: sorted in the identity so "A,B" and "B,A" give one train_id
-SORTED_IDENTITY_FIELDS = ("collection_filter", "mask_origin_filter", "image_feature_groups", "multitask_targets")
+SORTED_IDENTITY_FIELDS = ("collection_filter", "mask_origin_filter", "image_feature_groups", "multitask_targets",
+                          "loco_train_groups")
 #: pooled cohort inputs (data/pooled.py): part of train_id only when cohort_profile=pooled, so every Duke train_id
 #: (where these paths are empty) is unchanged
 POOLED_PATH_FIELDS = ("mama_mia_cohort_file", "ispy2_cohort_file", "tcga_cohort_file")
@@ -661,10 +700,11 @@ def train_identity(cfg: Mapping[str, Any], input_fingerprints: Mapping[str, str]
     """Values that define a training run.  Paths enter via content fingerprints when given."""
     ident: dict[str, Any] = {"config_schema_version": CONFIG_SCHEMA_VERSION}
     for f in FIELDS.values():
-        if f.key in BOX_IDENTITY_FIELDS and cfg.get("box_mode", "none") == "none":
+        if f.key in BOX_IDENTITY_FIELDS and cfg.get("box_mode", "none") == "none" and not (
+                f.key == "box_missing_policy" and boxes_for_duke(cfg)):
             continue   # box fields only enter the identity when used, so train_ids from before them are unchanged
         if f.key == "box_convention" and (cfg.get("box_convention", "legacy") == "legacy" or not (
-                cfg.get("use_annotation_boxes") or cfg.get("box_mode", "none") != "none")):
+                cfg.get("use_annotation_boxes") or cfg.get("box_mode", "none") != "none" or boxes_for_duke(cfg))):
             continue   # boxes read the corrected way get new train_ids; legacy reading reproduces v1 ids exactly
         if f.key in POOLED_PATH_FIELDS and cfg.get("cohort_profile", "duke") != "pooled":
             continue   # pooled inputs only enter the identity of pooled runs
@@ -723,11 +763,17 @@ def selects_alpha(cfg: Mapping[str, Any]) -> bool:
     return cfg.get("fusion_alpha_selection", "fixed") == "inner"
 
 
+def recalibrates(cfg: Mapping[str, Any]) -> bool:
+    return cfg.get("recalibration", "none") != "none"
+
+
 def eval_identity(cfg: Mapping[str, Any]) -> dict[str, Any]:
     """Validate fields of ``eval_id``. The alpha-selection fields enter only with ``fusion_alpha_selection=inner``
-    (then instead of the unused ``fusion_alpha``), so every fixed-alpha ``eval_id`` is unchanged."""
+    (then instead of the unused ``fusion_alpha``) and ``recalibration`` only when it is not ``none``, so every earlier
+    ``eval_id`` is unchanged."""
     inner = selects_alpha(cfg)
-    skip = (*EXTERNAL_IDENTITY_FIELDS, *(("fusion_alpha",) if inner else ALPHA_SELECTION_FIELDS))
+    skip = (*EXTERNAL_IDENTITY_FIELDS, *(("fusion_alpha",) if inner else ALPHA_SELECTION_FIELDS),
+            *(() if recalibrates(cfg) else ("recalibration",)))
     ident = {
         f.key: format_value(f, cfg[f.key])
         for f in FIELDS.values()

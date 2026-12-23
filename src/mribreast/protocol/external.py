@@ -86,12 +86,14 @@ def duke_thresholds(validation_root: Path, train_id: str, cfg: Mapping[str, Any]
                     ) -> tuple[dict[int, float], str]:
     """Image-branch thresholds per fold from a complete Duke evaluation with the same threshold settings."""
     wanted = {k: schema.format_value(schema.FIELDS[k], cfg[k]) for k in ("threshold_strategy", "report_unit")}
+    wanted["recalibration"] = "none"     # the external check applies uncalibrated probabilities
     for run_dir in sorted((Path(validation_root) / train_id).glob("ev-*")):
         if not is_complete(run_dir) or not (run_dir / "decision_thresholds.json").is_file():
             continue
         manifest = read_json(run_dir / EVALUATION_MANIFEST)
         identity = manifest.get("eval_identity") or {}
-        if manifest.get("train_id") != train_id or any(identity.get(k) != v for k, v in wanted.items()):
+        if manifest.get("train_id") != train_id or any(
+                identity.get(k, "none" if k == "recalibration" else None) != v for k, v in wanted.items()):
             continue
         per_fold = read_json(run_dir / "decision_thresholds.json").get("folds", {})
         try:
@@ -103,7 +105,8 @@ def duke_thresholds(validation_root: Path, train_id: str, cfg: Mapping[str, Any]
                         "threshold split of each fold); fold ensemble uses the mean of the fold thresholds")
     raise FileNotFoundError(
         f"the external check applies the Duke decision thresholds, but no complete Duke evaluation of {train_id} with "
-        f"threshold_strategy={wanted['threshold_strategy']} and report_unit={wanted['report_unit']} exists below "
+        f"threshold_strategy={wanted['threshold_strategy']} and report_unit={wanted['report_unit']} (recalibration=none) "
+        f"exists below "
         f"{Path(validation_root) / train_id}; run validate without external_cohort_file first")
 
 

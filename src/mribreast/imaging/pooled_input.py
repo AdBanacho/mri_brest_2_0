@@ -17,12 +17,17 @@ and is never a network input.
 2D (``image_dim=2d``): axial slices of the same grid, ``[C, H=posterior, W=left]``: ``mask_max_area`` = the slice with
 the largest lesion area and its neighbours, ``mask_all`` = ``slices_per_study`` positions spread evenly over the lesion.
 
+``duke_lesion_source=annotation_box`` (sensitivity analysis, docs/imaging.md section 9e): DUKE rows take the lesion
+location from their annotation box (:func:`.annotations.annotation_coverage`, convention ``tcia``) instead of a mask.
+Only the source of the centre changes; window, sampling and channels are the same.
+
 Entries are cached under ``<prepared_root>/dce4`` with the content keys of :mod:`.cache` (sources, mask fingerprint,
 every parameter, :data:`RULE_VERSION`). Augmentation is applied after the cache and never stored.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
@@ -31,9 +36,11 @@ import pandas as pd
 
 from mribreast.contracts import (COLLECTION, COLLECTION_GROUP, IMAGE_ROOT, PATIENT_ID, SERIES_UIDS, STUDY_ID, ImageKey,
                                  MaskProvider)
+from mribreast.imaging.annotations import AnnotationBoxes, Box, annotation_coverage, load_annotation_boxes
+from mribreast.imaging.boxes.policies import BoxPolicyError
 from mribreast.imaging.cache import VolumeCache, cache_key_payload
 from mribreast.imaging.geometry import load_series, parse_series_uids, read_header_geometry, series_path
-from mribreast.imaging.masks.policies import MaskDecision, resolve_mask
+from mribreast.imaging.masks.policies import MaskDecision, resolve_mask, roi_summary
 
 CHANNELS = ("pre", "early", "late", "enhancement")
 N_CHANNELS = len(CHANNELS)
@@ -43,6 +50,8 @@ PERCENTILES = (1.0, 99.0)
 PHASE_CLIP = (0.0, 4.0)
 ENHANCEMENT_CLIP = (-1.0, 4.0)
 ENHANCEMENT_FLOOR = 0.05       # the denominator is at least this fraction of the pre-contrast p99
+BOX_SOURCE = "annotation_box"
+BOX_COLLECTION = "DUKE"        # the only collection with annotation boxes
 AUDIT_EXTRA = ("collection", "lesion_extent_mm", "window_mm", "lesion_truncated", "early_is_late")
 
 
@@ -59,6 +68,9 @@ class PooledInputSettings:
     empty_policy: str = "error"
     invalid_policy: str = "error"
     prepared_root: str = ""
+    annotation_boxes_file: str = ""      # set only with duke_lesion_source=annotation_box
+    box_convention: str = "tcia"
+    box_missing_policy: str = "error"
 
     @property
     def window_mm(self) -> tuple[float, ...]:
@@ -75,13 +87,19 @@ class PooledInputSettings:
 
 def pooled_settings_from_cfg(cfg: Mapping[str, Any]) -> PooledInputSettings:
     two_d = cfg["image_dim"] == "2d"
+    boxes = cfg.get("duke_lesion_source", "mask") == BOX_SOURCE
+    if boxes and not cfg.get("annotation_boxes_file"):
+        raise ValueError("duke_lesion_source=annotation_box needs annotation_boxes_file")
     return PooledInputSettings(
         image_dim=str(cfg["image_dim"]), size=tuple(int(v) for v in cfg["target_size_2d" if two_d else "target_size"]),
         spacing=float(cfg["crop_spacing"]), slice_selection=str(cfg["slice_selection"]),
         slices=int(cfg["slices_per_study"]), roi_classes=tuple(int(c) for c in cfg["mask_roi_classes"]),
         mask_kind=str(cfg["mask_kind"]), missing_policy=str(cfg["mask_missing_policy"]),
         empty_policy=str(cfg["mask_empty_policy"]), invalid_policy=str(cfg["mask_invalid_policy"]),
-        prepared_root=str(cfg.get("prepared_root") or ""))
+        prepared_root=str(cfg.get("prepared_root") or ""),
+        annotation_boxes_file=str(cfg["annotation_boxes_file"]) if boxes else "",
+        box_convention=str(cfg.get("box_convention", "tcia")),
+        box_missing_policy=str(cfg.get("box_missing_policy", "error")))
 
 
 # ------------------------------------------------------------------------------------------------- geometry
@@ -168,8 +186,10 @@ def slice_positions(roi: np.ndarray, affine: np.ndarray, x: np.ndarray, y: np.nd
 
 
 def build_crop(volumes: Sequence[tuple[np.ndarray, np.ndarray]], roi: np.ndarray, mask_affine: np.ndarray,
-               settings: PooledInputSettings) -> tuple[np.ndarray, np.ndarray]:
-    """``([5, *S], affine)``: 3D ``S`` = ``size``; 2D ``S`` = ``(H, W, slices)``. Plane 4 is the lesion mask."""
+               settings: PooledInputSettings, *, roi_is_box: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """``([5, *S], affine)``: 3D ``S`` = ``size``; 2D ``S`` = ``(H, W, slices)``. Plane 4 is the lesion mask.
+
+    ``roi_is_box``: every slice of a box has the same area, so ``mask_max_area`` means its middle slice."""
     centre, low, high = lesion_window(roi, mask_affine, settings.window_mm)
     three_d = settings.image_dim == "3d"
     n_left, n_post = settings.size[:2] if three_d else (settings.size[1], settings.size[0])
@@ -177,7 +197,9 @@ def build_crop(volumes: Sequence[tuple[np.ndarray, np.ndarray]], roi: np.ndarray
     x = centre[0] - axis_positions(n_left, s)       # RAS: smaller x = patient left, smaller y = posterior
     y = centre[1] - axis_positions(n_post, s)
     roi = np.asarray(roi, dtype=np.float32)
+    middle = roi_is_box and settings.slice_selection == "mask_max_area"
     z = (centre[2] + axis_positions(settings.size[2], s) if three_d else
+         centre[2] + axis_positions(settings.slices, s) if middle else
          slice_positions(roi, mask_affine, x, y, low[2], high[2], settings.slice_selection, settings.slices, s))
     sampled = [sample_grid(v, a, x, y, z) for v, a in volumes]
     channels = dce4_channels(*sampled, pre_contrast_scale(volumes[0][0]))
@@ -204,7 +226,8 @@ class StudyInput:
     mask_key: ImageKey
     fold: int | None
     payload: dict[str, Any]
-    mask_source: str          # manual | predicted | synthetic
+    mask_source: str          # manual | predicted | synthetic | annotation_box
+    box: Box | None = None    # half-open array box on the pre-contrast grid (mask_source=annotation_box)
 
 
 @dataclass
@@ -225,6 +248,7 @@ class PooledStudyInput:
         self.cache = VolumeCache(settings.prepared_root or None)
         self.mask_folds = {str(f) for f in provider.describe().get("folds") or []}   # empty: one mask per study
         self._memo: dict[tuple[str, int | None], tuple[StudyInput | None, dict[str, Any]]] = {}
+        self._boxes: AnnotationBoxes | None = None
         self._manifest_patient: dict[tuple[str, str], str] = {}
         manifest = getattr(provider, "frame", None)
         if isinstance(manifest, pd.DataFrame) and {STUDY_ID, "series_id", PATIENT_ID} <= set(manifest.columns):
@@ -232,7 +256,7 @@ class PooledStudyInput:
                                       manifest[[PATIENT_ID, STUDY_ID, "series_id"]].itertuples(index=False, name=None)}
 
     def __getstate__(self) -> dict[str, Any]:     # DataLoader workers load by StudyInput; they never resolve rows
-        return {**self.__dict__, "_memo": {}, "_manifest_patient": {}}
+        return {**self.__dict__, "_memo": {}, "_manifest_patient": {}, "_boxes": None}
 
     def _mask_key(self, row: Mapping[str, Any], pre: str) -> ImageKey:
         """Manifest key of the study. The manifest may spell the patient id as the source does; it is accepted only
@@ -247,33 +271,95 @@ class PooledStudyInput:
             patient = listed
         return ImageKey(patient, study, pre, "")
 
-    def _resolve(self, row: Mapping[str, Any], fold: int | None, raise_errors: bool
-                 ) -> tuple[StudyInput | None, dict[str, Any]]:
+    # ------------------------------------------------------------------ Duke annotation boxes
+    def uses_box(self, row: Mapping[str, Any]) -> bool:
+        return bool(self.settings.annotation_boxes_file) and row.get(COLLECTION) == BOX_COLLECTION
+
+    def _annotation_boxes(self) -> AnnotationBoxes:
+        """Workbook boxes keyed by the canonical patient key, with their convention."""
+        if self._boxes is None:
+            from mribreast.data.pooled import canonical_patient_key
+
+            boxes = load_annotation_boxes(self.settings.annotation_boxes_file, self.settings.box_convention)
+            keyed = AnnotationBoxes({canonical_patient_key(BOX_COLLECTION, p): b for p, b in boxes.items()},
+                                    boxes.convention)
+            if len(keyed) != len(boxes):
+                raise ValueError(f"{self.settings.annotation_boxes_file}: two rows for one canonical patient")
+            self._boxes = keyed
+        return self._boxes
+
+    def _resolve_box(self, row: Mapping[str, Any], fold: int | None, raise_errors: bool, studies_of_patient: int
+                     ) -> tuple[StudyInput | None, dict[str, Any]]:
+        """As :meth:`_resolve` with the annotation box as lesion location. The box counts only when the pre, early and
+        late series share one grid and one slice order (``annotation_coverage``), as for ``box_mode``."""
         s = self.settings
+        uids, paths = self._series(row)
+        key = ImageKey(str(row[PATIENT_ID]), str(row[STUDY_ID]), uids[0], "")
+        boxes = self._annotation_boxes()
+        one = AnnotationBoxes({k: boxes[k] for k in (key.patient_id,) if k in boxes}, boxes.convention)
+        matched, report = annotation_coverage(
+            pd.DataFrame({PATIENT_ID: [key.patient_id], STUDY_ID: [key.study_id], SERIES_UIDS: [uids]}), one,
+            row[IMAGE_ROOT])
+        status, detail = str(report.loc[0, "status"]), str(report.loc[0, "detail"])
+        if studies_of_patient > 1:
+            status, detail = "ambiguous_patient_studies", f"{studies_of_patient} studies, one box per patient"
+        decision = MaskDecision(key, status, "use", None, detail, BOX_SOURCE)
+        if status != "eligible":
+            if s.box_missing_policy == "error" and raise_errors:
+                raise BoxPolicyError(f"no eligible annotation box for study {key.study_id} (patient {key.patient_id}): "
+                                     f"{status} {detail}".rstrip())
+            decision.action = s.box_missing_policy
+            return None, self._audit_row(row, decision, uids)
+        box, shape = matched[key.study_id]
+        geometry = read_header_geometry(paths[0])
+        affine = np.asarray(geometry.affine, dtype=np.float64)
+        roi = box_roi(box, shape)
+        decision.roi_voxels, decision.roi_bbox = roi_summary(roi, (1,))
+        payload = cache_key_payload(CACHE_KIND, list(zip(uids, paths)),
+                                    {**s.geometry_params(), "lesion_source": BOX_SOURCE,
+                                     "box": [[int(v) for v in side] for side in box]})
+        return (StudyInput(key.study_id, paths, key, fold, payload, BOX_SOURCE, box),
+                {**self._audit_row(row, decision, uids, roi, affine), "source": BOX_SOURCE})
+
+    # ------------------------------------------------------------------ one study
+    @staticmethod
+    def _series(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, str, str]]:
         uids = parse_series_uids(row[SERIES_UIDS])
         if len(uids) != 3:
             raise ValueError(f"study {row[STUDY_ID]}: channel_set=dce4 needs (pre, early, late), got {len(uids)} series")
         root = row.get(IMAGE_ROOT)
         if not isinstance(root, str) or not root:
             raise ValueError(f"study {row[STUDY_ID]} has no {IMAGE_ROOT}")
-        paths = tuple(str(series_path(root, u)) for u in uids)
+        return uids, tuple(str(series_path(root, u)) for u in uids)  # type: ignore[return-value]
+
+    def _audit_row(self, row: Mapping[str, Any], decision: MaskDecision, uids: Sequence[str],
+                   roi: np.ndarray | None = None, affine: np.ndarray | None = None) -> dict[str, Any]:
+        s = self.settings
+        audit = {**decision.audit_row(), "collection": row.get(COLLECTION, ""), "lesion_extent_mm": "",
+                 "window_mm": "x".join(f"{v:g}" for v in s.window_mm), "lesion_truncated": "",
+                 "early_is_late": uids[1] == uids[2]}
+        if roi is not None and affine is not None:
+            centre, low, high = lesion_window(roi, affine, s.window_mm)
+            half = np.asarray(s.window_mm if s.image_dim == "3d" else (s.window_mm[1], s.window_mm[0], np.inf)) / 2
+            audit["lesion_extent_mm"] = "x".join(f"{v:.1f}" for v in high - low)
+            audit["lesion_truncated"] = bool(np.any(low < centre - half) or np.any(high > centre + half))
+        return audit
+
+    def _resolve(self, row: Mapping[str, Any], fold: int | None, raise_errors: bool
+                 ) -> tuple[StudyInput | None, dict[str, Any]]:
+        s = self.settings
+        uids, paths = self._series(row)
         key = self._mask_key(row, uids[0])
         decision: MaskDecision = resolve_mask(
             self.provider, key, fold=fold, expected=read_header_geometry(paths[0]), roi_classes=s.roi_classes,
             missing_policy=s.missing_policy, empty_policy=s.empty_policy, invalid_policy=s.invalid_policy,
             mask_kind=s.mask_kind, raise_errors=raise_errors)
-        audit = {**decision.audit_row(), "collection": row.get(COLLECTION, ""), "lesion_extent_mm": "",
-                 "window_mm": "x".join(f"{v:g}" for v in s.window_mm), "lesion_truncated": "",
-                 "early_is_late": uids[1] == uids[2]}
         if decision.action != "use":
-            return None, audit
+            return None, self._audit_row(row, decision, uids)
         record = decision.record
         assert record is not None
         roi = np.isin(np.asarray(record.array), s.roi_classes)
-        centre, low, high = lesion_window(roi, np.asarray(record.geometry.affine, dtype=np.float64), s.window_mm)
-        half = np.asarray(s.window_mm if s.image_dim == "3d" else (s.window_mm[1], s.window_mm[0], np.inf)) / 2
-        audit["lesion_extent_mm"] = "x".join(f"{v:.1f}" for v in high - low)
-        audit["lesion_truncated"] = bool(np.any(low < centre - half) or np.any(high > centre + half))
+        audit = self._audit_row(row, decision, uids, roi, np.asarray(record.geometry.affine, dtype=np.float64))
         payload = cache_key_payload(CACHE_KIND, list(zip(uids, paths)),
                                     {**s.geometry_params(), "mask_fingerprint": record.fingerprint,
                                      "mask_affine": [round(float(v), 6) for r in record.geometry.affine for v in r]})
@@ -283,11 +369,15 @@ class PooledStudyInput:
         """Items of every usable row. Fold-agnostic manifests are resolved once per study and reused."""
         out = PooledItems()
         audits = []
-        for i, row in enumerate(frame.to_dict("records")):
-            wanted = fold if fold is not None and str(fold) in self.mask_folds else None
+        rows = frame.to_dict("records")
+        box_studies = Counter(str(r[PATIENT_ID]) for r in rows if self.uses_box(r))
+        for i, row in enumerate(rows):
+            boxed = self.uses_box(row)
+            wanted = None if boxed else fold if fold is not None and str(fold) in self.mask_folds else None
             memo = (str(row[STUDY_ID]), wanted)
             if memo not in self._memo or not raise_errors:
-                item, audit = self._resolve(row, wanted, raise_errors)
+                item, audit = (self._resolve_box(row, wanted, raise_errors, box_studies[str(row[PATIENT_ID])]) if boxed
+                               else self._resolve(row, wanted, raise_errors))
                 if raise_errors:
                     self._memo[memo] = (item, audit)
             else:
@@ -302,6 +392,11 @@ class PooledStudyInput:
     def load(self, item: StudyInput) -> np.ndarray:
         """``[5, *S]`` float32 (cached): :data:`CHANNELS` then the lesion mask."""
         def build() -> tuple[np.ndarray, np.ndarray]:
+            if item.box is not None:
+                loaded = {p: load_series(p) for p in dict.fromkeys(item.paths)}
+                pre, affine = loaded[item.paths[0]]
+                return build_crop([loaded[p] for p in item.paths], box_roi(item.box, pre.shape), affine, self.settings,
+                                  roi_is_box=True)
             record = self.provider.get(item.mask_key, item.fold)
             if record is None:
                 raise ValueError(f"mask of study {item.study_id} disappeared")
@@ -310,6 +405,16 @@ class PooledStudyInput:
                               np.asarray(record.geometry.affine, dtype=np.float64), self.settings)
 
         return self.cache.get_or_build(CACHE_KIND, item.payload, build, source=item.study_id).data
+
+
+def box_roi(box: Box, shape: Sequence[int]) -> np.ndarray:
+    """Boolean volume of a half-open array box; a box outside the grid is an error."""
+    starts, ends = box
+    if len(starts) != len(shape) or any(not 0 <= a < b <= n for a, b, n in zip(starts, ends, shape)):
+        raise ValueError(f"annotation box {box} does not fit the grid {tuple(shape)}")
+    roi = np.zeros(tuple(int(n) for n in shape), dtype=bool)
+    roi[tuple(slice(int(a), int(b)) for a, b in zip(starts, ends))] = True
+    return roi
 
 
 def augment_light(data: np.ndarray, rng: np.random.Generator, spatial_axes: Sequence[int]) -> np.ndarray:
@@ -326,6 +431,6 @@ def group_values(frame: pd.DataFrame, by: str) -> np.ndarray:
     return frame[COLLECTION if by == "collection" else COLLECTION_GROUP].astype(str).to_numpy()
 
 
-__all__ = ["AUDIT_EXTRA", "CHANNELS", "N_CHANNELS", "PooledInputSettings", "PooledItems", "PooledStudyInput",
-           "RULE_VERSION", "StudyInput", "augment_light", "build_crop", "dce4_channels", "group_values",
-           "lesion_window", "pooled_settings_from_cfg", "pre_contrast_scale", "sample_grid"]
+__all__ = ["AUDIT_EXTRA", "BOX_SOURCE", "CHANNELS", "N_CHANNELS", "PooledInputSettings", "PooledItems",
+           "PooledStudyInput", "RULE_VERSION", "StudyInput", "augment_light", "box_roi", "build_crop", "dce4_channels",
+           "group_values", "lesion_window", "pooled_settings_from_cfg", "pre_contrast_scale", "sample_grid"]

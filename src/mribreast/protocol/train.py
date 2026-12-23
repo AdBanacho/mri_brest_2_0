@@ -66,6 +66,9 @@ def _resolve_plan(cfg: Mapping[str, Any], frame: pd.DataFrame, split_path: Path)
                     f"collection groups {splits.collection_groups(frame)}"
                     if cfg.get("split_scheme") == splits.LEAVE_COLLECTION_OUT else f"num_folds={cfg['num_folds']}")
             raise ArtifactMismatch(f"{split_path}: folds {splits.fold_numbers(plan)} != {what}")
+        if splits.train_groups_of(plan) != tuple(sorted(cfg.get(splits.TRAIN_GROUPS) or ())):
+            raise ArtifactMismatch(f"{split_path}: plan trains on {splits.train_groups_of(plan) or 'all groups'}, not on "
+                                   f"{splits.TRAIN_GROUPS}={cfg.get(splits.TRAIN_GROUPS)}")
         if splits.is_final_plan(plan) != (cfg.get("split_scheme") == splits.FINAL_SPLIT):
             raise ArtifactMismatch(f"{split_path}: plan does not match split_scheme={cfg.get('split_scheme')}")
         expected_roles = {"shared": {"fit", "calibration", "outer_eval"},
@@ -182,6 +185,7 @@ def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[
             "num_folds": len(splits.fold_numbers(plan)),
             **({"held_out_groups": {str(k): v for k, v in splits.held_out_groups(plan).items()}}
                if splits.is_loco_plan(plan) else {}),
+            **({splits.TRAIN_GROUPS: list(splits.train_groups_of(plan))} if splits.train_groups_of(plan) else {}),
             **({"auxiliary_labels": {"targets": list(auxiliary.targets), "studies": int(len(auxiliary.frame)),
                                      "fingerprint": auxiliary_fingerprint(auxiliary)}} if auxiliary is not None else {}),
             "selection_split": cfg["selection_split"],
