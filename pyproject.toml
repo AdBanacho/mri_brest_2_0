@@ -7,6 +7,7 @@ name = "mribreast"
 version = "2.0.0.dev0"
 description = "Patient-grouped MRI (3D/2D, masks) + tabular late-fusion pipeline for Oncotype DX risk prediction on the Duke Breast Cancer MRI cohort"
 requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
 # Versions verified on the CPU acceptance run (see docs/legacy-parity.md).
 # numpy/torch are NOT pinned here: on Helios they come from the ML-bundle module
 # and are passed as pip constraints by run_experiment.slurm.

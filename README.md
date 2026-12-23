@@ -155,6 +155,12 @@ Bash and Python share.
 - The Oncotype cut-off (18) is a definition of this project, not clinical guidance.
 - Raw images, identifying metadata, checkpoints and run outputs are git-ignored and must never be committed.
 
+## Licence
+
+The code and documentation are released under the [Apache License 2.0](LICENSE); see also [NOTICE](NOTICE). The licence
+does not cover the datasets or the pretrained models, which keep their own terms. Some of them exclude commercial use,
+which may also affect models trained on them.
+
 ## Author
 
 Adrian Banachowicz ([@AdBanacho](https://github.com/AdBanacho)). Questions and collaboration: please open an issue.

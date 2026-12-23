@@ -1,0 +1,8 @@
+mribreast
+Copyright 2026 Adrian Banachowicz
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The licence covers the code and documentation of this repository only. Datasets (Duke Breast Cancer MRI, I-SPY1,
+I-SPY2, NACT, TCGA-BRCA, MAMA-MIA) and pretrained models (MRI-CORE, SAM, MedicalNet) are not included and keep
+their own terms.
