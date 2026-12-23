@@ -26,7 +26,7 @@ from mribreast.tabular.lasso import (
     FEATURE_GROUP_COLORS, LassoFeatureSelector, feature_group, save_lasso_feature_importance_chart,
 )
 from mribreast.tabular.models import (
-    GroupedEarlyStoppingMLP, balanced_sample_weights, make_tabular_model, require_mlp_sample_weight,
+    GroupedCVLogisticRegression, GroupedEarlyStoppingMLP, balanced_sample_weights, make_tabular_model, require_mlp_sample_weight,
 )
 from mribreast.tabular.preprocessing import TabularPreprocessor
 
@@ -203,7 +203,7 @@ class TabularBranch:
         else:
             model_input = features
         model = make_tabular_model(self.cfg, self.num_classes, seed)
-        if isinstance(model, GroupedEarlyStoppingMLP):
+        if isinstance(model, (GroupedEarlyStoppingMLP, GroupedCVLogisticRegression)):
             model.fit(model_input, labels, sample_weight=weights, groups=groups)
         else:
             model.fit(model_input, labels, sample_weight=weights)
@@ -236,6 +236,8 @@ class TabularBranch:
         if isinstance(model, GroupedEarlyStoppingMLP):
             info.update(mlp_best_epoch=int(model.best_epoch_), mlp_epochs_run=int(model.n_epochs_run_),
                         mlp_holdout_patients=int(len(model.holdout_groups_)))
+        elif isinstance(model, GroupedCVLogisticRegression):
+            info.update(logreg_best_c=model.best_c_, logreg_cv_folds=int(model.effective_cv_folds_))
         elif hasattr(model, "n_iter_") and info["mlp_early_stopping"] is not None:
             info.update(mlp_epochs_run=int(model.n_iter_))
         fitted = FittedTabular(preprocessor, model, self.num_classes, selector, info, report)

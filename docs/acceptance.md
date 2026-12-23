@@ -494,6 +494,34 @@ Open limits:
 * Nothing here stops training on predicted Duke masks before gate G-S passes.
 * R1-juno is not implemented. Its licence and its cohort overlap must be checked first.
 
+## 4t. Pooled training and models, P5a (executed 2026-12-23, local PC, CPU, synthetic data only)
+
+Adds the pooled 4-channel lesion-crop input, the multi-task models (3D, 2D, segmentation head, MRI-CORE adapter, MLP,
+logistic) with label masking, balanced sampling, the 5-seed ensemble with per-seed resume, alpha chosen on inner
+rows (`fusion_alpha_selection=inner`), the T0 and AGE baselines, and `split_scheme=final` for the single TCGA test.
+
+Verified:
+
+* Identity, controller parity, schema, protocol, pooled data and review tests: 334 passed. Existing ids are unchanged.
+* Masks, tabular and reporting: 91 passed.
+* Imaging, external and network tests: 67 passed, 1 failed. The failure is the known
+  `test_probabilities_are_float64_and_do_not_saturate`.
+* Pooled input, model, protocol, review and feature tests: 89 passed, 1 skipped (PyRadiomics not installed).
+* 3 slow end-to-end CLI runs passed.
+* The leakage tests confirm that no label of a held-out, selection, threshold or TCGA patient reaches any head, and
+  that alpha does not depend on the outer fold.
+* A column-name bug from P5b was fixed: `10Percentile` and `90Percentile` were rejected, which would have failed every
+  real radiomics extraction. Two regression tests cover it.
+
+Open limits:
+
+* Not verified: real images, published MedicalNet, SAM or MRI-CORE weights in training, GPU memory and run time,
+  Slurm runs, and the full test suite.
+* Inner alpha uses one inner holdout (the threshold rows), not a full inner CV. With `selection_split=shared` those
+  rows also chose the checkpoint, so pooled runs should use `separate`.
+* Missing: probability recalibration, training on one collection and testing on the others (R1-single), the Duke
+  box-crop sensitivity analysis for pooled runs, and R1-juno.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

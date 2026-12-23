@@ -19,6 +19,8 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from sklearn.base import BaseEstimator, ClassifierMixin
+from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.neural_network import MLPClassifier
 from sklearn.utils.class_weight import compute_sample_weight
@@ -106,7 +108,68 @@ def make_tabular_model(cfg: Mapping[str, Any], num_classes: int, seed: int):
         return make_xgboost(cfg, num_classes, seed)
     if model == "mlp":
         return make_mlp(cfg, seed)
+    if model == "logreg":
+        return GroupedCVLogisticRegression(n_cs=int(cfg.get("logreg_cs", 13)),
+                                           cv_folds=int(cfg.get("logreg_cv_folds", 5)), random_state=int(seed))
     raise ValueError(f"unknown feature_model {model}")
+
+
+LOGREG_C_RANGE = (1e-4, 1e2)
+
+
+class GroupedCVLogisticRegression(ClassifierMixin, BaseEstimator):
+    """L2 logistic regression whose penalty is chosen by patient-grouped inner CV on the rows it is fitted on.
+
+    ``n_cs`` values of C, log-spaced over :data:`LOGREG_C_RANGE`; the score is the sample-weighted log loss of a
+    shuffled ``StratifiedGroupKFold`` (``cv_folds``, lowered to the smallest number of patients per class); ties take
+    the smaller C (more shrinkage). The model is then refitted on all rows. Only fit rows are ever passed in, so no
+    calibration or held-out label influences the penalty.
+    """
+
+    def __init__(self, n_cs: int = 13, cv_folds: int = 5, max_iter: int = 5000, random_state: int = 0):
+        self.n_cs = n_cs
+        self.cv_folds = cv_folds
+        self.max_iter = max_iter
+        self.random_state = random_state
+
+    def _model(self, c: float) -> LogisticRegression:
+        return LogisticRegression(C=float(c), solver="lbfgs", max_iter=self.max_iter, random_state=self.random_state)
+
+    def fit(self, X, y, sample_weight=None, groups=None):  # noqa: D401
+        if groups is None:
+            raise ValueError("GroupedCVLogisticRegression.fit needs groups (patient ids)")
+        X, y, groups = np.asarray(X, dtype=np.float64), np.asarray(y), np.asarray(groups).astype(str)
+        w = np.ones(len(y)) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
+        classes = np.unique(y)
+        patients = pd.DataFrame({"g": groups, "y": y}).drop_duplicates()
+        folds = min(int(self.cv_folds), int(patients["y"].value_counts().min()))
+        cs = (np.logspace(np.log10(LOGREG_C_RANGE[0]), np.log10(LOGREG_C_RANGE[1]), int(self.n_cs))
+              if self.n_cs > 1 else np.array([1.0]))
+        self.cv_scores_ = np.zeros(len(cs))
+        if folds >= 2 and len(cs) > 1:
+            splits = list(StratifiedGroupKFold(folds, shuffle=True, random_state=self.random_state).split(X, y, groups))
+            total = np.zeros(len(cs))
+            for train, test in splits:
+                if len(np.unique(y[train])) < len(classes):
+                    continue
+                for i, c in enumerate(cs):
+                    p = self._model(c).fit(X[train], y[train], sample_weight=w[train]).predict_proba(X[test])
+                    picked = p[np.arange(len(test)), np.searchsorted(classes, y[test])]
+                    total[i] += float(-(w[test] * np.log(np.clip(picked, 1e-12, 1.0))).sum())
+            self.cv_scores_ = total / w.sum()
+        self.best_c_ = float(cs[int(np.argmin(np.round(self.cv_scores_, 12)))]) if len(cs) > 1 else float(cs[0])
+        self.effective_cv_folds_ = folds
+        self.model_ = self._model(self.best_c_).fit(X, y, sample_weight=w)
+        self.classes_ = self.model_.classes_
+        self.coef_, self.intercept_ = self.model_.coef_, self.model_.intercept_
+        self.feature_importances_ = np.abs(self.coef_).mean(axis=0)
+        return self
+
+    def predict_proba(self, X):
+        return self.model_.predict_proba(np.asarray(X, dtype=np.float64))
+
+    def predict(self, X):
+        return self.model_.predict(np.asarray(X, dtype=np.float64))
 
 
 def require_mlp_sample_weight() -> None:

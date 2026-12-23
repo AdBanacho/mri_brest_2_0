@@ -28,6 +28,11 @@ group is ``outer_eval`` only. Inside the other groups the inner split is patient
 stratified by ``collection`` x label (:func:`make_inner_stratified_split`). ``cohort_role=external_test`` rows (TCGA)
 are never in the plan. LOCO plans carry the extra columns :data:`LOCO_COLUMNS`, so the collection assignment is part
 of the split hash; plans of the other schemes keep exactly :data:`SPLIT_COLUMNS` (their hashes are unchanged).
+
+``split_scheme=final`` (task P5): one fold. Every ``cohort_role=development`` patient goes to fit / calibration (/
+selection / threshold) with the same collection x label stratified inner split as leave_collection_out; ``outer_eval``
+is exactly the ``cohort_role=external_test`` rows (TCGA). Its plans carry :data:`FINAL_COLUMNS`, so the role of every
+row is part of the split hash and is checked against the cohort whenever the plan is loaded.
 """
 
 from __future__ import annotations
@@ -50,11 +55,14 @@ SPLIT_META_COLUMNS = ("requested_inner_folds", "effective_inner_folds", "outer_s
 SPLIT_COLUMNS = (FOLD, PATIENT_ID, STUDY_ID, LABEL, ROLE) + SPLIT_META_COLUMNS
 SELECTION_SPLITS = ("shared", "separate", "outer")
 LEAVE_COLLECTION_OUT = "leave_collection_out"
-SPLIT_SCHEMES = ("per_run", "master", LEAVE_COLLECTION_OUT)
+FINAL_SPLIT = "final"
+SPLIT_SCHEMES = ("per_run", "master", LEAVE_COLLECTION_OUT, FINAL_SPLIT)
 #: plan column naming the held-out collection group of each fold (leave_collection_out only)
 HELD_OUT_GROUP = "held_out_group"
 #: extra plan columns written only by leave_collection_out (collection assignment enters the split hash)
 LOCO_COLUMNS = (COLLECTION, COLLECTION_GROUP, HELD_OUT_GROUP)
+#: extra plan columns of split_scheme=final (cohort_role marks the plan and which rows are external_test)
+FINAL_COLUMNS = LOCO_COLUMNS + (COHORT_ROLE,)
 #: Offset added to ``seed + fold`` for the second (selection/threshold) split in ``separate`` mode.
 SEPARATE_SEED_OFFSET = 1000
 #: Cohort column with the master-split outer fold (split_scheme=master).
@@ -233,16 +241,19 @@ def make_split_plan(frame: pd.DataFrame, cfg: Mapping[str, Any]) -> pd.DataFrame
     if scheme not in SPLIT_SCHEMES:
         raise SplitError(f"unknown split_scheme {scheme!r}")
     loco = scheme == LEAVE_COLLECTION_OUT
-    if loco and mode == "outer":
+    final = scheme == FINAL_SPLIT
+    if (loco or final) and mode == "outer":
         raise SplitError("selection_split=outer would select checkpoints and thresholds on the held-out collection; "
-                         "leave_collection_out needs shared or separate")
-    if num_folds < 2 and not loco:
+                         f"{scheme} needs shared or separate")
+    if num_folds < 2 and not (loco or final):
         raise SplitError("num_folds must be at least 2")
     original = frame
     if loco:
         frame = development_rows(frame)
+    if final:
+        frame = _final_rows(frame)
     frame = frame.reset_index(drop=True)
-    labels = _check_cohort(frame, 2 if loco else num_folds)
+    labels = _check_cohort(frame, 2 if (loco or final) else num_folds)
     groups = frame[PATIENT_ID].astype(str).to_numpy()
     studies = frame[STUDY_ID].astype(str).to_numpy()
 
@@ -253,6 +264,11 @@ def make_split_plan(frame: pd.DataFrame, cfg: Mapping[str, Any]) -> pd.DataFrame
     elif scheme == "per_run":
         outer_splits = StratifiedGroupKFold(n_splits=num_folds, shuffle=True, random_state=seed).split(
             frame, labels, groups)
+    elif final:
+        external = frame[COHORT_ROLE].astype(str).to_numpy() == "external_test"
+        held_out = ["+".join(sorted(set(frame.loc[external, COLLECTION_GROUP].astype(str))))]
+        outer_splits = [(np.flatnonzero(~external), np.flatnonzero(external))]
+        strata = _collection_values(frame)
     else:
         held_out, outer_splits = _loco_outer_splits(frame)
         strata = _collection_values(frame)
@@ -298,12 +314,14 @@ def make_split_plan(frame: pd.DataFrame, cfg: Mapping[str, Any]) -> pd.DataFrame
                 "requested_inner_folds": req, "effective_inner_folds": eff, "outer_seed": seed,
                 "inner_seed": inner_seed,
             })
-            if loco:
+            if loco or final:
                 part[COLLECTION] = strata[idx]
                 part[COLLECTION_GROUP] = frame[COLLECTION_GROUP].astype(str).to_numpy()[idx]
                 part[HELD_OUT_GROUP] = held_out[fold - 1]
+            if final:
+                part[COHORT_ROLE] = frame[COHORT_ROLE].astype(str).to_numpy()[idx]
             parts.append(part)
-    plan = pd.concat(parts, ignore_index=True)[plan_columns(loco)]
+    plan = pd.concat(parts, ignore_index=True)[plan_columns(loco, final)]
     validate_split_plan(plan, original)
     return plan
 
@@ -316,12 +334,70 @@ def development_rows(frame: pd.DataFrame) -> pd.DataFrame:
     return frame[frame[COHORT_ROLE].astype(str) == "development"]
 
 
-def plan_columns(loco: bool) -> list[str]:
-    return list(SPLIT_COLUMNS) + (list(LOCO_COLUMNS) if loco else [])
+def plan_columns(loco: bool, final: bool = False) -> list[str]:
+    return list(SPLIT_COLUMNS) + (list(FINAL_COLUMNS) if final else list(LOCO_COLUMNS) if loco else [])
+
+
+def columns_of(plan: pd.DataFrame) -> list[str]:
+    """Canonical columns of an existing plan (decided by the extra columns it carries)."""
+    return plan_columns(is_loco_plan(plan), is_final_plan(plan))
 
 
 def is_loco_plan(plan: pd.DataFrame) -> bool:
+    """The plan names a held-out collection group per fold (leave_collection_out, and final)."""
     return all(c in plan.columns for c in LOCO_COLUMNS)
+
+
+def is_final_plan(plan: pd.DataFrame) -> bool:
+    return all(c in plan.columns for c in FINAL_COLUMNS)
+
+
+def _final_rows(frame: pd.DataFrame) -> pd.DataFrame:
+    """Development + external_test rows, checked for split_scheme=final."""
+    lacking = [c for c in (COHORT_ROLE, COLLECTION_GROUP) if c not in frame.columns]
+    if lacking:
+        raise SplitError(f"split_scheme={FINAL_SPLIT} needs the cohort columns {lacking} (cohort_profile=pooled)")
+    roles = frame[COHORT_ROLE].astype(str)
+    unknown = sorted(set(roles) - {"development", "external_test"})
+    if unknown:
+        raise SplitError(f"split_scheme={FINAL_SPLIT}: unknown cohort roles {unknown}")
+    if set(roles) != {"development", "external_test"}:
+        raise SplitError(f"split_scheme={FINAL_SPLIT} needs labelled development and external_test (TCGA) studies")
+    if (frame.assign(_r=roles).groupby(frame[PATIENT_ID].astype(str))["_r"].nunique() > 1).any():
+        raise SplitError("a patient is both development and external_test")
+    if set(frame.loc[roles == "development", COLLECTION_GROUP].astype(str)) & set(
+            frame.loc[roles == "external_test", COLLECTION_GROUP].astype(str)):
+        raise SplitError("a collection group is both development and external_test")
+    return frame
+
+
+def _validate_final(plan: pd.DataFrame, frame: pd.DataFrame | None) -> None:
+    """outer_eval = exactly the external_test rows; no external_test row in any training role; roles = cohort roles."""
+    if fold_numbers(plan) != [1]:
+        raise SplitError(f"split_scheme={FINAL_SPLIT} has one fold, got {fold_numbers(plan)}")
+    external = plan[COHORT_ROLE].astype(str) == "external_test"
+    wrong = plan[external != (plan[ROLE] == "outer_eval")]
+    if len(wrong):
+        raise SplitError("external_test rows must be outer_eval and only outer_eval: "
+                         f"{wrong[[STUDY_ID, ROLE, COHORT_ROLE]].head(5).to_dict('records')}")
+    if plan[HELD_OUT_GROUP].astype(str).nunique() != 1:
+        raise SplitError("split_scheme=final: several held_out_group values")
+    if set(plan.loc[external, COLLECTION_GROUP].astype(str)) & set(plan.loc[~external, COLLECTION_GROUP].astype(str)):
+        raise SplitError("a collection group is both development and external_test")
+    if frame is not None:
+        lacking = [c for c in (COHORT_ROLE, COLLECTION_GROUP) if c not in frame.columns]
+        if lacking:
+            raise SplitError(f"cohort lacks the columns {lacking} of a split_scheme=final plan")
+        cohort = frame.assign(_s=frame[STUDY_ID].astype(str)).drop_duplicates("_s").set_index("_s")
+        missing = sorted(set(plan[STUDY_ID].astype(str)) - set(cohort.index))
+        if missing:
+            raise SplitError(f"split plan studies not in the cohort: {missing[:5]}")
+        joined = cohort.loc[plan[STUDY_ID].astype(str)]
+        for column in (COHORT_ROLE, COLLECTION_GROUP):
+            if not np.array_equal(joined[column].astype(str).to_numpy(), plan[column].astype(str).to_numpy()):
+                raise SplitError(f"split plan {column} values differ from the cohort")
+        if not np.array_equal(_collection_values(joined), plan[COLLECTION].astype(str).to_numpy()):
+            raise SplitError("split plan collections differ from the cohort (collection assignment changed)")
 
 
 def _collection_values(frame: pd.DataFrame) -> np.ndarray:
@@ -345,6 +421,8 @@ def expected_fold_numbers(cfg: Mapping[str, Any], frame: pd.DataFrame) -> list[i
     """Fold numbers a plan for ``cfg`` must have: 1..num_folds, or 1..#collection groups for leave_collection_out."""
     if cfg.get("split_scheme", "per_run") == LEAVE_COLLECTION_OUT:
         return list(range(1, len(collection_groups(frame)) + 1))
+    if cfg.get("split_scheme", "per_run") == FINAL_SPLIT:
+        return [1]
     return list(range(1, int(cfg["num_folds"]) + 1))
 
 
@@ -477,7 +555,9 @@ def validate_split_plan(plan: pd.DataFrame, frame: pd.DataFrame | None = None, *
     * with ``frame``: the plan covers exactly the cohort studies with the same
       patient ids (and the same labels when ``check_labels``); ``cohort_role=external_test`` rows of ``frame``
       are never in a plan (the plan covers exactly the development rows);
-    * leave_collection_out plans (:data:`LOCO_COLUMNS` present): see :func:`_validate_loco`.
+    * leave_collection_out plans (:data:`LOCO_COLUMNS` present): see :func:`_validate_loco`;
+    * final plans (:data:`FINAL_COLUMNS` present): outer_eval is exactly the external_test rows and the plan covers
+      development and external_test rows (:func:`_validate_final`).
     """
     missing = [c for c in SPLIT_COLUMNS if c not in plan.columns]
     if missing:
@@ -521,12 +601,15 @@ def validate_split_plan(plan: pd.DataFrame, frame: pd.DataFrame | None = None, *
             if study in eval_seen:
                 raise SplitError(f"study {study} is outer_eval in folds {eval_seen[study]} and {fold}")
             eval_seen[study] = fold
-    if set(eval_seen) != all_studies:
+    final = is_final_plan(plan)
+    if set(eval_seen) != all_studies and not final:
         raise SplitError("some studies are never in outer_eval")
-    if is_loco_plan(plan):
+    if final:
+        _validate_final(plan, frame)
+    elif is_loco_plan(plan):
         _validate_loco(plan, frame)
     if frame is not None:
-        frame = development_rows(frame)
+        frame = frame if final else development_rows(frame)
         cohort = pd.DataFrame({"s": frame[STUDY_ID].astype(str), "p": frame[PATIENT_ID].astype(str),
                                "y": frame[LABEL].astype(int)}).set_index("s")
         if set(cohort.index) != all_studies:
@@ -549,14 +632,13 @@ def check_plan_classes(plan: pd.DataFrame, frame: pd.DataFrame) -> None:
     relabelled = plan.drop(columns=[LABEL]).merge(
         pd.DataFrame({STUDY_ID: frame[STUDY_ID].astype(str), LABEL: frame[LABEL].astype(int)}),
         on=STUDY_ID, how="left", validate="many_to_one")
-    validate_split_plan(relabelled[plan_columns(is_loco_plan(plan))], frame, check_labels=True)
+    validate_split_plan(relabelled[columns_of(plan)], frame, check_labels=True)
 
 
 # --------------------------------------------------------------------------- persistence
 def _canonical_csv(plan: pd.DataFrame) -> str:
-    loco = is_loco_plan(plan)
-    plan = plan[plan_columns(loco)].copy()
-    for column in (LOCO_COLUMNS if loco else ()):
+    plan = plan[columns_of(plan)].copy()
+    for column in (c for c in FINAL_COLUMNS if c in plan.columns):
         plan[column] = plan[column].astype(str)
     for column in (FOLD, LABEL) + SPLIT_META_COLUMNS:
         plan[column] = plan[column].astype(np.int64)
@@ -580,14 +662,14 @@ def save_split_plan(plan: pd.DataFrame, path: str | Path) -> str:
 
 
 def load_split_plan(path: str | Path) -> pd.DataFrame:
-    plan = pd.read_csv(path, dtype={PATIENT_ID: str, STUDY_ID: str, ROLE: str, **{c: str for c in LOCO_COLUMNS}},
+    plan = pd.read_csv(path, dtype={PATIENT_ID: str, STUDY_ID: str, ROLE: str, **{c: str for c in FINAL_COLUMNS}},
                        keep_default_na=False)
     missing = [c for c in SPLIT_COLUMNS if c not in plan.columns]
     if missing:
         raise SplitError(f"{path}: split manifest is missing columns {missing}")
     for column in (FOLD, LABEL) + SPLIT_META_COLUMNS:
         plan[column] = plan[column].astype(np.int64)
-    return plan[plan_columns(is_loco_plan(plan))]
+    return plan[columns_of(plan)]
 
 
 # --------------------------------------------------------------------------- helpers

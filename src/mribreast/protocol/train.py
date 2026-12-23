@@ -15,6 +15,7 @@ Branch artifact contract (see docs/protocol.md):
 from __future__ import annotations
 
 import logging
+import shutil
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -23,16 +24,18 @@ import pandas as pd
 
 from mribreast import CONFIG_SCHEMA_VERSION, MANIFEST_SCHEMA_VERSION
 from mribreast.artifacts import (ArtifactMismatch, atomic_dir, code_version, environment_versions, file_fingerprint,
-                                 is_complete, mark_complete, write_json_atomic, write_text_atomic)
+                                 is_complete, mark_complete, read_json, write_json_atomic, write_text_atomic)
 from mribreast.config import schema
-from mribreast.contracts import LABEL, STUDY_ID, BranchTrainer, CohortTable, FoldData
+from mribreast.contracts import LABEL, STUDY_ID, AuxiliaryTable, BranchTrainer, CohortTable, FoldData
 from mribreast.protocol import splits
+from mribreast.protocol.auxiliary import auxiliary_fingerprint, auxiliary_fit_rows, auxiliary_summary
 from mribreast.protocol.manifests import (FOLD_MANIFEST, SPLIT_MANIFEST, TRAIN_MANIFEST, cohort_csv_text,
                                           directory_fingerprints, prepared_frame, text_fingerprint, verify_fold,
                                           verify_train_manifest)
 
 log = logging.getLogger(__name__)
 
+PARTIAL_DIR = "_partial"      # resumable parts of unfinished folds (seed ensemble members)
 LASSO_REPORT = "lasso_feature_selection.csv"
 
 
@@ -59,9 +62,12 @@ def _resolve_plan(cfg: Mapping[str, Any], frame: pd.DataFrame, split_path: Path)
         splits.check_plan_classes(plan, frame)
         expected = splits.expected_fold_numbers(cfg, frame)
         if splits.fold_numbers(plan) != expected:
-            what = (f"collection groups {splits.collection_groups(frame)}"
+            what = ("one fold (split_scheme=final)" if cfg.get("split_scheme") == splits.FINAL_SPLIT else
+                    f"collection groups {splits.collection_groups(frame)}"
                     if cfg.get("split_scheme") == splits.LEAVE_COLLECTION_OUT else f"num_folds={cfg['num_folds']}")
             raise ArtifactMismatch(f"{split_path}: folds {splits.fold_numbers(plan)} != {what}")
+        if splits.is_final_plan(plan) != (cfg.get("split_scheme") == splits.FINAL_SPLIT):
+            raise ArtifactMismatch(f"{split_path}: plan does not match split_scheme={cfg.get('split_scheme')}")
         expected_roles = {"shared": {"fit", "calibration", "outer_eval"},
                           "separate": {"fit", "selection", "threshold", "outer_eval"},
                           "outer": {"fit", "outer_eval"}}[cfg["selection_split"]]
@@ -110,13 +116,17 @@ def aggregate_lasso_stability(train_dir: Path, fold_numbers: list[int]) -> Path 
 
 def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[str, BranchTrainer], *,
                  checkpoint_root: Path, input_fingerprints: Mapping[str, str],
-                 extra_audits: Mapping[str, pd.DataFrame] | None = None) -> Path:
+                 extra_audits: Mapping[str, pd.DataFrame] | None = None,
+                 auxiliary: AuxiliaryTable | None = None) -> Path:
     """Fit every branch on every outer fold; return ``<checkpoint_root>/<train_id>``.
 
     Resumable: complete folds whose ``fold_manifest.json`` matches the current
     ``train_id`` + ``split_hash`` are skipped; an interrupted fold is rebuilt.
     An existing train directory with a different identity raises
     :class:`ArtifactMismatch`.
+
+    ``auxiliary``: labels of the extra heads of a multi-task image model. Trainers never receive the table, only the
+    rows :func:`auxiliary_fit_rows` selects for the fold (fit patients).
     """
     num_classes = schema.num_classes(cfg)
     branches = check_trainers(cfg, trainers)
@@ -138,6 +148,9 @@ def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[
         s_hash = file_fingerprint(split_path)
         verify_train_manifest(manifest_path, train_id=tid, label_definition=label_def,
                               input_fingerprints=input_fingerprints, cohort_fingerprint=cohort_fp, split_hash=s_hash)
+        if auxiliary is not None and read_json(manifest_path).get("auxiliary_labels", {}).get(
+                "fingerprint") != auxiliary_fingerprint(auxiliary):
+            raise ArtifactMismatch(f"{manifest_path}: the labels of the auxiliary heads changed since training started")
         plan, _, _ = _resolve_plan(cfg, frame, split_path)
         log.info("resuming %s", train_dir)
     else:
@@ -169,6 +182,8 @@ def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[
             "num_folds": len(splits.fold_numbers(plan)),
             **({"held_out_groups": {str(k): v for k, v in splits.held_out_groups(plan).items()}}
                if splits.is_loco_plan(plan) else {}),
+            **({"auxiliary_labels": {"targets": list(auxiliary.targets), "studies": int(len(auxiliary.frame)),
+                                     "fingerprint": auxiliary_fingerprint(auxiliary)}} if auxiliary is not None else {}),
             "selection_split": cfg["selection_split"],
             "profile": cfg["profile"],
             "studies": int(len(frame)),
@@ -193,13 +208,16 @@ def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[
         fit = splits.role_frame(plan, frame, fold, ("fit",))
         selection = splits.role_frame(plan, frame, fold, splits.selection_roles(mode))
         meta = splits.fold_meta(plan, fold)
+        aux_rows = auxiliary_fit_rows(auxiliary, plan, frame, fold) if auxiliary is not None else None
+        partial = train_dir / PARTIAL_DIR / f"fold_{fold}-{s_hash.split(':')[-1][:8]}"
         with atomic_dir(fold_dir) as staging:
             artifacts: dict[str, dict[str, str]] = {}
             for branch in branches:
                 out = staging / branch
                 out.mkdir(parents=True, exist_ok=True)
                 data = FoldData(fold=fold, fit=fit.copy(), selection=selection.copy(), seed=int(cfg["seed"]),
-                                output_dir=out)
+                                output_dir=out, resume_dir=partial / branch,
+                                auxiliary=aux_rows.copy() if aux_rows is not None and branch == "image" else None)
                 predictor = trainers[branch].fit(data)
                 predictor.save(out)
                 artifacts[branch] = directory_fingerprints(out)
@@ -219,10 +237,13 @@ def run_training(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[
                 **({splits.HELD_OUT_GROUP: meta[splits.HELD_OUT_GROUP]} if splits.HELD_OUT_GROUP in meta else {}),
                 "fit_studies": int(len(fit)),
                 "selection_studies": int(len(selection)),
+                **({"auxiliary_rows": auxiliary_summary(aux_rows, auxiliary.targets)} if aux_rows is not None else {}),
                 "branch_artifacts": artifacts,
             })
             mark_complete(staging, {"train_id": tid, "fold": fold})
+        shutil.rmtree(partial, ignore_errors=True)
         log.info("fold %d published", fold)
+    shutil.rmtree(train_dir / PARTIAL_DIR, ignore_errors=True)
 
     for branch in branches:
         hook = getattr(trainers[branch], "after_all_folds", None)

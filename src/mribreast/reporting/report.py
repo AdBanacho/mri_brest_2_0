@@ -45,6 +45,18 @@ def _md_table(frame: pd.DataFrame, columns: Sequence[str]) -> list[str]:
     return lines
 
 
+def _fusion_line(manifest: Mapping[str, Any]) -> str:
+    if "fusion" not in manifest["branches_evaluated"]:
+        return "- fusion: not evaluated (single branch)"
+    alpha = manifest["fusion_alpha"]
+    if alpha is None:
+        info = manifest["fusion_alpha_selection"]
+        folds = ", ".join(f"fold {k}: {v['alpha']:g}" for k, v in info["folds"].items())
+        return (f"- fusion: `p_fusion = alpha * p_image + (1 - alpha) * p_tabular`; alpha chosen per fold by AUC on the "
+                f"inner {'+'.join(info['roles'])} rows from {info['grid']} ({folds})")
+    return f"- fusion: `p_fusion = {alpha:g} * p_image + {1 - alpha:g} * p_tabular`"
+
+
 def validation_report(*, manifest: Mapping[str, Any], cfg: Mapping[str, Any], metrics: pd.DataFrame,
                       summary: pd.DataFrame, comparison: pd.DataFrame, thresholds: Mapping[str, Any],
                       class_names: Sequence[str]) -> str:
@@ -56,8 +68,7 @@ def validation_report(*, manifest: Mapping[str, Any], cfg: Mapping[str, Any], me
         f"- label scheme: `{manifest['label_definition']['scheme']}` classes {list(class_names)}; "
         f"positive class: {manifest['label_definition']['positive_class']}",
         f"- branches evaluated: {', '.join(manifest['branches_evaluated'])}; primary branch: **{manifest['primary_branch']}**",
-        f"- fusion: `p_fusion = {manifest['fusion_alpha']:g} * p_image + {1 - manifest['fusion_alpha']:g} * p_tabular`"
-        if "fusion" in manifest["branches_evaluated"] else "- fusion: not evaluated (single branch)",
+        _fusion_line(manifest),
         f"- decision rule: {manifest['decision_rule']} (threshold strategy `{manifest['threshold_strategy']}`), "
         f"report unit: `{manifest['report_unit']}`",
         f"- profile: `{cfg.get('profile')}`, folds: {manifest['num_folds']}",

@@ -78,8 +78,35 @@ Primary evaluation of the pooled studies (docs/research/pooled-design.md §5.1).
   `per_run` it gives internal patient-grouped CV within those groups (gates G-init/G-HR: `DUKE,UCSF_SAGITTAL`;
   secondary internal CV within `ISPY2` or `DUKE`); with `leave_collection_out` it restricts the folds to those groups
   (>= 2). It enters `train_id` only when set, sorted (order-free).
-* **Final model** (paper B, TCGA): not a split scheme yet. A model trained on all development collections and applied
-  once to the `external_test` rows is task P6/P7.
+* **Final model** (paper B, TCGA): `split_scheme=final`, §1.3.
+
+### 1.3 Final model (`split_scheme=final`, pooled receptor targets, task P5, 2026-12-23)
+
+One fold. Every `cohort_role=development` patient of every collection is in `fit` / `calibration` (or `selection` and
+`threshold`), with the inner split of §1.2 (collection × label); `outer_eval` is exactly the `external_test` rows
+(TCGA). Rules:
+
+* schema: `cohort_profile=pooled`, `tcga_cohort_file` given, target family other than `nat` (TCGA has no pCR), empty
+  `collection_filter`, `selection_split` `shared` or `separate`; `num_folds` is not used;
+* the plan carries the §1.2 columns plus `cohort_role` (`splits.FINAL_COLUMNS`), so `split_hash` covers the role of
+  every row. `_validate_final` (run on creation, on every load in train and validate) requires external rows in
+  `outer_eval` and nowhere else, development rows nowhere in `outer_eval`, and role, collection and group equal to the
+  cohort's; editing a plan file therefore cannot move TCGA into training;
+* **applied once**: `validate` refuses a second evaluation setting (another `eval_id`) for a trained final model
+  (`ArtifactMismatch`); repeating the same setting returns the finished directory. It cannot see evaluations of other
+  `train_id`s or deleted directories: fixing one configuration before the TCGA run stays a rule of the analysis plan.
+
+### 1.4 Labels of the extra heads (`multitask_targets`, task P5)
+
+`protocol/auxiliary.py::auxiliary_fit_rows` is the only path by which labels of the extra heads reach a trainer. Per
+fold it returns the auxiliary labels of the **fit** studies, plus rows of patients who have no label for the main target
+at all (`aux_only`; e.g. Duke surgery-first patients for the receptor heads of a pCR model). Those patients are in no role;
+they are used only if they are development patients outside the fold's held-out collection group (and inside
+`collection_filter`). Never included: calibration, selection, threshold and outer_eval patients, the held-out
+collection, TCGA. The result is checked again by an independent function, and `models.multitask.training_rows` rejects
+rows of selection patients a third time. Checkpoint selection sees the main label only. The table's fingerprint is in
+`train_manifest.json::auxiliary_labels` (a change blocks a resume), row counts are in every `fold_manifest.json`.
+Tests: `tests/review/test_review_pooled_models.py`.
 
 ## 2. What data each decision uses
 
@@ -123,6 +150,15 @@ aligned by `study_id` (`fusion.align_to_reference`), rejecting missing / duplica
 columns other than `prob_0..prob_{C-1}` and rows that are not distributions. `alpha` is evaluation identity only
 (`eval_id`), so every alpha reuses the same training run.
 
+**Alpha chosen inside (`fusion_alpha_selection=inner`, task P5).** Per fold, `fusion.choose_alpha` takes the value of
+`fusion_alpha_grid` (default 0.25, 0.5, 0.75) with the highest AUC (macro one-vs-rest for several classes) of the fused
+probabilities on the **threshold rows** in the report unit; ties take the smallest weight. The fused threshold is then
+tuned with that alpha and the outer fold is predicted with it. The held-out fold never enters the choice. Recorded in
+`evaluation_manifest.json::fusion_alpha_selection` (AUC of every candidate per fold; `fusion_alpha` is `null`) and in
+the column `fusion_alpha_selected` of `validation_metrics.csv`. It is one inner holdout, not a full inner CV. With
+`selection_split=shared` the same rows also chose the image checkpoint, which favours the image weight; `separate`
+avoids that. The default `fixed` is unchanged.
+
 ## 5. Training loop and resume (`protocol.train.run_training`)
 
 1. `train_id = schema.train_id(cfg, input_fingerprints)`; directory `<checkpoint_root>/<train_id>/`.
@@ -140,6 +176,19 @@ columns other than `prob_0..prob_{C-1}` and rows that are not distributions. `al
 4. After all folds: optional `trainer.after_all_folds(train_dir)` hooks; if the tabular branch left
    `fold_k/tabular/lasso_feature_selection.csv` files and no hook wrote `lasso_feature_stability.csv`, the legacy
    aggregation (`n_fold_cv_run.py` 676-708) is applied. Top-level `COMPLETE`.
+
+**Seed ensemble (`ensemble_seeds`, task P5; `protocol/ensemble.py`).** The image branch is trained N times per fold with
+seeds `seed + 10007·k`; the prediction is the mean probability of the members, formed before alpha selection, threshold
+tuning and metrics, so all of those are fitted on the ensemble and no seed is ever chosen. Default: 5 for the pooled
+networks, 1 otherwise. Resume is per seed: each finished member is published (atomic, `COMPLETE`) under
+`<train_id>/_partial/`, survives an interruption of the fold, and is copied into the fold artifact when the fold is
+complete.
+
+The protocol has no probability recalibration step (Platt or isotonic); class-balanced losses shift predicted
+probabilities, so calibration curves of these models need recalibration on inner rows first (open for P6).
+
+`validation_config.json::num_folds` holds the number of folds actually evaluated for leave_collection_out and final
+runs, so `summarize` judges their completeness correctly.
 
 ## 6. Validation outputs (`<validation_root>/<train_id>/<eval_id>/`, atomic, `COMPLETE`)
 

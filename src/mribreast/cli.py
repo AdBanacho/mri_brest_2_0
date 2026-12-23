@@ -64,20 +64,24 @@ def required_inputs(cfg: Mapping[str, Any]) -> list[str]:
     if cfg["image_source"] == "nifti" or "tabular" in branches or cfg["profile"] == "duke_legacy_3d":
         keys += ["clinical_features_file", "metadata_file"]
     if "image" in branches:
-        keys.append("image_root" if cfg["image_source"] == "nifti" else "image_manifest_file")
+        if cfg.get("image_arch", "cnn") in ("feature_mlp", "feature_lr") or cfg.get("phase_records_file"):
+            pass          # frozen features, or per-study image roots from phase_records.csv
+        else:
+            keys.append("image_root" if cfg["image_source"] == "nifti" else "image_manifest_file")
+        keys += [k for k in schema.WEIGHT_PATH_FIELDS if cfg.get(k)]
         if cfg["use_annotation_boxes"] or cfg.get("box_mode", "none") != "none":
             keys.append("annotation_boxes_file")
         if cfg["mask_provider"] == "local_files":
             keys.append("mask_manifest_file")
     if cfg.get("cohort_profile", "duke") == "pooled":
-        keys += [k for k in schema.POOLED_PATH_FIELDS if cfg.get(k)]
+        keys += [k for k in (*schema.POOLED_PATH_FIELDS, *schema.POOLED_OPTIONAL_PATH_FIELDS) if cfg.get(k)]
     if "tabular" in branches:
         groups = set(cfg["feature_groups"])
         if groups & {"kinetic", "morphology", "heterogeneity"}:
             keys.append("imaging_features_file")
         if "density" in groups:
             keys.append("density_file")
-        if "mricore" in groups:
+        if "mricore" in groups and cfg.get("cohort_profile", "duke") != "pooled":
             keys.append("mricore_features_file")
     return list(dict.fromkeys(keys))
 
@@ -87,7 +91,45 @@ def _input_fingerprints(cfg: Mapping[str, Any]) -> dict[str, str]:
 
     used = set(required_inputs(cfg))
     # Large image trees: fingerprint by listing (names + sizes); caches keyed separately.
-    return paths_fingerprint({k: (cfg.get(k) if k in used else None) for k in INPUT_PATH_KEYS})
+    # Optional inputs added later are listed only when given: the recorded dict of earlier runs stays comparable.
+    optional = {*schema.POOLED_OPTIONAL_PATH_FIELDS, *schema.WEIGHT_PATH_FIELDS}
+    return paths_fingerprint({k: (cfg.get(k) if k in used else None) for k in INPUT_PATH_KEYS
+                              if k in used or k not in optional})
+
+
+def _study_image_fingerprint(cohort) -> dict[str, str]:
+    """Pooled runs read several image roots: name and size of every used image file (one hash, not in ``train_id``)."""
+    from mribreast.imaging.geometry import series_path
+    from mribreast.protocol.manifests import text_fingerprint
+
+    listing = []
+    for root, uids in zip(cohort.frame["image_root"], cohort.frame["series_uids"]):
+        for uid in dict.fromkeys(uids):
+            try:
+                listing.append(f"{uid}:{series_path(root, uid).stat().st_size}")
+            except (ValueError, FileNotFoundError):
+                listing.append(f"{uid}:absent")
+    return {"study_images": text_fingerprint(";".join(sorted(listing)))}
+
+
+def run_fingerprints(cfg: Mapping[str, Any], cohort) -> dict[str, str]:
+    """Input fingerprints of a train/validate run (the study images only for the pooled crop input)."""
+    out = _input_fingerprints(cfg)
+    if "image" in cfg["branches"] and cfg.get("channel_set", "phases") == "dce4":
+        out.update(_study_image_fingerprint(cohort))
+    return out
+
+
+def build_auxiliary(cfg: Mapping[str, Any]):
+    """Labels of the extra heads (``multitask_targets``) or ``None``; only ``protocol.train`` receives them."""
+    if "image" not in cfg["branches"] or not cfg.get("multitask_targets"):
+        return None
+    from mribreast.data.pooled import PooledCohortError, load_auxiliary
+
+    try:
+        return load_auxiliary(cfg)
+    except PooledCohortError as exc:
+        raise schema.ConfigError(str(exc)) from exc
 
 
 # ----------------------------------------------------------------------------- assembly
@@ -112,7 +154,9 @@ def build_mask_provider(cfg: Mapping[str, Any]):
     if cfg["mask_provider"] == "local_files":
         from mribreast.imaging.masks.local import LocalFileMaskProvider
 
-        return LocalFileMaskProvider(cfg["mask_manifest_file"], slice_axis=cfg["slice_axis"])
+        return LocalFileMaskProvider(cfg["mask_manifest_file"], slice_axis=cfg["slice_axis"],
+                                     origins=cfg.get("mask_origin_filter") or (),
+                                     drop_qc_flagged=cfg.get("mask_qc_filter", "none") == "unflagged")
     from mribreast.imaging.masks.synthetic import SyntheticMaskProvider
 
     return SyntheticMaskProvider(seed=cfg["seed"])
@@ -128,11 +172,26 @@ def build_trainers(cfg: Mapping[str, Any], cohort) -> dict[str, Any]:
             cfg, continuous_columns=cohort.continuous_columns,
             categorical_columns=cohort.categorical_columns, num_classes=n_classes)
     if "image" in cfg["branches"]:
-        from mribreast.models.image_branch import build_image_branch
-
         logs_dir = Path(cfg["logs_root"]) if cfg.get("logs_root") else None
-        trainers["image"] = build_image_branch(cfg, num_classes=n_classes,
-                                               mask_provider=build_mask_provider(cfg), logs_dir=logs_dir)
+        if schema.uses_multitask(cfg) or cfg.get("image_arch", "cnn") == "feature_lr":
+            from mribreast.models.multitask import build_pooled_image_branch
+
+            trainers["image"] = build_pooled_image_branch(cfg, num_classes=n_classes, frame=cohort.frame,
+                                                          mask_provider=build_mask_provider(cfg), logs_dir=logs_dir)
+        else:
+            if cfg.get("cohort_profile", "duke") == "pooled":
+                raise schema.ConfigError(
+                    "a pooled image branch reads several image roots and needs phase_records_file with channel_set=dce4 "
+                    "(or frozen features: image_arch=feature_mlp / feature_lr); for tabular baselines set "
+                    "branches=tabular")
+            from mribreast.models.image_branch import build_image_branch
+
+            trainers["image"] = build_image_branch(cfg, num_classes=n_classes,
+                                                   mask_provider=build_mask_provider(cfg), logs_dir=logs_dir)
+        if schema.ensemble_size(cfg) > 1:
+            from mribreast.protocol.ensemble import EnsembleTrainer
+
+            trainers["image"] = EnsembleTrainer(trainers["image"], schema.ensemble_size(cfg))
     return trainers
 
 
@@ -151,7 +210,7 @@ def cmd_prepare(argv: Sequence[str]) -> int:
     cfg = _resolve_cfg("prepare", argv)
     _require_paths(cfg, required_inputs(cfg), "prepare")
     cohort = build_cohort(cfg)
-    fingerprints = _input_fingerprints(cfg)
+    fingerprints = run_fingerprints(cfg, cohort)
     tid = schema.train_id(cfg, fingerprints)
     out = Path(cfg["checkpoint_root"]) / "_prepare" / tid
     _assert_writable(out, "prepare")
@@ -163,7 +222,11 @@ def cmd_prepare(argv: Sequence[str]) -> int:
         frame.to_csv(out / f"{name}.csv", index=False)
     image = trainers.get("image")
     if image is not None and hasattr(image, "warm_cache"):
+        auxiliary = build_auxiliary(cfg)
         image.warm_cache(cohort.frame)
+        if auxiliary is not None:      # patients that only the extra heads train on
+            extra = ~auxiliary.frame["study_id"].isin(set(cohort.frame["study_id"]))
+            image.warm_cache(auxiliary.frame[extra])
     write_json_atomic(out / "prepare_manifest.json", {"train_id": tid, "input_fingerprints": fingerprints,
                                                      "studies": len(cohort.frame), "config": schema.to_jsonable(cfg)})
     print(f"prepare: {len(cohort.frame)} studies, train_id={tid}, outputs in {out}")
@@ -184,8 +247,8 @@ def cmd_train(argv: Sequence[str]) -> int:
     cohort = build_cohort(cfg)
     trainers = build_trainers(cfg, cohort)
     train_dir = run_training(cfg, cohort, trainers, checkpoint_root=Path(cfg["checkpoint_root"]),
-                             input_fingerprints=_input_fingerprints(cfg),
-                             extra_audits=_image_audits(trainers, cohort))
+                             input_fingerprints=run_fingerprints(cfg, cohort),
+                             extra_audits=_image_audits(trainers, cohort), auxiliary=build_auxiliary(cfg))
     print(f"train: complete -> {train_dir}")
     return 0
 
@@ -247,7 +310,7 @@ def cmd_validate(argv: Sequence[str]) -> int:
     trainers = build_trainers(cfg, cohort)
     out = run_validation(cfg, cohort, trainers, checkpoint_root=Path(cfg["checkpoint_root"]),
                          validation_root=Path(cfg["validation_root"]),
-                         input_fingerprints=_input_fingerprints(cfg))
+                         input_fingerprints=run_fingerprints(cfg, cohort))
     print(f"validate: complete -> {out}")
     return 0
 

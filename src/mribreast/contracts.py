@@ -32,6 +32,7 @@ COHORT_REQUIRED_COLUMNS = (PATIENT_ID, STUDY_ID, LABEL, SERIES_UIDS)
 # returns CohortTable.default_collection for every row, so existing frames, manifests and ids are unchanged.
 COLLECTION = "collection"              # canonical collection (DUKE, ISPY1, ISPY2, NACT, TCGA); never a predictor
 COLLECTION_GROUP = "collection_group"  # held-out unit for leave-collection-out (ISPY1 + NACT -> UCSF_SAGITTAL)
+IMAGE_ROOT = "image_root"              # per-row directory of <series uid>.nii.gz (pooled cohorts read several roots)
 COHORT_ROLE = "cohort_role"            # development | external_test; never a predictor
 COHORT_ROLES = ("development", "external_test")
 # external_test rows (TCGA) are an untouched external test: never fit/selection/threshold/calibration/outer_eval
@@ -176,6 +177,29 @@ class CohortTable:
 
 
 # --------------------------------------------------------------------------
+# Multi-task training (pooled design section 4)
+# --------------------------------------------------------------------------
+TARGET_COLUMN_PREFIX = "target__"
+AUX_ONLY = "aux_only"            # FoldData.auxiliary: True = patient without a label for the main target
+
+
+def target_column(target: str) -> str:
+    """Column of an auxiliary target's label (NaN = the patient has no label for it)."""
+    return TARGET_COLUMN_PREFIX + target
+
+
+@dataclass
+class AuxiliaryTable:
+    """Labels of the extra heads of a multi-task model for every development study (all folds).
+
+    Only the protocol holds it. A trainer sees the part :func:`protocol.auxiliary.auxiliary_fit_rows` selects for one
+    fold (``FoldData.auxiliary``): fit patients only, never a held-out patient or collection."""
+    frame: pd.DataFrame              # patient_id, study_id, series, image root, features + target_column(t) per target
+    targets: tuple[str, ...]
+    num_classes: Mapping[str, int]
+
+
+# --------------------------------------------------------------------------
 # Branches / predictors
 # --------------------------------------------------------------------------
 @dataclass
@@ -186,6 +210,11 @@ class FoldData:
     selection: pd.DataFrame      # rows used for checkpoint / early-stopping selection
     seed: int
     output_dir: Path             # branch-private directory inside the fold directory
+    #: multi-task models: rows whose auxiliary labels may be used for fitting (fit patients, plus patients without a
+    #: main-target label that belong to no held-out role or collection; see protocol/auxiliary.py). None = single task
+    auxiliary: pd.DataFrame | None = None
+    #: persistent directory outside the fold staging area for resumable parts of a fit (seed ensemble); may be ignored
+    resume_dir: Path | None = None
 
 
 @runtime_checkable

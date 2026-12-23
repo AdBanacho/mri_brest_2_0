@@ -118,7 +118,8 @@ class Run:
 
     @property
     def alpha(self) -> float:
-        return float(self.manifest.get("fusion_alpha", float("nan")))
+        value = self.manifest.get("fusion_alpha")      # None: chosen per fold (fusion_alpha_selection=inner)
+        return float("nan") if value is None else float(value)
 
     @property
     def positive(self) -> int:
@@ -131,7 +132,8 @@ class Run:
     @property
     def eval_group(self) -> str:
         """Evaluation settings other than α: evaluations with the same group share image/tabular predictions."""
-        identity = {k: v for k, v in (self.manifest.get("eval_identity") or {}).items() if k != "fusion_alpha"}
+        identity = {k: v for k, v in (self.manifest.get("eval_identity") or {}).items()
+                    if k not in ("fusion_alpha", "fusion_alpha_selection", "fusion_alpha_grid")}
         return self.train_id + "|" + json.dumps(identity, sort_keys=True, default=str)
 
     def branch_label(self, branch: str) -> str:

@@ -402,5 +402,65 @@ pre-specified in `docs/research/pooled-design.md` section 2.3):
   / last post: ISPY2 868/92, DUKE 159/132, ISPY1 37/121, NACT 0/64. Same phases as the index rule: ISPY2 6, DUKE 24,
   ISPY1 146, NACT 58. So the time rule changes almost every ISPY2 and Duke selection (mainly the late phase) and
   rarely the sagittal ones. The full Duke cohort's times come from the sidecars on Helios (not yet available).
+* Config: `phase_records_file` + `phase_selection=time` (default; the primary columns `pre/early/late_series`, which
+  already contain the per-study index fallback) or `index` (phases 0-2 for every study, sensitivity analysis). The cohort's
+  `series_uids` are then exactly `(pre, early, late)`; early and late may be the same series.
 * Geometry: MAMA-MIA and TCGA volumes are reoriented losslessly to LPS during preparation (permutation/flip, no
   resampling); sagittal ISPY1/NACT keep their in-plane resolution on axes 1-2 (plane is recorded per study).
+
+## 9c. Pooled crop input (`channel_set=dce4`; `imaging/pooled_input.py`; added 2026-12-23, P5)
+
+One study = three series (§9b) from the study's own `image_root` plus one mask of the unified manifest
+(`mask_provider=local_files`, `mask_kind=mixed`, `mask_mode=roi_crop`; docs/segmentation-mri-core.md §9). Order:
+
+1. mask checks on the pre-contrast grid (key, geometry, codes, source, filters, policies);
+2. window: `target_size` voxels of `crop_spacing` mm (default 1 mm isotropic), centred on the middle of the lesion's
+   bounding box in patient space; if the lesion is larger than the window (multifocal), on its largest connected part.
+   The physical size is fixed, so lesion size stays visible; `mask_audit.csv` reports `lesion_extent_mm` and
+   `lesion_truncated`;
+3. each phase is cropped on its **native** grid and sampled once (trilinear) at the output positions; 0 outside the
+   volume. Output axes are always left, posterior, superior, whatever the acquisition plane, and phases with different
+   grids stay aligned. There is no anti-aliasing filter: with 1 mm output, finer in-plane voxels are point-sampled;
+4. channels: pre, early, late scaled with p1/p99 of the study's pre-contrast volume and clipped to [0, 4];
+   enhancement `(early − pre) / max(pre, 5 % of pre p99)` on raw intensities, clipped to [−1, 4];
+5. the nearest-neighbour mask is a fifth cached plane, used only by the segmentation loss, never a network input;
+6. cache `<prepared_root>/dce4` (§3 keys: sources, mask fingerprint, all parameters, rule version `dce4-v1`), filled by
+   `prepare`; about 18 MB per study at 96³. Augmentation (`light`: flips of every axis, ±10 % intensity of the phase
+   channels; seeded per item and epoch) comes after the cache.
+
+2D (`image_dim=2d`): axial slices `[C, H=posterior, W=left]` of the same patient-space grid (`target_size_2d`,
+`crop_spacing`), so sagittal studies are reformatted. `mask_max_area`: slice with the largest lesion area and its
+neighbours, `crop_spacing` apart (`slices_per_study` odd); `mask_all`: `slices_per_study` positions spread evenly over
+the lesion.
+
+Mask policies: `full_image` is rejected (there is no crop without a lesion); `error` or `drop`. `mask_origin_filter`
+(`expert_mama_mia, expert_duke_mapped, tcga_lesion, predicted_mri_core`) and `mask_qc_filter=unflagged` remove masks, and
+`mask_missing_policy` then decides about the study. The manifest may spell a patient id as its source does; it must map
+to the same canonical key.
+
+## 9d. Pooled image models (`models/multitask.py`; added 2026-12-23, P5)
+
+| `image_arch` | Input | Network |
+|---|---|---|
+| `cnn` | dce4, 3D or 2D | `mri_model` backbone (`densenet121`, `resnet10/18`, `fcn`) → global mean → one linear head per target; `seg_loss_weight > 0` adds a small top-down decoder with a soft Dice loss on **expert** masks only |
+| `mricore_adapter` | dce4, 2D | MRI-CORE ViT-B per slice (trainable 4→3 channel projection, adapters in blocks 0, 1, 10, 11; all pretrained tensors frozen) → attention pooling over the slices → heads |
+| `feature_mlp` | `image_feature_groups` | fold-local median imputation + z-score → MLP (`mlp_hidden_layers`, ReLU, dropout 0.2) → heads |
+| `feature_lr` | `image_feature_groups` | L2 logistic regression (docs/data-and-tabular.md §5) in the image slot; single task |
+
+* **Loss**: per head, class-balanced cross-entropy summed over the labelled rows of the batch / their number; mean over
+  the heads that have labelled rows. Class weights come from the labelled fit rows. `loss=ce` and `positive_boost=1`
+  are required. Which labels a fit may use: docs/protocol.md §1.4.
+* **Batches** (`batch_sampling`): `balanced_collection` (DUKE, ISPY1, ISPY2, NACT) or `balanced_group` (ISPY1 + NACT
+  together) fill every batch in equal proportion (the remainder rotates), reshuffled passes inside each collection,
+  `ceil(n / batch_size)` batches per epoch; counts and weights in `image_branch.json::sampling`. NACT has few patients,
+  so `balanced_collection` repeats each of them several times per epoch. `shuffle` = no balancing; `legacy` is rejected.
+* **Checkpoint**: highest study-level AUC of the main head on the selection rows; weights only (`best.ckpt`).
+* **MedicalNet** (`pretrained_weights_file`, 3D resnet10/18): local file, never downloaded; `conv1` replicated over 4
+  channels / 4; every backbone tensor must match, else an error. The pooled resnets use MedicalNet's architecture
+  (stride-2 `conv1`, its shortcut type) with and without weights, so the comparison is about weights only.
+* **MRI-CORE** (`sam_checkpoint_file`, `mricore_checkpoint_file`, `mri_foundation_repo`): SAM encoder first, then the
+  MRI-CORE blocks and patch embedding, SAM position embedding interpolated to `target_size_2d` (square, multiple of 16).
+  Frozen tensors are not stored per fold; the weight files must still exist, with the same hash, at validation.
+* Studies without any frozen feature, or dropped by a mask policy, get no prediction and leave every branch.
+* Verified on CPU with synthetic volumes and random weights only (`tests/unit/test_pooled_input.py`,
+  `test_pooled_models.py`, `tests/e2e/test_e2e_pooled_models.py`): no real image, published weight file or GPU run.

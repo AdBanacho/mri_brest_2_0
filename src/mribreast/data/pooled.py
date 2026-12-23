@@ -30,6 +30,12 @@ forbids them by name. Tabular predictors are the harmonised ``age_at_diagnosis_y
 ``clinical``) and ``pathology_hr``/``pathology_her2`` (feature group ``pathology``, prediction_time=post_biopsy,
 pCR targets only).
 
+Series and image roots (task P5): with ``phase_records_file`` (``prepare-data pooled-phases``) ``series_uids`` is
+exactly ``(pre, early, late)`` of ``phase_selection`` (early and late may be the same series) and ``image_root`` the
+root of that study; studies without a record are left out (``no_phase_record``). Frozen image features
+(``mricore_*``, ``radiomics_*``) are merged by study id from ``pooled_mricore_file`` / ``pooled_radiomics_file``.
+:func:`load_auxiliary` builds the label table of the extra heads of the multi-task models.
+
 Nothing is read at import time.
 """
 
@@ -42,8 +48,8 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-from mribreast.contracts import (COHORT_ROLE, COLLECTION, COLLECTION_GROUP, LABEL, PATIENT_ID, SERIES_UIDS, STUDY_ID,
-                                 CohortTable)
+from mribreast.contracts import (COHORT_ROLE, COLLECTION, COLLECTION_GROUP, IMAGE_ROOT, LABEL, PATIENT_ID, SERIES_UIDS,
+                                 STUDY_ID, AuxiliaryTable, CohortTable, target_column)
 from mribreast.data import targets as target_registry
 from mribreast.data.predictor_policy import check_cfg, check_label_leakage, policy_from_cfg, target_forbidden
 
@@ -69,7 +75,13 @@ AUDIT_COLUMNS = (PATIENT_ID, STUDY_ID, COLLECTION, "source", "status", "reason",
 #: split schemes that keep COHORT_ROLE=external_test rows out of every fit/selection/threshold/calibration/outer_eval
 #: role themselves (``protocol.splits`` splits only the development rows); for every other scheme
 #: :func:`drop_external_test` removes them before splitting.
-SPLITS_HONOURING_COHORT_ROLE: frozenset[str] = frozenset({"leave_collection_out"})
+SPLITS_HONOURING_COHORT_ROLE: frozenset[str] = frozenset({"leave_collection_out", "final"})
+#: columns of phase_records.csv this module reads (written by prepare/phases.py, rule pooled-phases-v1)
+PHASE_RECORD_COLUMNS = (PATIENT_ID, STUDY_ID, "image_root", "n_phases", "pre_series", "early_series", "late_series",
+                        "index_series")
+#: frozen image feature groups: (column prefix, configured file)
+IMAGE_FEATURE_GROUPS = {"mricore": ("mricore_", "pooled_mricore_file"),
+                        "radiomics_pooled": ("radiomics_", "pooled_radiomics_file")}
 #: development collection groups (the leave-collection-out folds; values of the ``collection_filter`` field)
 DEVELOPMENT_GROUPS = ("DUKE", "ISPY2", "UCSF_SAGITTAL")
 
@@ -202,6 +214,99 @@ def duke_pcr_crosscheck(path: str | Path, mama_duke: pd.DataFrame, *, raw: pd.Da
                                                     & (both["pooled"] != both["strict"])).sum())}
 
 
+# ------------------------------------------------------------------------------------------------- phase records
+def read_phase_records(path: str | Path, selection: str = "time") -> pd.DataFrame:
+    """``study_id``-indexed ``patient_id, series_uids (pre, early, late), image_root, n_phases``.
+
+    ``selection=time``: the primary selection of the record (acquisition times, index fallback per study);
+    ``index``: phases 0-2 by index. Early and late may be the same series (two-phase studies)."""
+    raw = pd.read_csv(path, dtype=str, keep_default_na=False)
+    missing = [c for c in PHASE_RECORD_COLUMNS if c not in raw.columns]
+    if missing:
+        raise PooledCohortError(f"{path}: phase records lack columns {missing}")
+    if raw[STUDY_ID].duplicated().any():
+        raise PooledCohortError(f"{path}: duplicate study ids {raw.loc[raw[STUDY_ID].duplicated(), STUDY_ID].tolist()[:3]}")
+    if selection == "time":
+        series = [tuple(v) for v in raw[["pre_series", "early_series", "late_series"]].itertuples(index=False, name=None)]
+    elif selection == "index":
+        series = [tuple(str(v).split("|")) for v in raw["index_series"]]
+    else:
+        raise PooledCohortError(f"unknown phase_selection {selection!r}")
+    bad = [s for s, uids in zip(raw[STUDY_ID], series) if len(uids) != 3 or not all(uids) or uids[0] in uids[1:]]
+    if bad:
+        raise PooledCohortError(f"{path}: phase_selection={selection}: no pre/early/late series for {bad[:3]}")
+    if (raw["image_root"] == "").any():
+        raise PooledCohortError(f"{path}: records without image_root: {raw.loc[raw['image_root'] == '', STUDY_ID].tolist()[:3]}")
+    return pd.DataFrame({PATIENT_ID: raw[PATIENT_ID].to_numpy(), SERIES_UIDS: series, IMAGE_ROOT: raw["image_root"].to_numpy(),
+                         "n_phases": pd.to_numeric(raw["n_phases"]).to_numpy()}, index=raw[STUDY_ID].to_numpy())
+
+
+def _apply_phase_records(frame: pd.DataFrame, audit: pd.DataFrame, path: str, selection: str
+                         ) -> tuple[pd.DataFrame, str]:
+    records = read_phase_records(path, selection)
+    known = frame[STUDY_ID].isin(records.index)
+    for p, s in zip(frame.loc[~known, PATIENT_ID], frame.loc[~known, STUDY_ID]):
+        hit = (audit[PATIENT_ID] == p) & (audit[STUDY_ID] == s)
+        audit.loc[hit, ["status", "reason"]] = ["excluded", "no_phase_record"]
+    out = frame[known].reset_index(drop=True)
+    rows = records.loc[out[STUDY_ID]]
+    keys = [canonical_patient_key(c, p) for c, p in zip(out[COLLECTION], rows[PATIENT_ID])]
+    wrong = [s for s, a, b in zip(out[STUDY_ID], out[PATIENT_ID], keys) if a != b]
+    if wrong:
+        raise PooledCohortError(f"{path}: studies recorded for another patient than the cohort: {wrong[:3]}")
+    out[SERIES_UIDS] = list(rows[SERIES_UIDS])
+    out[IMAGE_ROOT] = rows[IMAGE_ROOT].to_numpy()
+    out["phases_available"] = rows["n_phases"].to_numpy()
+    same = int(sum(u[1] == u[2] for u in out[SERIES_UIDS]))
+    return out, (f"phase_records: phase_selection={selection}, series (pre, early, late) for {len(out)} studies "
+                 f"({same} with early == late); {int((~known).sum())} labelled studies without a record left out")
+
+
+# ------------------------------------------------------------------------------------------------- frozen image features
+def feature_columns(frame: pd.DataFrame, groups: Sequence[str]) -> list[str]:
+    """Columns of the frozen image feature ``groups`` present in ``frame`` (by prefix, frame order)."""
+    prefixes = tuple(IMAGE_FEATURE_GROUPS[g][0] for g in groups)
+    return [c for c in frame.columns if prefixes and str(c).startswith(prefixes)]
+
+
+def _load_feature_file(group: str, path: str) -> pd.DataFrame:
+    if group == "mricore":
+        from mribreast.data.mricore import load_pooled_mricore as load
+    else:
+        from mribreast.data.radiomics import load_pooled_radiomics as load
+    table = load(path)
+    return table if STUDY_ID in table.columns else table.rename_axis(STUDY_ID).reset_index()
+
+
+def attach_image_features(frame: pd.DataFrame, cfg: Mapping[str, Any], groups: Sequence[str]
+                          ) -> tuple[pd.DataFrame, dict[str, list[str]], list[str]]:
+    """Left merge of the per-study feature files by ``study_id``; returns (frame, columns per group, notes)."""
+    out, columns, notes = frame, {}, []
+    for group in groups:
+        prefix, key = IMAGE_FEATURE_GROUPS[group]
+        if not cfg.get(key):
+            raise PooledCohortError(f"feature group {group} needs {key}")
+        table = _load_feature_file(group, str(cfg[key]))
+        table = table.assign(**{STUDY_ID: table[STUDY_ID].astype(str)})
+        if table[STUDY_ID].duplicated().any():
+            raise PooledCohortError(f"{cfg[key]}: duplicate study ids")
+        names = [c for c in table.columns if str(c).startswith(prefix)]
+        if not names:
+            raise PooledCohortError(f"{cfg[key]}: no {prefix}* columns")
+        if PATIENT_ID in table:   # one study id must mean one patient in both tables
+            owner = table.set_index(STUDY_ID)[PATIENT_ID].astype(str)
+            both = out[out[STUDY_ID].isin(owner.index)]
+            keys = [canonical_patient_key(c, owner[s]) for c, s in zip(both[COLLECTION], both[STUDY_ID])]
+            if list(both[PATIENT_ID]) != keys:
+                raise PooledCohortError(f"{cfg[key]}: some studies belong to another patient than in the cohort")
+        out = out.merge(table[[STUDY_ID, *names]], on=STUDY_ID, how="left", validate="one_to_one")
+        columns[group] = names
+        have = out[names].notna().any(axis=1)
+        coverage = {c: round(float(have[out[COLLECTION] == c].mean()), 3) for c in out[COLLECTION].unique()}
+        notes.append(f"feature group {group}: {len(names)} columns, coverage per collection {coverage}")
+    return out, columns, notes
+
+
 class PooledCohortSource:
     """``contracts.CohortSource`` for ``cohort_profile=pooled`` (see the module docstring)."""
 
@@ -225,6 +330,10 @@ class PooledCohortSource:
 
         parts: list[pd.DataFrame] = []
         audits: list[pd.DataFrame] = []
+        records_file = cfg.get("phase_records_file") or ""
+        requested = cfg
+        if records_file:   # pre + one post is enough: the record says which series are early and late
+            cfg = {**cfg, "phase_count": 2, "phase_order": "explicit"}
         if cfg.get("clinical_features_file"):
             duke, duke_audit, duke_notes = _duke_rows(cfg, spec)
             parts.append(duke)
@@ -278,6 +387,12 @@ class PooledCohortSource:
         frame = frame[~unlabelled].reset_index(drop=True)
         if frame.empty:
             raise PooledCohortError("cohort_profile=pooled: no labelled study (see audit)")
+        cfg = requested
+        if records_file:
+            frame, note = _apply_phase_records(frame, audit, records_file, cfg.get("phase_selection", "time"))
+            notes.append(note)
+            if frame.empty:
+                raise PooledCohortError(f"{records_file}: no labelled study has a phase record")
         bad = frame[LABEL].dropna()
         if not bad.isin(range(spec.num_classes)).all():
             raise PooledCohortError(f"target {spec.key}: labels outside 0..{spec.num_classes - 1}")
@@ -287,7 +402,15 @@ class PooledCohortSource:
 
         continuous: list[str] = []
         categorical: list[str] = []
-        if "tabular" in tuple(cfg.get("branches", ("image", "tabular"))):
+        branches = tuple(cfg.get("branches", ("image", "tabular")))
+        image_features: list[str] = []
+        if "image" in branches and cfg.get("image_feature_groups"):
+            frame, by_group, group_notes = attach_image_features(frame, cfg, tuple(cfg["image_feature_groups"]))
+            image_features = [c for names in by_group.values() for c in names]
+            check_cfg(policy, image_features, cfg)
+            check_label_leakage(frame, image_features)
+            notes += group_notes
+        if "tabular" in branches:
             frame, continuous, categorical, group_notes = _attach_predictors(frame, cfg, policy, spec)
             notes += group_notes
 
@@ -301,7 +424,8 @@ class PooledCohortSource:
         notes.append(f"external_test rows (cohort_role=external_test, never trained or tuned on): "
                      f"{int((frame[COHORT_ROLE] == 'external_test').sum())}")
         frame[LABEL] = frame[LABEL].astype("int64")
-        columns = [PATIENT_ID, STUDY_ID, LABEL, SERIES_UIDS, *BOOKKEEPING_COLUMNS, *continuous, *categorical]
+        columns = [PATIENT_ID, STUDY_ID, LABEL, SERIES_UIDS, *BOOKKEEPING_COLUMNS, *continuous, *categorical,
+                   *image_features]
         return CohortTable(frame=frame[columns].reset_index(drop=True), continuous_columns=continuous,
                            categorical_columns=categorical, label=label_def, audit=audit.reset_index(drop=True),
                            notes=notes, default_collection="POOLED")
@@ -320,10 +444,21 @@ class PooledCohortSource:
 def _attach_predictors(frame: pd.DataFrame, cfg: Mapping[str, Any], policy, spec
                        ) -> tuple[pd.DataFrame, list[str], list[str], list[str]]:
     groups = tuple(dict.fromkeys(cfg.get("feature_groups", ("clinical",))))
-    unknown = [g for g in groups if g not in POOLED_PREDICTORS]
+    unknown = [g for g in groups if g not in POOLED_PREDICTORS and g not in IMAGE_FEATURE_GROUPS]
     if unknown:
-        raise PooledCohortError(f"cohort_profile=pooled builds only the feature groups {tuple(POOLED_PREDICTORS)}; "
-                                f"not {unknown}")
+        raise PooledCohortError("cohort_profile=pooled builds only the feature groups "
+                                f"{(*POOLED_PREDICTORS, *IMAGE_FEATURE_GROUPS)}; not {unknown}")
+    image_groups = [g for g in groups if g in IMAGE_FEATURE_GROUPS]
+    groups = tuple(g for g in groups if g in POOLED_PREDICTORS)
+    image_columns: list[str] = []
+    image_notes: list[str] = []
+    if image_groups:
+        frame, by_group, image_notes = attach_image_features(frame, cfg, image_groups)
+        image_columns = [c for names in by_group.values() for c in names]
+        check_cfg(policy, image_columns, cfg)
+        check_label_leakage(frame, image_columns)
+        if not groups:   # R1 / RAD: image-derived features only
+            return frame, image_columns, [], image_notes
     forbidden = set(target_forbidden(policy, cfg))
     wanted = [c for g in groups for c in POOLED_PREDICTORS[g]]
     columns = [c for c in wanted if c not in forbidden]
@@ -347,12 +482,13 @@ def _attach_predictors(frame: pd.DataFrame, cfg: Mapping[str, Any], policy, spec
         out[column] = values[column].astype(float)
     check_cfg(policy, columns, cfg)
     check_label_leakage(out, columns)
-    continuous = [c for c in columns if c in POOLED_CONTINUOUS]
+    continuous = [*[c for c in columns if c in POOLED_CONTINUOUS], *image_columns]
     categorical = [c for c in columns if c not in POOLED_CONTINUOUS]
     coverage = {c: {k: round(float(out.loc[out[COLLECTION] == k, c].notna().mean()), 3)
                     for k in out[COLLECTION].unique()} for c in columns}
     notes.append(f"pooled predictors {columns}; coverage per collection {coverage} (missing values are imputed "
                  "fold-locally)")
+    notes += image_notes
     return out, continuous, categorical, notes
 
 
@@ -406,6 +542,34 @@ def filter_collection_groups(table: CohortTable, cfg: Mapping[str, Any]) -> Coho
                        notes=[*table.notes, note], default_collection=table.default_collection)
 
 
+def load_auxiliary(cfg: Mapping[str, Any]) -> AuxiliaryTable | None:
+    """Label table of the extra heads (``multitask_targets``), or ``None`` without extra heads.
+
+    One row per development study of the (``collection_filter``-ed) pooled cohort that has a label for at least one
+    extra target, with the same series, image root and frozen features as the cohort rows, and one column
+    ``target__<key>`` per target (NaN = not labelled, so pCR exists for neoadjuvant patients only). It holds labels of
+    patients of EVERY fold: ``protocol.auxiliary.auxiliary_fit_rows`` cuts it down to the fit patients of one fold,
+    and only that part reaches a trainer. ``external_test`` rows (TCGA) are never in it."""
+    targets = tuple(sorted(cfg.get("multitask_targets") or ()))
+    if not targets:
+        return None
+    rows: pd.DataFrame | None = None
+    labels: pd.DataFrame | None = None
+    for key in targets:
+        sub = {**cfg, "target": key, "branches": ("image",), "positive_class": 1}
+        table = filter_collection_groups(PooledCohortSource(sub).load(sub), sub)
+        frame = development_frame(table.frame)
+        column = frame[[STUDY_ID, LABEL]].rename(columns={LABEL: target_column(key)})
+        labels = column if labels is None else labels.merge(column, on=STUDY_ID, how="outer")
+        frame = frame.drop(columns=[LABEL])
+        rows = frame if rows is None else pd.concat([rows, frame], ignore_index=True)
+    assert rows is not None and labels is not None
+    rows = rows.drop_duplicates(STUDY_ID).merge(labels, on=STUDY_ID, how="left", validate="one_to_one")
+    check_canonical_keys(rows)
+    return AuxiliaryTable(frame=rows.sort_values(STUDY_ID, kind="stable").reset_index(drop=True), targets=targets,
+                          num_classes={k: target_registry.get_target(k).num_classes for k in targets})
+
+
 def development_frame(frame: pd.DataFrame) -> pd.DataFrame:
     """Rows a split may assign to fit/selection/threshold/calibration/outer_eval (``cohort_role=development``)."""
     if COHORT_ROLE not in frame:
@@ -417,4 +581,5 @@ __all__ = ["PooledCohortSource", "PooledCohortError", "canonical_collection", "c
            "check_canonical_keys", "duke_pcr_crosscheck", "drop_external_test", "development_frame",
            "filter_collection_groups", "DEVELOPMENT_GROUPS", "COLLECTIONS",
            "COLLECTION_GROUPS", "EXTERNAL_TEST_COLLECTIONS", "SOURCES", "SOURCE_PATH_FIELDS", "POOLED_PREDICTORS",
-           "BOOKKEEPING_COLUMNS", "SPLITS_HONOURING_COHORT_ROLE"]
+           "BOOKKEEPING_COLUMNS", "SPLITS_HONOURING_COHORT_ROLE", "IMAGE_FEATURE_GROUPS", "attach_image_features",
+           "feature_columns", "load_auxiliary", "read_phase_records"]

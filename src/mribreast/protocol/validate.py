@@ -28,7 +28,7 @@ from mribreast.artifacts import (ArtifactMismatch, atomic_dir, code_version, env
 from mribreast.config import schema
 from mribreast.contracts import (LABEL, PATIENT_ID, STUDY_ID, BranchTrainer, CohortTable, predictions_frame)
 from mribreast.protocol import splits
-from mribreast.protocol.fusion import branch_frame, fuse_aligned
+from mribreast.protocol.fusion import branch_frame, choose_alpha, fuse_aligned, fuse_probabilities
 from mribreast.protocol.manifests import (EVALUATION_MANIFEST, SPLIT_MANIFEST, TRAIN_MANIFEST, check_schema,
                                           cohort_csv_text, prepared_frame, text_fingerprint, verify_fold,
                                           verify_train_manifest)
@@ -83,6 +83,20 @@ def _predict(trainers: Mapping[str, BranchTrainer], predictors: Mapping[str, Any
     return kept, fuse_aligned(ids, per_branch, num_classes, alpha), excluded
 
 
+def _refuse(predictions: Mapping[str, np.ndarray], alpha: float) -> dict[str, np.ndarray]:
+    """The same branch probabilities with another fusion weight."""
+    return {**predictions, "fusion": fuse_probabilities(predictions["image"], predictions["tabular"], alpha)}
+
+
+def _check_applied_once(out_dir: Path) -> None:
+    """split_scheme=final: the external test set is evaluated once per trained model, with one evaluation setting."""
+    others = sorted(p.name for p in out_dir.parent.glob("ev-*") if p != out_dir and is_complete(p)) \
+        if out_dir.parent.is_dir() else []
+    if others:
+        raise ArtifactMismatch(f"split_scheme=final evaluates the external test set once; {out_dir.parent} already holds "
+                               f"{others}. A second evaluation setting would be chosen on the test set")
+
+
 def _csv(frame: pd.DataFrame) -> str:
     return frame.to_csv(index=False, lineterminator="\n")
 
@@ -129,8 +143,12 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         log.info("evaluation %s already complete", run_id)
         return out_dir
 
+    if splits.is_final_plan(plan):
+        _check_applied_once(out_dir)
     strategy = cfg["threshold_strategy"] if num_classes == 2 else "argmax"
     alpha = float(cfg["fusion_alpha"])
+    alpha_inner = schema.selects_alpha(cfg)
+    alpha_folds: dict[str, dict[str, Any]] = {}
     unit = cfg["report_unit"]
     primary = schema.primary_branch(cfg)
     eval_branches = tables.ordered_branches(branches + (["fusion"] if set(branches) == {"image", "tabular"} else []))
@@ -167,6 +185,13 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
                                "reason": "no prediction from at least one branch (e.g. mask policy drop)"}
                               for sid in ids)
         cal_units, cal_probs = _units(thr_kept, thr_pred, unit)
+        if alpha_inner:   # inner rows only; the outer fold is predicted with the weight chosen here
+            chosen, scores = choose_alpha(cal_units[LABEL].to_numpy(dtype=np.int64), cal_probs["image"],
+                                          cal_probs["tabular"], schema.alpha_grid(cfg))
+            alpha_folds[str(fold)] = {"alpha": chosen, "auc_by_alpha": {f"{a:g}": v for a, v in scores.items()},
+                                      "rows": len(cal_units)}
+            cal_probs = _units(thr_kept, _refuse(thr_pred, chosen), unit)[1]
+            ev_pred = _refuse(ev_pred, chosen)
         ev_units, ev_probs = _units(ev_kept, ev_pred, unit)
         cal_labels = cal_units[LABEL].to_numpy(dtype=np.int64)
         ev_labels = ev_units[LABEL].to_numpy(dtype=np.int64)
@@ -217,6 +242,8 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
             "selection_split": mode,
             "run_id": run_id,
         })
+        if alpha_inner:
+            row["fusion_alpha_selected"] = alpha_folds[str(fold)]["alpha"]
         fold_rows.append(row)
         log.info("fold %d evaluated", fold)
 
@@ -255,7 +282,9 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         "branches_trained": branches,
         "branches_evaluated": eval_branches,
         "primary_branch": primary,
-        "fusion_alpha": alpha,
+        "fusion_alpha": None if alpha_inner else alpha,
+        **({"fusion_alpha_selection": {"mode": "inner", "grid": list(schema.alpha_grid(cfg)), "criterion": "auc_roc",
+                                       "roles": list(thr_roles), "folds": alpha_folds}} if alpha_inner else {}),
         "threshold_strategy": strategy,
         "decision_rule": "p[:, positive_class] >= threshold" if num_classes == 2 else "argmax",
         "report_unit": unit,
@@ -270,7 +299,11 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
                              if exclusions else "no studies excluded"),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
-    validation_config = {**schema.to_jsonable(cfg), "train_id": tid, "eval_id": eid, "run_id": run_id,
+    # folds actually evaluated: leave_collection_out and final do not use num_folds (read by summarize)
+    folds_view = {"num_folds": len(folds)} if splits.is_loco_plan(plan) else {}
+    if alpha_inner:
+        folds_view["fusion_alpha"] = None
+    validation_config = {**schema.to_jsonable(cfg), **folds_view, "train_id": tid, "eval_id": eid, "run_id": run_id,
                          "primary_branch_resolved": primary, "num_classes": num_classes,
                          "threshold_strategy_effective": strategy, "experiment_name": tid}
 

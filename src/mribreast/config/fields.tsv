@@ -12,6 +12,13 @@ mask_manifest_file	path	path			1	new	CSV manifest of external masks for mask_pro
 mama_mia_cohort_file	path	path			1	new	cohort_profile=pooled: MAMA-MIA cohort.csv (<external_root>/mama_mia/cohort.csv, docs/datasets/external-contract.md); its ISPY1/ISPY2/NACT rows join the pooled cohort, DUKE rows never do (Duke comes from clinical_features_file + metadata_file). Identity only when cohort_profile=pooled
 ispy2_cohort_file	path	path			1	new	cohort_profile=pooled: TCIA I-SPY2 (+ ACRIN-6698 cohort 1) cohort.csv; patients already loaded from mama_mia_cohort_file are dropped (one canonical key ISPY2_<research id>). Identity only when cohort_profile=pooled
 tcga_cohort_file	path	path			1	new	cohort_profile=pooled: TCGA breast cohort.csv; rows get cohort_role=external_test (untouched external test, never trained or tuned on). Identity only when cohort_profile=pooled
+phase_records_file	path	path			1	new	cohort_profile=pooled: phase_records.csv of prepare-data pooled-phases; every study gets its pre|early|late series (phase_selection) and its own image_root from it, studies without a record are excluded (audited no_phase_record). Part of train_id only when set
+pooled_mricore_file	path	path			1	new	cohort_profile=pooled: per-study MRI-CORE features (patient_id, study_id, collection, mricore_*) for feature group mricore in feature_groups or image_feature_groups. Part of train_id only when set
+pooled_radiomics_file	path	path			1	new	cohort_profile=pooled: per-study PyRadiomics features (patient_id, study_id, collection, radiomics_*) for feature group radiomics_pooled in feature_groups or image_feature_groups. Part of train_id only when set
+pretrained_weights_file	path	path			1	new	image_arch=cnn, 3D resnet10/resnet18: local MedicalNet checkpoint (never downloaded) that initialises the backbone. Part of train_id only when set
+sam_checkpoint_file	path	path			1	new	image_arch=mricore_adapter: local SAM ViT-B checkpoint (sam_vit_b_01ec64.pth). Part of train_id only when set
+mricore_checkpoint_file	path	path			1	new	image_arch=mricore_adapter: local MRI-CORE checkpoint (mri_foundation.pth). Part of train_id only when set
+mri_foundation_repo	path	path			0	new	image_arch=mricore_adapter: read-only mri_foundation checkout (model classes only); empty = environment variable MRI_FOUNDATION_REPO
 prepared_root	path	path			0	legacy	Deterministic prepared-volume cache root
 subtraction_root	path	path			0	legacy	Deterministic subtraction cache root
 logs_root	path	path			0	legacy	Training logs root
@@ -27,11 +34,18 @@ positive_class	train	int	1		1	new	Positive class index for binary metrics and th
 branches	train	csv	image,tabular	image|tabular	1	new	Branches to fit: image, tabular, or both (late fusion)
 phase_count	train	int	5		1	legacy-constant	Series (phases) per study; legacy MAX_SERIES_PER_STUDY=5
 phase_order	train	choice	metadata	metadata|explicit	1	new	metadata = row order of metadata file (legacy); explicit = sort by parsed phase index
+phase_selection	train	choice	time	time|index	1	new	With phase_records_file: time = the primary selection of rule pooled-phases-v1 (pre/early/late_series: by acquisition time, index fallback per study); index = phases 0-2 (sensitivity analysis). Part of train_id only when index
 seed	train	int	42		1	legacy	Global seed; inner split uses seed+fold
 image_dim	train	choice	3d	3d|2d	1	new	3D volumes or 2D slices/images
 image_source	train	choice	nifti	nifti|manifest_2d	1	new	NIfTI series (3D, or 2D slices from 3D) or ready 2D images
 mri_model	train	choice	densenet121	fcn|densenet121|resnet10|resnet18	1	legacy	Image network; spatial dims follow image_dim
+image_arch	train	choice	cnn	cnn|mricore_adapter|feature_mlp|feature_lr	1	new	Image branch: cnn = network mri_model on images; mricore_adapter = MRI-CORE encoder with adapters + attention pooling over lesion slices (R3); feature_mlp = multi-head MLP on frozen features image_feature_groups (R1-mt); feature_lr = penalised logistic regression on them (R1/RAD in the image slot, for fusion with the tabular branch). Part of train_id only when not cnn
+image_feature_groups	train	csv		mricore|radiomics_pooled	1	new	image_arch=feature_mlp/feature_lr: frozen image feature groups the image branch reads (pooled_mricore_file / pooled_radiomics_file). Part of train_id only when set (sorted)
+multitask_targets	train	csv		er_pos|pr_pos|hr_pos|her2_pos|triple_negative|luminal_a|subtype4|grade3|grade3_vs_1|age_ge50|scanner_ge|pcr_duke|pcr_pooled|pcr_pooled_strict|tn_hr|subtype4_hr	1	new	Auxiliary targets trained as extra heads next to target (pooled image branch cnn+dce4, mricore_adapter, feature_mlp); fit patients contribute to every head they have a label for, only target is selected on and evaluated. Part of train_id only when set (sorted)
+seg_loss_weight	train	float	0.0		1	new	image_arch=cnn with channel_set=dce4: weight of the Dice loss of an auxiliary lesion-segmentation decoder trained on expert masks (R2-seg); 0 = no decoder. Part of train_id only when > 0
 subtraction_mode	train	choice	none	none|post_minus_pre|consecutive	1	legacy	Channel construction from phases
+channel_set	train	choice	phases	phases|dce4	1	new	phases = one channel per phase / difference (existing input); dce4 = pooled 4-channel input pre, early, late, enhancement (early-pre)/pre on a lesion-centred crop_spacing mm isotropic LPS crop, scaled by the pre-contrast percentiles of the study (docs/imaging.md section 9c). Part of train_id only when dce4
+crop_spacing	train	float	1.0		1	new	channel_set=dce4: isotropic voxel size (mm) of the crop; target_size (3D) or target_size_2d voxels define its physical size. Part of train_id only when not 1.0
 target_size	train	ints	256 256 64		1	legacy	3D resize target in loaded-array axis order (3 ints)
 target_size_2d	train	ints	224 224		1	new	2D resize target H W
 slice_axis	train	int	2		1	new	Loaded-array axis sliced for 2D
@@ -43,7 +57,9 @@ resize_backend	train	choice	torch_trilinear	torch_trilinear	1	new	Resampling bac
 use_annotation_boxes	train	bool	false		1	legacy	Training-only lesion-preserving background erasing from Duke boxes
 annotation_erase_attempts	train	int	8		1	new	Max sampling attempts for background box erasing
 mask_provider	train	choice	none	none|local_files|synthetic	1	new	External mask source
-mask_kind	train	choice	manual	manual|predicted	1	new	Manual masks or segmenter predictions (separate sources)
+mask_kind	train	choice	manual	manual|predicted|mixed	1	new	Manual masks or segmenter predictions (separate sources); mixed = both in one manifest (unified pooled mask manifest)
+mask_origin_filter	train	csv		expert_mama_mia|expert_duke_mapped|tcga_lesion|predicted_mri_core	1	new	Unified mask manifest: use only masks of these origins (column mask_origin), others count as missing (mask_missing_policy); empty = all. Part of train_id only when set (sorted)
+mask_qc_filter	train	choice	none	none|unflagged	1	new	Unified mask manifest: unflagged = masks with qc_flag=1 (segmentation QC) count as missing. Part of train_id only when unflagged
 mask_mode	train	choice	none	none|roi_crop|mask_channel|foreground_only	1	new	How masks enter the classifier
 mask_roi_classes	train	csv	1		1	new	Mask class codes treated as ROI (comma list)
 roi_margin	train	float	0.1		1	new	roi_crop margin as fraction of bbox extent per axis
@@ -57,8 +73,8 @@ box_local_size	train	ints	64 64 32		1	new	dual_stream local crop target in loade
 dual_stream_embed_dim	train	int	128		1	new	dual_stream embedding width per encoder
 box_missing_policy	train	choice	error	error|full_image|drop	1	new	Study without an eligible box: fail, use full image, or drop sample (audited in box_audit.csv)
 box_convention	train	choice	tcia	tcia|legacy	1	new	How Annotation_Boxes.xlsx numbers are read: tcia = data owner's 1-based rows/columns/slices, slice range flipped for series whose DICOM file 1 is the highest slice (converter sidecar); legacy = reference pipeline (0-based, no flip; reproduces v1 runs)
-feature_groups	train	csv	clinical	clinical|kinetic|morphology|heterogeneity|density|mricore|pathology	1	legacy	Tabular feature groups (comma list); pathology = ER/PR/HER2/Nottingham grade, prediction_time=post_biopsy only
-feature_model	train	choice	xgboost	xgboost|mlp	1	legacy	Tabular model
+feature_groups	train	csv	clinical	clinical|kinetic|morphology|heterogeneity|density|mricore|pathology|radiomics_pooled	1	legacy	Tabular feature groups (comma list); pathology = ER/PR/HER2/Nottingham grade, prediction_time=post_biopsy only
+feature_model	train	choice	xgboost	xgboost|mlp|logreg	1	legacy	Tabular model; logreg = L2 logistic regression, penalty from patient-grouped inner CV
 feature_selector	train	choice	none	none|lasso	1	legacy	Fold-local feature selector
 imaging_patient_id_column	train	str	Patient ID		1	legacy	Patient id column in the imaging-features source
 allow_missing_imaging_features	train	bool	false		1	legacy	Allow studies without imaging-feature rows
@@ -83,6 +99,8 @@ mlp_hidden_layers	train	str	128,64		1	legacy	Comma-separated hidden widths
 mlp_alpha	train	float	1e-4		1	legacy	MLP L2
 mlp_learning_rate	train	float	1e-3		1	legacy	MLP learning_rate_init
 mlp_max_iter	train	int	500		1	legacy	MLP max_iter
+logreg_cs	train	int	13		1	new	feature_model=logreg / image_arch=feature_lr: number of L2 penalties C (log-spaced 1e-4..1e2) tried in the inner CV. Part of train_id only when logistic regression is used
+logreg_cv_folds	train	int	5		1	new	feature_model=logreg / image_arch=feature_lr: patient-grouped inner CV folds that choose C (weighted log loss) on fit rows. Part of train_id only when logistic regression is used
 xgb_extra_json	train	json	{}		1	legacy	Extra XGBClassifier kwargs (JSON object)
 mlp_extra_json	train	json	{}		1	legacy	Extra MLPClassifier kwargs (JSON object)
 mri_extra_json	train	json	{}		1	legacy	Extra MONAI network kwargs (JSON object)
@@ -90,7 +108,7 @@ trainer_extra_json	train	json	{}		1	legacy	Extra Lightning Trainer kwargs; callb
 num_folds	train	int	5		1	legacy	Outer StratifiedGroupKFold folds
 threshold_calibration_folds	train	int	5		1	legacy	Inner folds; first inner fold is the calibration split
 selection_split	train	choice	shared	shared|separate|outer	1	new	shared = calibration selects checkpoint and threshold (legacy fusion); separate = disjoint selection/threshold patients; outer = historical image-only
-split_scheme	train	choice	per_run	per_run|master|leave_collection_out	1	new	per_run = outer StratifiedGroupKFold of this run's cohort (default; existing ids unchanged); master = outer fold of each patient from one table of every workbook patient (seed, num_folds; strata ER x grade 3 x has Oncotype), so every target of a patient uses the same fold; enters train_id; leave_collection_out = cohort_profile=pooled only: one outer fold per development collection group (DUKE, ISPY2, UCSF_SAGITTAL; num_folds is not used), held-out group outer_eval only, inner fit/calibration(/selection/threshold) patient-grouped and stratified by collection x label inside the other groups; TCGA (cohort_role=external_test) is never in any fold (docs/protocol.md section 1.2)
+split_scheme	train	choice	per_run	per_run|master|leave_collection_out|final	1	new	per_run = outer StratifiedGroupKFold of this run's cohort (default; existing ids unchanged); master = outer fold of each patient from one table of every workbook patient (seed, num_folds; strata ER x grade 3 x has Oncotype), so every target of a patient uses the same fold; enters train_id; leave_collection_out = cohort_profile=pooled only: one outer fold per development collection group (DUKE, ISPY2, UCSF_SAGITTAL; num_folds is not used), held-out group outer_eval only, inner fit/calibration(/selection/threshold) patient-grouped and stratified by collection x label inside the other groups; TCGA (cohort_role=external_test) is never in any fold (docs/protocol.md section 1.2); final = cohort_profile=pooled receptor targets only: one fold, every development collection in fit/calibration(/selection/threshold), outer_eval = TCGA (external_test), evaluated once (section 1.3)
 collection_filter	train	csv		DUKE|ISPY2|UCSF_SAGITTAL	1	new	cohort_profile=pooled only: keep only these development collection groups before splitting (empty = all); for internal patient-grouped CV within some collections (gates G-init/G-HR: DUKE,UCSF_SAGITTAL) or a leave_collection_out run over a subset (>= 2 groups). Part of train_id only when set (sorted)
 epoch	train	int	30		1	legacy	Max epochs
 batch_size	train	int	4		1	legacy	Batch size
@@ -98,6 +116,9 @@ num_workers	train	int	4		0	legacy	DataLoader workers (not identity)
 positive_boost	train	float	1.0		1	legacy	Extra multiplier for the positive-class weight (binary)
 sensitivity_lambda	train	float	0.05		1	legacy	Weight of the soft-sensitivity loss term
 loss	train	choice	ce_soft_sensitivity	ce_soft_sensitivity|ce	1	new	Weighted CE + soft sensitivity (legacy) or weighted CE only
+batch_sampling	train	choice	legacy	legacy|shuffle|balanced_collection|balanced_group	1	new	Training batches: legacy = cohort order, no shuffling; shuffle = seeded shuffling; balanced_collection / balanced_group = every batch draws collections (DUKE, ISPY1, ISPY2, NACT) / collection groups (ISPY1+NACT together) in equal proportion, weights recorded in image_branch.json. Part of train_id only when not legacy
+augmentation	train	choice	none	none|light	1	new	channel_set=dce4 fit rows: light = random flips of each spatial axis and a +-10 % intensity scale (seeded per item and epoch). Part of train_id only when light
+ensemble_seeds	train	int	0		1	new	Image branch: number of training seeds whose mean probability is the prediction (before thresholds and alpha); 0 = automatic: 5 for the pooled network models (cnn+dce4, mricore_adapter, feature_mlp), otherwise 1. The resolved number is part of train_id only when > 1
 optimizer	train	choice	adam	adam|adamw	1	new	Optimizer
 lr	train	float	1e-4		1	legacy	Learning rate
 weight_decay	train	float	0.0		1	new	Weight decay
@@ -107,6 +128,8 @@ early_stopping_patience	train	int	8		1	new	Legacy patience
 early_stopping_min_delta	train	float	1e-4		1	new	Legacy min_delta
 experiment_id	train	str			0	legacy	Optional human label for run directories; never part of identity
 fusion_alpha	validate	float	0.5		1	legacy	p_fusion = alpha*p_image + (1-alpha)*p_tabular
+fusion_alpha_selection	validate	choice	fixed	fixed|inner	1	new	fixed = fusion_alpha for every fold; inner = per fold the value of fusion_alpha_grid with the highest AUC on the threshold rows (inner folds, never outer_eval). Part of eval_id only when inner
+fusion_alpha_grid	validate	str	0.25,0.5,0.75		1	new	fusion_alpha_selection=inner: candidate image weights; ties take the smallest. Part of eval_id only when inner
 primary_branch	validate	choice	auto	auto|fusion|image|tabular	1	new	Branch used for ranking; auto = fusion when both branches exist, otherwise the single branch
 report_unit	validate	choice	study	study|patient	1	new	Unit of metrics and aggregation
 threshold_strategy	validate	choice	balanced_accuracy	balanced_accuracy|fixed_0.5	1	new	Binary threshold strategy on the threshold split

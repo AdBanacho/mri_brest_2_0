@@ -11,6 +11,7 @@ from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from sklearn.metrics import roc_auc_score
 
 from mribreast.contracts import STUDY_ID, check_probabilities, prob_columns
 
@@ -90,6 +91,28 @@ def fuse_probabilities(image_probabilities, tabular_probabilities, alpha: float 
     if np.any(row_sums <= 0):
         raise ValueError("Fused predictions contain a row without probability mass.")
     return fused / row_sums
+
+
+def choose_alpha(labels, image_probabilities, tabular_probabilities, grid: Sequence[float]
+                 ) -> tuple[float, dict[float, float]]:
+    """Image weight with the highest AUC (binary, or macro one-vs-rest) of the fused probabilities.
+
+    ``labels`` and both arrays must come from inner rows only (the threshold roles); ties, and a table without a
+    defined AUC, take the smallest candidate (more weight on the tabular baseline). Returns ``(alpha, {alpha: AUC})``."""
+    labels = np.asarray(labels, dtype=np.int64)
+    n = np.asarray(image_probabilities).shape[1]
+    scores: dict[float, float] = {}
+    for alpha in sorted(float(a) for a in grid):
+        fused = fuse_probabilities(image_probabilities, tabular_probabilities, alpha)
+        try:
+            auc = (roc_auc_score(labels, fused[:, 1]) if n == 2 else
+                   roc_auc_score(labels, fused, multi_class="ovr", average="macro", labels=list(range(n))))
+        except ValueError:      # a class without inner rows
+            auc = float("nan")
+        scores[alpha] = float(auc)
+    best = max((round(v, 12) for v in scores.values() if np.isfinite(v)), default=None)
+    chosen = next((a for a, v in scores.items() if best is not None and round(v, 12) == best), min(scores))
+    return chosen, scores
 
 
 def fuse_aligned(reference_ids: Sequence[str], branch_predictions: Mapping[str, pd.DataFrame], num_classes: int,

@@ -222,6 +222,11 @@ rejects other folds / class counts / column lists.
   warm-starts its refit from mean fold coefficients — small numerical difference).
   `cv_details_` records each subfold preprocessor (not persisted).
 
+`feature_model=logreg` (task P5): `GroupedCVLogisticRegression`, L2, on the same preprocessing and balanced sample
+weights. C from `logreg_cs` log-spaced values in 1e-4..1e2 by the weighted log loss of a patient-grouped stratified CV
+(`logreg_cv_folds`) on the fit rows; ties take the smaller C; refit on all fit rows. `tabular_branch.json` records
+`logreg_best_c`. Imputation and scaling are fitted once on all fit rows, not per inner fold.
+
 `mlp_early_stopping`:
 * `internal` (legacy): sklearn `early_stopping=True, validation_fraction=0.15,
   n_iter_no_change=20` — random **row** holdout, a patient's studies can straddle it.
@@ -391,7 +396,7 @@ survival) say why they are not implemented and are rejected by `validate_combina
   subtype). Duke categories are read from the coding text of the response column, which must name complete / not
   complete / DCIS only / LCIS only (else `TargetError`). `duke_pcr_crosscheck` compares the workbook with MAMA-MIA's
   Duke `pcr` when a MAMA-MIA file carries DUKE rows (expected: strict agrees 100 %, 12 ypT0/is flips; note only).
-* **Predictors** (tabular branch): only `clinical` → `age_at_diagnosis_years` and `pathology` →
+* **Predictors** (tabular branch), besides the frozen image features below: only `clinical` → `age_at_diagnosis_years` and `pathology` →
   `pathology_hr`, `pathology_her2` (needs `prediction_time=post_biopsy`, so pCR targets only). Duke values from the
   workbook (`targets.pooled_duke_features`), external values from `age`, `hr_pos`/`er`/`pr`, `her2`. ER/PR are not
   built (ISPY2 has none, so their missingness would encode the collection); grade is Duke-only and forbidden.
@@ -403,15 +408,26 @@ survival) say why they are not implemented and are rejected by `validate_combina
   `radiomics_`, task P5) at both prediction times; no v1 column starts with `radiomics_`, so Oncotype (v1) is unchanged.
 * **TCGA** rows are kept in `PooledCohortSource.load` with `cohort_role=external_test`; `cli.build_cohort` removes
   them (`drop_external_test`, audit `external_test_held_out`) unless `split_scheme` is in
-  `SPLITS_HONOURING_COHORT_ROLE` (= `{leave_collection_out}`, task P4: the rows stay, the split ignores them).
+  `SPLITS_HONOURING_COHORT_ROLE` (`leave_collection_out`: the rows stay, the split ignores them; `final`: they are the
+  only `outer_eval` rows, docs/protocol.md §1.3).
   `development_frame` gives the rows a split may use.
 * **Collection filter** (task P4): `filter_collection_groups(table, cfg)` keeps the development rows of the groups in
   `collection_filter` (`DEVELOPMENT_GROUPS = DUKE, ISPY2, UCSF_SAGITTAL`; empty = all), audits the rest as
   `collection_filter`, leaves `external_test` rows to the split (docs/protocol.md §1.2).
 * **Multi-task labels** (task P5): `PooledCohortSource.labels_for(cfg, targets)` returns `study_id` + one label column
   per target (NaN = unlabelled), each loaded with its own registry rule.
-* **Open interface for P5 (images)**: each row carries `image_root` (Duke `image_root`, external `<dataset>/nifti`)
-  and `mask_manifest`; the image branch still reads one `cfg["image_root"]` and one mask manifest, so it must resolve
-  series per row before pooled image training runs.
+* **Series and image roots** (task P5): with `phase_records_file` a study needs only two phases, `series_uids` become
+  `(pre, early, late)` and `image_root` that of the record (`image_root` in the config is not needed); labelled studies
+  without a record are audited as `no_phase_record`. A record whose patient differs from the cohort's is an error.
+* **Frozen image features** (task P5): feature groups `mricore` (`pooled_mricore_file`, columns `mricore_*`) and
+  `radiomics_pooled` (`pooled_radiomics_file`, columns `radiomics_*`), read by `load_pooled_mricore` /
+  `load_pooled_radiomics`, merged by `study_id` (duplicates and foreign patients are errors; coverage per collection in
+  the cohort notes; missing values are imputed fold-locally). In `feature_groups` they are tabular predictors (alone, or
+  with `clinical`/`pathology`); in `image_feature_groups` they feed the image slot (`image_arch=feature_mlp/feature_lr`),
+  so they can be late-fused with a tabular baseline. One group cannot be in both.
+* **Baselines**: T0 = `branches=tabular, feature_model=logreg, feature_groups=clinical,pathology,
+  prediction_time=post_biopsy` (age, HR, HER2; pCR targets); AGE = `feature_groups=clinical` (age only).
+* **Extra heads**: `load_auxiliary(cfg)` builds the label table of `multitask_targets` (development rows only; one column
+  `target__<key>` per target). Who may use which row: docs/protocol.md §1.4.
 * Tests: `tests/unit/test_data_pooled.py`, `tests/review/test_review_pooled_leakage.py` (synthetic tables only).
 

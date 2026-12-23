@@ -114,7 +114,7 @@ rows unless the split scheme honours that column (`pooled.SPLITS_HONOURING_COHOR
 
 **Leave-collection-out and collection filter (2026-12-23, task P4).** `split_scheme` gains `leave_collection_out`
 (pooled only; one outer fold per development collection group, inner split stratified by collection × label,
-`selection_split=outer` rejected, >= 2 groups required; docs/protocol.md §1.2) and is the only member of
+`selection_split=outer` rejected, >= 2 groups required; docs/protocol.md §1.2) and is (with `final`, task P5) a member of
 `SPLITS_HONOURING_COHORT_ROLE`: the cohort keeps TCGA rows, the split never uses them. New train field
 `collection_filter` (csv of collection groups, default empty; pooled only) is in `DEFAULT_OMITTED_IDENTITY_FIELDS`
 and in `schema.SORTED_IDENTITY_FIELDS` (sorted in the identity, so the order of groups does not change the id).
@@ -123,6 +123,29 @@ re-run). LOCO split manifests carry three extra columns (`collection, collection
 collection assignment is part of `split_hash`; other plans are byte-identical. `cli.build_cohort` applies
 `pooled.filter_collection_groups` before `drop_external_test`. `protocol.train` checks the fold count against
 `splits.expected_fold_numbers` (num_folds, or the number of collection groups).
+
+**Pooled image models (2026-12-23, task P5).** All new fields leave every earlier `train_id`/`eval_id` unchanged
+(`test_identity_stability.py`; `test_pooled_protocol.py::test_default_runs_carry_none_of_the_new_fields_or_inputs`):
+
+| Fields | Enter the identity |
+| --- | --- |
+| `phase_records_file, pooled_mricore_file, pooled_radiomics_file` (`POOLED_OPTIONAL_PATH_FIELDS`), `pretrained_weights_file, sam_checkpoint_file, mricore_checkpoint_file` (`WEIGHT_PATH_FIELDS`) | only when given (content fingerprint); also listed in `input_fingerprints` only when used |
+| `phase_selection, channel_set, crop_spacing, mask_origin_filter, mask_qc_filter, image_arch, image_feature_groups, multitask_targets, seg_loss_weight, batch_sampling, augmentation` | only when not at their default; csv lists sorted |
+| `ensemble_seeds` | the **resolved** number of seeds, only when > 1 (so `0` = automatic and an explicit `5` share one id) |
+| `logreg_cs, logreg_cv_folds` | only when a logistic regression is fitted (`feature_model=logreg`, `image_arch=feature_lr`) |
+| `fusion_alpha_selection, fusion_alpha_grid` | `eval_id`, only with `inner`; then instead of `fusion_alpha` (`ev-ainner-<hash8>`) |
+| `mri_foundation_repo` | never (location of the model code) |
+
+`mask_kind=mixed`, `feature_model=logreg`, feature group `radiomics_pooled` and `split_scheme=final` are new choices of
+existing fields. Runs with `channel_set=dce4` record `input_fingerprints.study_images`: one hash over name and size of
+every image file they use (several image roots; not part of `train_id`).
+
+Contract changes: `FoldData.auxiliary` (rows and labels of the extra heads a fit may use; `None` for single-task
+models) and `FoldData.resume_dir` (persistent directory for resumable parts of a fit); `contracts.AuxiliaryTable` (labels of
+every development patient). The composition root builds the table (`cli.build_auxiliary`), hands it to
+`run_training(auxiliary=…)` only, and `protocol/auxiliary.py` cuts it to the fit patients per fold: no trainer ever
+holds a label of a held-out patient. `protocol/ensemble.py` wraps any `BranchTrainer`. New modules:
+`imaging/pooled_input.py`, `models/{multitask,multitask_networks,samplers,mricore_encoder}.py`.
 
 ## 4. Data schemas
 
@@ -170,7 +193,10 @@ branch, split, prob_0..prob_{C-1}, decision`.
   fold_<k>/image/{best.ckpt, last.ckpt, image_branch.json, history.csv}
   fold_<k>/tabular/{preprocessor.joblib, selector.joblib, model.joblib, feature_names.txt,
                     selected_feature_names.txt, coefficients.csv, lasso_feature_selection.csv, *.png}
+  fold_<k>/image/{ensemble.json, seed_<s>/{best.ckpt, image_branch.json, history.csv, input_audit_fit.csv,
+                  feature_scaler.csv}}    (pooled image models; without an ensemble the files are directly in image/)
   fold_<k>/COMPLETE
+  _partial/fold_<k>-<split hash8>/image/seed_<s>/   (finished ensemble seeds of an unfinished fold; deleted afterwards)
   lasso_feature_stability.csv / .png
   COMPLETE
 <validation_root>/<train_id>/<eval_id>/

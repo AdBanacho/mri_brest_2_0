@@ -8,7 +8,7 @@ import os
 from collections import Counter, OrderedDict
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import nibabel as nib
 import numpy as np
@@ -207,13 +207,31 @@ class LocalFileMaskProvider:
     name = "local_files"
 
     def __init__(self, manifest_path: str | os.PathLike, *, slice_axis: int = 2, source: str | None = None,
-                 cache_size: int = 2):
+                 cache_size: int = 2, origins: Sequence[str] = (), drop_qc_flagged: bool = False):
+        """``origins`` / ``drop_qc_flagged``: sensitivity filters of the unified pooled manifest (columns
+        ``mask_origin``, ``qc_flag``). A filtered mask is absent, so ``mask_missing_policy`` decides the study."""
         self.manifest_path = Path(manifest_path)
         self.slice_axis = int(slice_axis)
         self.cache_size = int(cache_size)
         frame = read_mask_manifest(self.manifest_path)
         if source is not None:
             frame = frame[frame["source"] == source].reset_index(drop=True)
+        self.filters: dict[str, Any] = {}
+        n_all = len(frame)
+        if origins:
+            if "mask_origin" not in frame.columns:
+                raise ValueError(f"{self.manifest_path}: mask_origin_filter needs the column mask_origin")
+            frame = frame[frame["mask_origin"].isin(list(origins))].reset_index(drop=True)
+            self.filters["mask_origin"] = sorted(origins)
+        if drop_qc_flagged:
+            if "qc_flag" not in frame.columns:
+                raise ValueError(f"{self.manifest_path}: mask_qc_filter=unflagged needs the column qc_flag")
+            frame = frame[frame["qc_flag"] != "1"].reset_index(drop=True)
+            self.filters["qc_flag"] = "unflagged"
+        if self.filters:
+            self.filters["n_masks_removed"] = n_all - len(frame)
+            if frame.empty:
+                raise ValueError(f"{self.manifest_path}: no mask left after {self.filters}")
         self.frame = frame
         self._index: dict[tuple[str, str, str, str], list[int]] = {}
         for position, key in enumerate(frame[list(IMAGE_KEY_COLUMNS)].itertuples(index=False, name=None)):
@@ -330,6 +348,7 @@ class LocalFileMaskProvider:
             "prompt_sources": dict(Counter(frame["prompt_source"])),
             "requires_box_at_inference": bool(box_prompted),
             "unknown_provenance": bool(unknown), "limitations": limitations,
+            **({"filters": self.filters} if self.filters else {}),
         }
 
 

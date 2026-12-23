@@ -33,6 +33,7 @@ from mribreast.imaging.transforms import TransformLog, joint_crop, joint_resize,
 from mribreast.imaging.volume import resize
 
 MASK_MODES = ("none", "roi_crop", "mask_channel", "foreground_only")
+MIXED_KIND = "mixed"      # mask_kind: expert and predicted masks in one manifest (unified pooled mask manifest)
 MASK_POLICIES = ("error", "full_image", "drop")
 AUDIT_COLUMNS = ("patient_id", "study_id", "series_id", "slice_id", "purpose", "status", "action", "source",
                  "model_id", "model_version", "training_provenance", "fingerprint", "detail", "prompt_source",
@@ -91,7 +92,8 @@ def check_mask(record: MaskRecord, key: ImageKey, expected: Geometry | None,
     undeclared = codes.difference(int(c) for c in record.class_codes)
     if undeclared:
         return "invalid_codes", f"undeclared class codes {sorted(undeclared)}"
-    if mask_kind is not None and record.source not in (mask_kind, "synthetic"):
+    allowed = ("manual", "predicted") if mask_kind == MIXED_KIND else (mask_kind,)
+    if mask_kind is not None and record.source not in (*allowed, "synthetic"):
         return "source_mismatch", f"mask source {record.source!r} but mask_kind={mask_kind!r}"
     return "ok", ""
 
