@@ -46,3 +46,17 @@ for script in external mama_mia ispy2 tcga_breast; do
   assert_contains "$(cat "$FAKE_MODULE_LOG")" 'load my-module'
   pass "prepare_$script.slurm: Python/3.11.5 on x86_64, ML-bundle (strict) on aarch64, explicit module wins"
 done
+
+# pooled_features.slurm: radiomics needs no PyTorch and runs on x86_64 CPU nodes; the embeddings stay strict
+mkdir -p "$TMP/pool/segmentation/unified" "$TMP/repo/models/sam" "$TMP/repo/pretrained_weights"
+touch "$TMP/pool/phase_records.csv" "$TMP/pool/segmentation/unified/mask_manifest.csv" "$TMP/repo/models/sam/build_sam.py" "$TMP/repo/pretrained_weights/mri_foundation.pth"
+features() { # stage arch
+  rm -f -- "$FAKE_MODULE_LOG" "$FAKE_BOOTSTRAP_LOG"
+  FAKE_ARCH=$2 STAGE=$1 POOLED_ROOT=$TMP/pool MRICORE_REPO=$TMP/repo VENV_ROOT=$TMP/envs-features-$2 PROJECT_ROOT=$ROOT bash "$ROOT/pooled_features.slurm" run
+}
+features merge x86_64 > "$TMP/x86.out" 2>&1 || die "radiomics on x86_64: $(cat "$TMP/x86.out")"
+assert_contains "$(cat "$FAKE_MODULE_LOG")" 'load Python/3.11.5'
+expect_fail features merge aarch64
+assert_contains "$(cat "$FAKE_MODULE_LOG")" 'load ML-bundle'
+expect_fail features mricore x86_64
+pass 'pooled_features.slurm: radiomics on x86_64 without PyTorch; aarch64 and embeddings stay strict'

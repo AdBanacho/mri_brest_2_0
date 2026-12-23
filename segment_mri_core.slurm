@@ -198,7 +198,7 @@ case "$stage" in
     COMMAND2=(-m mribreast prepare-data pooled-seg-unify --out_dir "$out_dir/unified" --phase_records "$RECORDS"
       --mama_mask_manifest "$MAMA_MASKS" --duke_expert_manifest "$ITEMS/duke_expert/mask_manifest.csv"
       --predicted_manifest "$out_dir/predict/mask_manifest.csv" --qc_flags "$out_dir/predict/qc_flags.csv"
-      --gate "$out_dir/evaluation/gate_g_s.json")
+      --gate "$out_dir/evaluation/gate_g_s.json" --completeness_dir "$out_dir/completeness")
     [[ -z "${TCGA_MASK_MANIFEST:-}" ]] || COMMAND2+=(--tcga_mask_manifest "$TCGA_MASK_MANIFEST");;
 esac
 

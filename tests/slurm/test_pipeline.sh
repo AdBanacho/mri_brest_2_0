@@ -351,6 +351,25 @@ assert_contains "$out" 'WAITING: no phase records'
 assert_eq "$(nsub)" "$before" 'pooled_seg waits for the phase records'
 printf 'patient_id,study_id\nP1,S1\n' > "$POOL/phase_records.csv"
 out=$(bash "$PIPE" submit --only pooled_seg)
+assert_contains "$out" 'WAITING: completeness of images not checked'
+completeness "$POOL" incomplete images
+assert_contains "$(bash "$PIPE" submit --only pooled_seg)" 'BLOCKED: selected patients were never processed (images'
+assert_contains "$(bash "$PIPE" submit --only pooled_data --dry-run)" 'the missing ones are prepared now'
+expect_fail_msg 'never processed' bash "$PIPE" approve images
+completeness "$POOL" review images
+assert_contains "$(bash "$PIPE" submit --only pooled_seg)" 'not approved: bash pipeline.sh approve images'
+out=$(bash "$PIPE" approve images); assert_contains "$out" 'DUKE, failed, missing_post_contrast'
+code=$(sed -n 's/.*approve images \([0-9a-f]*\)$/\1/p' <<< "$out")
+[[ ${#code} == 12 && ! -e "$POOL/completeness/images.approved" ]] || die 'showing the list approved it'
+expect_fail_msg 'nothing approved' bash "$PIPE" approve images 000000000000
+expect_fail_msg 'usage:' bash "$PIPE" approve everything
+assert_contains "$(bash "$PIPE" approve images "$code")" 'Approved: images'
+assert_contains "$(bash "$PIPE" approve images)" 'Nothing to approve'
+echo "$(job_of pooled.phases)" > "$FAKE_SQUEUE_ACTIVE"
+assert_contains "$(bash "$PIPE" submit --only pooled_data,pooled_seg)" 'done:'
+: > "$FAKE_SQUEUE_ACTIVE"
+pass 'completeness: GPU stages stop for missing patients and unapproved lists; approval belongs to the list shown'
+out=$(bash "$PIPE" submit --only pooled_seg)
 assert_contains "$out" 'WAITING: MAMA-MIA expert masks not prepared'
 assert_eq "$(nsub)" "$before" 'pooled_seg waits for the MAMA-MIA masks'
 mkdir -p "$MAMA/raw/segmentations/expert"; touch "$MAMA/raw/clinical_and_imaging_info.xlsx"; echo 'patient_id' > "$MAMA/converted/mask_manifest.csv"
@@ -392,7 +411,7 @@ assert_contains "$out" 'train: 5 folds complete'
 assert_contains "$out" 'eval: done (gate G-S: pass)'
 assert_eq "$(($(nsub) - before))" 1 'only the prediction job is left'
 assert_eq "$(dep_of "$(job_of pooled.seg.predict)")" '' 'nothing left to wait for'
-mkdir -p "$SEGR/unified"; printf 'patient_id\nA\nB\nC\n' > "$SEGR/unified/mask_manifest.csv"; touch "$SEGR/unified/COMPLETE"
+mkdir -p "$SEGR/unified"; printf 'patient_id\nA\nB\nC\n' > "$SEGR/unified/mask_manifest.csv"; touch "$SEGR/unified/COMPLETE"; completeness "$POOL" complete images masks
 before=$(nsub)
 out=$(bash "$PIPE" submit --only pooled_seg)
 assert_contains "$out" "done: $SEGR/unified/mask_manifest.csv (gate G-S: pass)"
@@ -410,8 +429,10 @@ mv "$SEGR/unified/mask_manifest.csv" "$TMP/unified.csv"; : > "$FAKE_SQUEUE_ACTIV
 out=$(bash "$PIPE" submit --only pooled_features)
 assert_contains "$out" 'WAITING: no unified mask manifest'
 echo "$(job_of pooled.seg.predict)" > "$FAKE_SQUEUE_ACTIVE"
-out=$(bash "$PIPE" plan --only pooled_features)       # segmentation still queued: chained behind it
-assert_contains "$out" "--dependency=afterany:$(job_of pooled.seg.predict)"
+mv "$SEGR/unified/COMPLETE" "$TMP/unified.complete"
+out=$(bash "$PIPE" plan --only pooled_seg,pooled_features)   # its masks are not checked yet
+mv "$TMP/unified.complete" "$SEGR/unified/COMPLETE"
+assert_contains "$out" 'WAITING: the job that checks the masks of all patients has not finished'
 : > "$FAKE_SQUEUE_ACTIVE"
 mv "$TMP/unified.csv" "$SEGR/unified/mask_manifest.csv"
 mv "$POOL/phase_records.csv" "$TMP/records.csv"

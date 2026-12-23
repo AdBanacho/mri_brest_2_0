@@ -44,7 +44,9 @@ LOG_DIR=${LOG_DIR:-$SCRATCH/slurm}
 GPU_ACCOUNT=${GPU_ACCOUNT:-plgvirtudrel2026-gpu-gh200}
 GPU_PARTITION=${GPU_PARTITION:-plgrid-gpu-gh200}
 PYTHON_BIN=${PYTHON_BIN:-python3}
-MODULE_NAME=${MODULE_NAME:-ML-bundle}
+# ML-bundle exists only for aarch64 (GH200); x86_64 CPU nodes have plain Python, and radiomics needs no PyTorch.
+if [[ "$(uname -m)" == x86_64 ]]; then DEFAULT_MODULE=Python/3.11.5; else DEFAULT_MODULE=ML-bundle; fi
+MODULE_NAME=${MODULE_NAME:-$DEFAULT_MODULE}
 
 mode=${1:-}; [[ $# -eq 0 ]] || shift
 dependency= dry_run=false extra=()
@@ -107,7 +109,7 @@ if [[ "$mode" == run ]]; then
   if command -v flock >/dev/null 2>&1; then flock -x "$LOCK_FD"; fi   # always present on Helios
   if [[ ! -f "$ENV_DIR/.ready" ]]; then
     "$PYTHON_BIN" -m venv --system-site-packages --clear "$ENV_DIR"
-    "$PYTHON_BIN" -m pip show numpy torch | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
+    { "$PYTHON_BIN" -m pip show numpy torch || [[ "$(uname -m)" == x86_64 && "$kind" == radiomics ]]; } | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
     pip_install() { PIP_CONFIG_FILE=/dev/null PIP_USER=false PIP_NO_CACHE_DIR=1 "$ENV_DIR/bin/python" -m pip install --constraint "$ENV_DIR/constraints.txt" "$@"; }
     pip_install "${packages[@]}"
     if [[ $kind == radiomics ]]; then   # source build against the module's numpy

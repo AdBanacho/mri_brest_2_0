@@ -1,12 +1,33 @@
 # Hard guard of the pooled study (sourced by base.conf and submit.sh). No run on pCR or receptor labels except the gate
-# runs (G*) may start while the analysis plan is a draft, or while a required gate is missing or failed.
-# Needs POOLED_SEG_ROOT. Every function is read-only.
+# runs (G*) may start while the analysis plan is a draft, or while a required gate is missing or failed. No run at all
+# starts while selected patients are unaccounted for (prepare/completeness.py).
+# Needs POOLED_ROOT and POOLED_SEG_ROOT. Every function is read-only.
 POOLED_PROJECT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 POOLED_PLAN=$POOLED_PROJECT/docs/article/analysis-plan-pooled.md
 POOLED_GATE_DECISION=${POOLED_GATE_DECISION:-$POOLED_PROJECT/runs/pooled/gates/decision.json}   # written by gates.py
 
 json_value() { [[ ! -f $1 ]] || sed -n 's/^  "'"$2"'": "\(.*\)",*\r*$/\1/p' "$1" | head -n 1; }   # file key (top level)
 pooled_decision() { json_value "$POOLED_GATE_DECISION" "$1"; }
+
+pooled_sha() { [[ ! -f $1 ]] || sha256sum < "$1" | cut -d' ' -f1; }
+completeness_dir() { if [[ $1 == images ]]; then echo "$POOLED_ROOT/completeness"; else echo "$POOLED_SEG_ROOT/completeness"; fi; }
+
+pooled_incomplete() { # images|masks|masks_tcga -> why patients are unaccounted for; prints nothing when all are
+  local part=$1 dir state; dir=$(completeness_dir "$part")
+  state=$(json_value "$dir/$part.json" status)
+  case $state in
+    complete|review) ;;
+    '') echo "WAITING: completeness of $part not checked ($dir/$part.json)"; return ;;
+    *) echo "BLOCKED: selected patients were never processed ($part: $dir/${part}_missing.csv and $part.json); prepare them first"; return ;;
+  esac
+  if [[ "$(json_value "$dir/$part.json" records_sha256)" != "$(pooled_sha "$POOLED_ROOT/phase_records.csv")" ||
+        ( $part != images && "$(json_value "$dir/$part.json" manifest_sha256)" != "$(pooled_sha "$POOLED_SEG_ROOT/unified/mask_manifest.csv")" ) ]]; then
+    echo "WAITING: the completeness check of $part belongs to other files (records or masks changed since); repeat that stage"; return
+  fi
+  if [[ $state == review && "$(cat "$dir/$part.approved" 2>/dev/null)" != "$(pooled_sha "$dir/${part}_review.csv")" ]]; then
+    echo "BLOCKED: patients left out are not approved: bash pipeline.sh approve $part"
+  fi
+}
 
 pooled_plan_open() { # prints why the analysis plan is not fixed; prints nothing when it is
   local head changed
@@ -40,6 +61,12 @@ pooled_segmentation_open() { # gate G-S
 pooled_guard() { # run name -> status 0, or status 1 and the reason ("WAITING: ..." / "BLOCKED: ...")
   local reason state
   reason=$(pooled_segmentation_open); [[ -z $reason ]] || { echo "$reason"; return 1; }
+  for state in images masks; do
+    reason=$(pooled_incomplete "$state"); [[ -z $reason ]] || { echo "$reason"; return 1; }
+  done
+  if [[ $1 == F[0-9]* ]]; then   # only the final models are tested on TCGA
+    reason=$(pooled_incomplete masks_tcga); [[ -z $reason ]] || { echo "$reason"; return 1; }
+  fi
   [[ $1 != G[0-9]* ]] || return 0
   state=$(pooled_decision r2_init)
   case $state in scratch|pretrained) ;; *) echo "WAITING: gate G-init not decided ($POOLED_GATE_DECISION)"; return 1 ;; esac

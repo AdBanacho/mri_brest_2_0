@@ -280,12 +280,29 @@ def unify(args: argparse.Namespace) -> dict[str, Any]:
         limitations.append(f"gate G-S is '{gate.get('status')}': no mask-based run on Duke non-NAC patients before it "
                            "passes (pooled-design section 8)")
     write_text_atomic(out / "mask_manifest.csv", frame.to_csv(index=False, lineterminator="\n"))
+    if args.completeness_dir:
+        _check_masks(args, records, frame, out / "mask_manifest.csv")
     summary = {"schema_version": 1, **counts, "gate_g_s": gate.get("status"), "limitations": limitations,
                "inputs": {k: str(v or "") for k, (_, v) in sources.items()},
                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     write_json_atomic(out / "unified_summary.json", summary)
     mark_complete(out, {"rows": counts.get("rows", 0)})
     return summary
+
+
+def _check_masks(args: argparse.Namespace, records: pd.DataFrame | None, frame: pd.DataFrame, manifest: Path) -> None:
+    """Completeness parts ``masks`` and ``masks_tcga``: every study of the phase records has a lesion mask or a reason."""
+    from mribreast.prepare import completeness
+
+    if records is None:
+        raise ValueError("--completeness_dir needs --phase_records")
+    rows = completeness.mask_outcomes(records, frame, mama_manifest=args.mama_mask_manifest,
+                                      tcga_manifest=args.tcga_mask_manifest, predicted_manifest=args.predicted_manifest)
+    files = {"records": args.phase_records, "manifest": manifest}
+    for part, tcga in (("masks", False), ("masks_tcga", True)):
+        chosen = [r for r in rows if (r["collection"] == "TCGA-BRCA") == tcga]
+        print(completeness.describe(completeness.write_part(
+            args.completeness_dir, part, chosen, files=files, absent=() if chosen else ("studies in the phase records",))))
 
 
 def _cmd_unify(args: argparse.Namespace) -> int:
@@ -323,6 +340,7 @@ def add_parser(sub) -> None:
     p.add_argument("--tcga_mask_manifest", default=None)
     p.add_argument("--predicted_manifest", default=None, help="pooled-seg-predict mask_manifest.csv")
     p.add_argument("--qc_flags", default=None, help="pooled-seg-predict qc_flags.csv (qc_flag column)")
+    p.add_argument("--completeness_dir", default=None, help="writes masks.json, masks_tcga.json and their review lists")
     p.add_argument("--gate", default=None, help="pooled-seg-eval gate_g_s.json")
     p.set_defaults(func=_cmd_unify)
 

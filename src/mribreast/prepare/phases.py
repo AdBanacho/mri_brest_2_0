@@ -27,6 +27,7 @@ import json
 import math
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -47,6 +48,10 @@ RECORD_COLUMNS = (
     "time_phases", "time_series", "time_early_s", "time_late_s", "early_rule", "late_rule", "index_phases",
     "index_series", "rules_agree", "rule_version")
 AUDIT_COLUMNS = ("patient_id", "study_id", "collection", "source", "status", "reason")
+
+
+class IncompleteCohort(RuntimeError):
+    """Selected studies were never processed: no phase records are published (``prepare/completeness.py``)."""
 
 
 class PhaseError(ValueError):
@@ -429,18 +434,19 @@ def write_mama_cohort(path: str | os.PathLike, info: pd.DataFrame, study_table: 
 
 def build(args: argparse.Namespace) -> dict[str, Any]:
     from mribreast.artifacts.core import write_json_atomic, write_text_atomic
-    from mribreast.prepare import mama_mia
+    from mribreast.prepare import completeness, mama_mia
 
     sources = list(dict.fromkeys(args.sources))
     mama_info = None
     if args.mama_table:
         mama_info = mama_mia.read_dataset_info(_need(args.mama_table, "--mama_table"))
-    parts, inputs = [], {"sources": sources}
+    parts, inputs, checks = [], {"sources": sources}, []
     if "mama_mia" in sources:
         if mama_info is None:
             raise PhaseError("pooled-phases: source mama_mia needs --mama_table")
         study_table = _read_csv(_need(args.mama_study_table, "--mama_study_table"))
         parts.append(mama_mia_records(study_table, mama_info, args.mama_image_root or ""))
+        checks += completeness.mama_mia_outcomes(mama_info, *parts[-1], args.mama_study_table)
         inputs.update(mama_study_table=str(args.mama_study_table), mama_table=str(args.mama_table),
                       mama_image_root=str(args.mama_image_root or ""), mama_mask_manifest=str(args.mama_mask_manifest or ""))
         if args.mama_cohort:
@@ -450,6 +456,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         cohort = _read_csv(_need(args.tcga_cohort, "--tcga_cohort"))
         study = _read_csv(args.tcga_study_table) if args.tcga_study_table and Path(args.tcga_study_table).is_file() else None
         parts.append(tcga_records(cohort, study, args.tcga_image_root or ""))
+        checks += completeness.tcga_outcomes(*parts[-1], args.tcga_cohort, args.tcga_image_root or "")
         inputs.update(tcga_cohort=str(args.tcga_cohort), tcga_study_table=str(args.tcga_study_table or ""),
                       tcga_image_root=str(args.tcga_image_root or ""))
     if "duke" in sources:
@@ -457,19 +464,42 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
 
         metadata = read_metadata_digest(_need(args.duke_metadata_file, "--duke_metadata_file"))
         parts.append(duke_records(metadata, _need(args.duke_image_root, "--duke_image_root"), mama_info))
+        checks += completeness.duke_outcomes(metadata, *parts[-1], args.duke_image_root)
         inputs.update(duke_metadata_file=str(args.duke_metadata_file), duke_image_root=str(args.duke_image_root))
     records, audit = combine(parts)
     summary = summarize(records, audit, inputs)
     out = Path(args.out_dir)
     write_text_atomic(out / "phase_audit.csv", audit.to_csv(index=False, lineterminator="\n"))
     write_json_atomic(out / "phase_summary.json", summary)
-    # published last: its presence marks the stage as done (pipeline.sh pooled_data)
-    write_text_atomic(out / "phase_records.csv", records.to_csv(index=False, lineterminator="\n"))
+    text = records.to_csv(index=False, lineterminator="\n")
+    records_file = out / "phase_records.csv"
+    collections = {"mama_mia": completeness.MAMA_COLLECTIONS, "tcga_breast": ("TCGA-BRCA",), "duke": ("DUKE",)}
+    expected = {k: v for k, v in completeness.parse_expected(args.expected).items()
+                if any(k in collections[s] for s in sources)}
+
+    def check(files: Mapping[str, Path]) -> dict[str, Any]:
+        return completeness.write_part(out / "completeness", "images", checks, expected=expected,
+                                       absent=set(SOURCES) - set(sources),
+                                       sources={s: collections[s] for s in sources}, files=files)
+
+    result = check({})
+    print(completeness.describe(result))
+    if result["n_missing"] and not args.allow_incomplete:
+        raise IncompleteCohort(f"{result['n_missing']} selected studies were never processed "
+                               f"({out / 'completeness' / 'images_missing.csv'}): no phase records written. Run the data "
+                               "stage again; --allow_incomplete writes them for a test, and the study stays blocked")
+    # presence marks the stage as done (pipeline.sh pooled_data); then the check is pinned to exactly this file
+    write_text_atomic(records_file, text)
+    check({"records": records_file})
     return summary
 
 
 def _cmd_pooled_phases(args: argparse.Namespace) -> int:
-    summary = build(args)
+    try:
+        summary = build(args)
+    except IncompleteCohort as error:
+        print(f"pooled-phases: {error}", file=sys.stderr)
+        return 3
     print(json.dumps({k: summary[k] for k in ("rule_version", "studies", "patients", "excluded")}, sort_keys=True))
     print(f"pooled-phases: {Path(args.out_dir) / 'phase_records.csv'}")
     return 0 if summary["studies"] else 1
@@ -492,6 +522,10 @@ def add_parser(sub) -> None:
     p.add_argument("--tcga_image_root", help="<external_root>/tcga_breast/nifti")
     p.add_argument("--duke_metadata_file", help="Duke NBIA digest (xlsx or CSV)")
     p.add_argument("--duke_image_root", help="Duke NIfTI with _conversion/ sidecars")
+    p.add_argument("--expected", nargs="*", metavar="COLLECTION=PATIENTS",
+                   help="published patient counts; a different number selected becomes a line to review")
+    p.add_argument("--allow_incomplete", action="store_true",
+                   help="tests only: write the records although studies were never processed (GPU jobs stay blocked)")
     p.set_defaults(func=_cmd_pooled_phases)
 
 

@@ -355,7 +355,7 @@ def test_predict_segments_only_duke_patients_without_expert_masks_and_unifies(da
     assert main(["pooled-seg-unify", "--out_dir", str(unified), "--phase_records", str(dataset["records"]),
                  "--mama_mask_manifest", str(dataset["mama_manifest"]), "--duke_expert_manifest", str(duke_expert),
                  "--predicted_manifest", str(out / "mask_manifest.csv"), "--qc_flags", str(out / "qc_flags.csv"),
-                 "--gate", str(gate)]) == 0
+                 "--gate", str(gate), "--completeness_dir", str(tmp_path / "check")]) == 0
     frame = pd.read_csv(unified / "mask_manifest.csv", dtype=str, keep_default_na=False)
     assert list(frame.columns[-4:]) == list(predict.UNIFIED_EXTRA)
     assert {"patient_id", "study_id", "series_id", "slice_id", "path", "source", "training_provenance",
@@ -371,6 +371,8 @@ def test_predict_segments_only_duke_patients_without_expert_masks_and_unifies(da
     summary = json.loads((unified / "unified_summary.json").read_text())
     assert summary["gate_g_s"] == "pass" and any("TCGA" in x for x in summary["limitations"])
     assert any("mask_kind" in x for x in summary["limitations"])
+    checked = {n: json.loads((tmp_path / "check" / f"{n}.json").read_text()) for n in ("masks", "masks_tcga")}
+    assert checked["masks"]["status"] == "complete" and checked["masks_tcga"]["status"] == "incomplete"
 
 
 def test_unified_manifest_prefers_expert_over_predicted():

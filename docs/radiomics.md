@@ -77,6 +77,7 @@ Limits to keep in mind:
 
 `pip install '.[radiomics]'` = `pyradiomics==3.0.1` + SimpleITK. PyPI has no wheel of 3.0.1 for Python 3.10 or newer, so
 pip compiles it. It needs a C compiler and numpy already installed, and `--no-build-isolation`. `pooled_features.slurm`
-does this in its own venv. **This build has not been tried on Helios.** If it fails, build the venv once by hand or use an
+does this in its own venv. **Built and imported on the Helios login node (x86_64, `Python/3.11.5`, NumPy 2.4.6) on
+2026-12-23; not yet run in a job, on aarch64 or on real images.** x86_64 nodes load `Python/3.11.5`, aarch64 nodes `ML-bundle`. If it fails, build the venv once by hand or use an
 image with PyRadiomics, then run the same command; `tests/unit/test_pooled_features.py::test_real_pyradiomics_accepts_the_parameter_file`
 runs as soon as PyRadiomics can be imported and should be the first check.

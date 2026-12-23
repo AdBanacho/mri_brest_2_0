@@ -19,8 +19,6 @@ from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
-import torch
-import torch.nn.functional as F
 
 from mribreast.imaging.geometry import load_series, resized_affine, same_grid
 
@@ -59,6 +57,8 @@ def subtraction_pairs(series_uids: Sequence[str], mode: str) -> list[tuple[str, 
 
 def zscore_phase(volume: np.ndarray) -> np.ndarray:
     """MONAI ``NormalizeIntensity`` on one channel: ``(x - mean) / std`` (ddof=0), std==0 -> 1."""
+    import torch
+
     tensor = torch.as_tensor(np.asarray(volume, dtype=np.float32))
     mean = tensor.mean()
     std = tensor.std(unbiased=False)
@@ -69,6 +69,8 @@ def zscore_phase(volume: np.ndarray) -> np.ndarray:
 
 def zscore_difference(volume: np.ndarray, eps: float = SUBTRACTION_EPS) -> np.ndarray:
     """Legacy subtraction z-score: ``(x - mean) / (std_ddof0 + eps)``."""
+    import torch
+
     tensor = torch.as_tensor(np.asarray(volume, dtype=np.float32))
     return ((tensor - tensor.mean()) / (tensor.std(unbiased=False) + eps)).numpy()
 
@@ -89,6 +91,9 @@ def resize(volume: np.ndarray, size: Sequence[int] | None, *, mode: str = "linea
         raise ValueError(f"cannot resize array of shape {array.shape} to {size}")
     if tuple(array.shape[-spatial_dims:]) == size:
         return array
+    import torch
+    import torch.nn.functional as F
+
     tensor = torch.as_tensor(np.ascontiguousarray(array, dtype=np.float32))
     tensor = tensor[None] if has_channel else tensor[None, None]
     if mode == "nearest":

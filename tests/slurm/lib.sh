@@ -66,3 +66,13 @@ with_settings() {
   printf '%s\n' "$@" >> "$file"
   printf '%s' "$file"
 }
+completeness() { # pooled root, status, part...: completeness results that belong to the current records and masks
+  local pool=$1 status=$2 part dir; shift 2
+  for part in "$@"; do
+    dir=$pool/segmentation/completeness; [[ $part != images ]] || dir=$pool/completeness
+    mkdir -p "$dir"; printf 'collection,patient_id,study_id,outcome,reason\nDUKE,P9,S9,failed,missing_post_contrast\n' > "$dir/${part}_review.csv"
+    printf '{\n  "manifest_sha256": "%s",\n  "records_sha256": "%s",\n  "status": "%s"\n}\n' \
+      "$(sha256sum < "$pool/segmentation/unified/mask_manifest.csv" 2>/dev/null | cut -d' ' -f1)" \
+      "$(sha256sum < "$pool/phase_records.csv" 2>/dev/null | cut -d' ' -f1)" "$status" > "$dir/$part.json"
+  done
+}

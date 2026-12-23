@@ -207,6 +207,8 @@ def test_pooled_phases_command_writes_records_audit_and_summary(tmp_path):
             "--tcga_cohort", str(tcga / "cohort.csv"), "--tcga_study_table", str(tcga / "tables" / "tcga_study_table.csv"),
             "--tcga_image_root", str(tcga / "nifti"), "--duke_metadata_file", str(tmp_path / "digest.csv"),
             "--duke_image_root", str(duke_root), "--mama_cohort", str(mama / "cohort.csv")]
+    assert prepare_cli.main(argv) == 3 and not (out / "phase_records.csv").exists()   # studies nobody accounted for
+    argv.append("--allow_incomplete")
     assert prepare_cli.main(argv) == 0                                     # registered in python -m mribreast.prepare
     records = pd.read_csv(out / "phase_records.csv", dtype=str, keep_default_na=False)
     assert list(records.columns) == list(phases.RECORD_COLUMNS)
@@ -233,7 +235,7 @@ def test_pooled_phases_command_writes_records_audit_and_summary(tmp_path):
     text = json.dumps(summary)
     assert "ISPY2_100001" not in text and "Breast_MRI_001" not in text   # aggregates only
     # standalone entry point of the Slurm job; a missing required input fails loudly
-    assert phases.main(argv[:3] + ["--sources", "tcga_breast", *argv[9:15]]) == 0
+    assert phases.main(argv[:3] + ["--allow_incomplete", "--sources", "tcga_breast", *argv[9:15]]) == 0
     with pytest.raises(phases.PhaseError, match="--tcga_cohort"):
         phases.main(["pooled-phases", "--out_dir", str(out), "--sources", "tcga_breast"])
 

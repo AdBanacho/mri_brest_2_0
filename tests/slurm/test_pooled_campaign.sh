@@ -44,13 +44,25 @@ assert_contains "$(submit)" 'WAITING: gate G-S not evaluated'
 gs fail;       assert_contains "$(submit)" "BLOCKED: gate G-S is 'fail'"
 assert_contains "$(POOLED_ACCEPT_GS_INCOMPLETE=1 bash "$SUBMIT")" "BLOCKED: gate G-S is 'fail'"
 gs incomplete; assert_contains "$(submit)" 'BLOCKED: gate G-S is incomplete'
-gs pass;       assert_contains "$(submit G01)" 'WAITING: missing'
+gs pass;       assert_contains "$(submit G01)" 'WAITING: completeness of images not checked'
 nothing 'closed gates or missing inputs'
 pass 'gate G-S and missing inputs stop every run, the gate runs included'
 
 mkdir -p "$SCR/mama_mia/converted" "$SCR/pooled/segmentation/unified" "$SCR/pooled/features/mricore" "$SCR/pooled/features/radiomics"
 touch "$SCR/mama_mia/converted/cohort.csv" "$SCR/pooled/phase_records.csv" "$SCR/pooled/segmentation/unified/mask_manifest.csv" \
   "$SCR/pooled/features/mricore/mricore_pooled.csv" "$SCR/pooled/features/radiomics/radiomics_pooled.csv"
+assert_contains "$(submit G01)" 'WAITING: completeness of images not checked'
+completeness "$SCR/pooled" incomplete images; assert_contains "$(submit G01)" 'BLOCKED: selected patients were never processed (images'
+completeness "$SCR/pooled" complete images; assert_contains "$(submit G01)" 'WAITING: completeness of masks not checked'
+completeness "$SCR/pooled" review masks; assert_contains "$(submit G01)" 'BLOCKED: patients left out are not approved: bash pipeline.sh approve masks'
+D=$SCR/pooled/segmentation/completeness; sha256sum < "$D/masks_review.csv" | cut -d' ' -f1 > "$D/masks.approved"
+assert_not_contains "$(submit --dry-run G01)" 'approve'
+echo 'DUKE,P8,S8,failed,error' >> "$D/masks_review.csv"; assert_contains "$(submit G01)" 'not approved'   # the list changed
+completeness "$SCR/pooled" complete masks; echo x >> "$SCR/pooled/phase_records.csv"
+assert_contains "$(submit G01)" 'WAITING: the completeness check of images belongs to other files'
+nothing 'patients unaccounted for'
+completeness "$SCR/pooled" complete images masks
+assert_contains "$(submit F01)" 'WAITING'; pass 'no run while patients are unaccounted for, not approved, or checked for other files'
 out=$(submit G02); assert_contains "$out" 'MedicalNet weights'
 assert_contains "$(submit P01)" 'WAITING: gate G-init not decided'
 decision scratch fail pending; assert_contains "$(submit P01)" "BLOCKED: gate G-HR is 'fail'"
@@ -75,6 +87,8 @@ assert_contains "$(submit --skip=P01_R2__pcr P01)" 'queued'
 printf '101 None\n102 Dependency\n' > "$TMP/live"           # the ids come from the ledger, not from pipeline.sh
 assert_contains "$(submit P01)" 'queued (train 101, validate 102)'
 expect_fail_msg 'start it with bash configs/pooled/submit.sh' bash "$P/run_experiment.sh" --train --config "$P/configs/pooled/P02_R2__tn.conf"
+assert_contains "$(submit F01)" 'WAITING: completeness of masks_tcga not checked'
+completeness "$SCR/pooled" complete masks_tcga
 assert_contains "$(submit F01)" 'POOLED_FINAL=1'
 assert_contains "$(submit O23)" 'gate G-R3'
 assert_eq "$(nsub)" 2 'queued, final and R3 runs are not submitted'
@@ -116,10 +130,12 @@ done_run tr-3 P03_R1__targets; assert_contains "$(submit --dry-run P03)" 'would 
 done_run tr-4 P03_R1__targets; assert_contains "$(submit --dry-run P03)" 'done'
 assert_eq "$(nsub)" 5 'finished runs are skipped'
 echo new >> "$MASKS"
+completeness "$SCR/pooled" complete images masks masks_tcga     # unify checks every new manifest
 for call in '' --status; do assert_contains "$(submit $call P01)" 'CHANGED INPUTS: a finished training read another version of: mask_manifest_file'; done
 assert_eq "$(nsub)" 5 'changed inputs are reported, never retrained silently'
 assert_contains "$(submit --dry-run --force P01)" 'would submit train'
 : > "$MASKS"
+completeness "$SCR/pooled" complete images masks masks_tcga     # unify checks every new manifest
 pass 'a run is done when every training row and head has a complete evaluation of the current inputs'
 
 # ---- budget

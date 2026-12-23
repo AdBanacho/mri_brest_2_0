@@ -64,6 +64,9 @@ MODULE_NAME=${MODULE_NAME:-$DEFAULT_MODULE}
 POOLED_ROOT=${POOLED_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/pooled}
 TCGA_ROOT=${TCGA_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/external/tcga_breast}
 PHASE_SOURCES=${PHASE_SOURCES:-mama_mia tcga_breast duke}
+# Published patient counts (docs/datasets/): another number selected goes to the list the user approves.
+EXPECTED_PATIENTS=${EXPECTED_PATIENTS:-DUKE=922 ISPY1=171 ISPY2=980 NACT=64 TCGA-BRCA=91}
+ALLOW_INCOMPLETE=${ALLOW_INCOMPLETE:-0}   # 1: write phase records although studies were never processed (tests)
 
 case "$STAGE" in
   fetch|convert|box-check|all|phases) ;;
@@ -143,6 +146,7 @@ if [[ "$STAGE" == phases ]]; then
   done
   # the MAMA-MIA table also gives the acquisition times of the 291 Duke NAC patients (Duke fallback source)
   [[ ! -e "$TABLE" ]] || inputs+=(--mama_table "$TABLE")
+  [[ "$ALLOW_INCOMPLETE" != 1 ]] || inputs+=(--allow_incomplete)
   PYTHONPATH=src "$ENV_DIR/bin/python" -m mribreast.prepare.phases pooled-phases --out_dir "$POOLED_ROOT" \
-    --sources "${phase_sources[@]}" "${inputs[@]}"
+    --sources "${phase_sources[@]}" "${inputs[@]}" --expected $EXPECTED_PATIENTS
 fi

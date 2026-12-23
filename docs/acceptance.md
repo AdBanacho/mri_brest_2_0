@@ -689,9 +689,15 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
   series; links never followed; storage limits), `test_pipeline.sh` 21/21, `test_prepare_external.sh` 9/9. The storage
   check read the real `hpc-fs` quota.
 * `test_runtime.sh` fails on Helios in most runs (`both tasks ran: 1 != 2`), also before these changes; cause not confirmed.
-* Open: no real batch was downloaded, converted or deleted. On x86_64 CPU nodes the MAMA-MIA conversion fails, because
-  `imaging/volume.py` imports PyTorch, which `Python/3.11.5` lacks; radiomics (`pooled_features.slurm`) still loads
-  `ML-bundle`, which is aarch64 only.
+* Completeness (`prepare/completeness.py`, `configs/pooled/guard.sh`, `pipeline.sh approve`): every selected study is
+  included, listed with a reason, or missing. Synthetic data and fake Slurm only: `test_prepare_completeness.py`,
+  `test_pipeline.sh`, `test_pooled_campaign.sh`. The real Duke digest holds 922 patients, 20 without usable phases.
+  The published MAMA-MIA phase count is read from `acquisition_times`; it was not compared with real files.
+* x86_64: `imaging/volume.py` imports PyTorch only where it computes; the MAMA-MIA conversion tests pass in the real
+  `mama-mia-v1` environment, which has no PyTorch. PyRadiomics 3.0.1 was built and imported on the login node.
+* Limits: starting `segment_mri_core.slurm` or `pooled_features.slurm` by hand skips the completeness check; study runs
+  never do. The login node allows 2 CPUs and 6 GB per user, so the full Python suite was not run there in one go.
+* Open: no real batch was downloaded, converted or deleted, and no job ran on an x86_64 CPU node.
 
 ## 5. Not verified: requires data or the cluster
 

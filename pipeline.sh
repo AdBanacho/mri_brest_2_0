@@ -5,6 +5,7 @@
 #   bash pipeline.sh plan                 # what would run, per stage; changes nothing (= submit --dry-run)
 #   bash pipeline.sh submit               # run/submit every stage that is not done yet; re-run to resume
 #   bash pipeline.sh status               # read-only: done / queued / failed per stage
+#   bash pipeline.sh approve PART [CODE]  # patients left out (images|masks|masks_tcga): shows the list; CODE approves it
 #
 # Options: --dry-run  --from STAGE  --only STAGE[,STAGE]  --datasets duke,ispy2,tcga_breast,mama_mia
 #          --campaign DIR (default configs/campaign)  --runs SPEC[,SPEC] (default: base.conf EXTCHECK_RUNS)  --force
@@ -74,9 +75,11 @@ usage() { sed -n '2,50p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
 command=${1:-}
 case "$command" in
   plan|submit|status) shift ;;
+  approve) part=${2:-} code=${3:-}; set --
+    case "$part" in images|masks|masks_tcga) ;; *) fail 'usage: bash pipeline.sh approve images|masks|masks_tcga [CODE]' ;; esac ;;
   -h|--help|help) usage; exit 0 ;;
   "") usage >&2; exit 2 ;;
-  *) fail "unknown command '$command' (plan|submit|status)" ;;
+  *) fail "unknown command '$command' (plan|submit|status|approve)" ;;
 esac
 DRY=false FORCE=false from= only= datasets=duke,ispy2,tcga_breast,mama_mia campaign=configs/campaign
 runs=   # --runs; default: base.conf EXTCHECK_RUNS, else B1 (B01_models:mri_model=densenet121)
@@ -175,6 +178,7 @@ POOLED_SEG_ROOT=${POOLED_SEG_ROOT:-$POOLED_ROOT/segmentation}
 POOLED_FEATURES_ROOT=${POOLED_FEATURES_ROOT:-$POOLED_ROOT/features}
 F_MRICORE=$POOLED_FEATURES_ROOT/mricore/mricore_pooled.csv F_RADIOMICS=$POOLED_FEATURES_ROOT/radiomics/radiomics_pooled.csv
 POOLED_DIR=$ROOT/configs/pooled
+[[ ! -f "$POOLED_DIR/guard.sh" ]] || source "$POOLED_DIR/guard.sh"   # completeness of the cohort, gates
 POOLED_TIERS=${POOLED_TIERS:-gates,primary}
 read -r -a POOLED_FILTERS <<< "${POOLED_RUNS:-}"
 SEG_FOLDS=(loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final)   # segment_mri_core.slurm SEG_ARRAY 0-4, in this order
@@ -565,7 +569,11 @@ stage_external() {
 }
 
 # ------------------------------------------------------------------------------------------------ pooled data (P2)
-mama_converted() { [[ -f "$MAMA_ROOT/converted/study_table.csv" ]]; }
+mama_converted() { # converted, and neither the conversion nor the completeness check misses a case
+  [[ -f "$MAMA_ROOT/converted/study_table.csv" ]] || return 1
+  ! grep -q ',missing_images,' "$MAMA_ROOT/converted/convert_audit.csv" 2>/dev/null &&
+    [[ "$(json_value "$POOLED_ROOT/completeness/images.json" source_mama_mia)" != incomplete ]]
+}
 duke_full_done() { # the Duke download list comes from the full-cohort selection and every listed series is converted
   local summary=$EXTERNAL_ROOT/duke/selection_summary.json list=$EXTERNAL_ROOT/duke/download_list.csv
   local report=$DUKE_NIFTI/_conversion/conversion_report.csv
@@ -591,6 +599,20 @@ duke_check_left() { # batch size: DICOM still there after a conversion = series 
   ((left == 0)) || say "WARNING: $left series not converted or not verified; their DICOM is kept (see conversion_report.csv)"
   ((left * 20 <= $1)) || fail "more than 5% of a Duke batch failed: see $DUKE_NIFTI/_conversion/conversion_report.csv"
 }
+duke_download() { # batch, batch size, environment command...: single series that cannot be downloaded do not stop the others
+  local k=$1 size=$2 stamp failed; shift 2
+  local -a cmd=("$@" STAGE=download BATCH="$k/$DUKE_BATCHES" bash "$ROOT/prepare_external.slurm" run)
+  local report=$EXTERNAL_ROOT/duke/download_manifests/download_shard$(printf '%04d' "$k").csv
+  if is_dry; then act "${cmd[@]}"; return 0; fi
+  say "run: $(cmdline "${cmd[@]}")"
+  mkdir -p -- "$STATE_DIR"; stamp=$STATE_DIR/duke_download.stamp; : > "$stamp"
+  "${cmd[@]}" && return 0
+  # a new report with failed rows = every other series arrived; anything else (storage, network, crash) stops here
+  [[ "$report" -nt "$stamp" ]] || fail "step failed: $(cmdline "${cmd[@]}") -- fix it and re-run pipeline.sh (finished steps are skipped)"
+  failed=$(awk -F, 'NR == 1 {for (i = 1; i <= NF; i++) if ($i == "status") c = i; next} $c ~ /^failed/ {n++} END {print n + 0}' "$report")
+  ((failed > 0 && failed * 20 <= size)) || fail "$failed series of this Duke batch could not be downloaded ($report); re-run pipeline.sh"
+  say "WARNING: $failed series could not be downloaded ($report); they go to the list you approve, or re-run to try again"
+}
 duke_full_batches() { # download part k here -> convert job -> its DICOM is deleted -> part k+1; the last job is not waited for
   local k id unit size step=(env DATASET=duke SELECTION="$DUKE_FULL_SELECTION" EXTERNAL_ROOT="$EXTERNAL_ROOT") after=$DEP_DUKE
   local -a dry=(); is_dry && dry=(--dry-run)
@@ -602,7 +624,7 @@ duke_full_batches() { # download part k here -> convert job -> its DICOM is dele
   size=$(awk 'END {print int((NR - 1) / '"$DUKE_BATCHES"') + 1}' "$EXTERNAL_ROOT/duke/download_list.csv" 2>/dev/null || echo 1)
   for ((k = 0; k < DUKE_BATCHES; k++)); do
     say "duke: full cohort, batch $((k + 1)) of $DUKE_BATCHES"
-    act "${step[@]}" STAGE=download BATCH="$k/$DUKE_BATCHES" bash "$ROOT/prepare_external.slurm" run
+    duke_download "$k" "$size" "${step[@]}"
     if ! is_dry && (($(duke_dicom_left) == 0)); then say 'nothing to convert in this batch'; continue; fi
     capture "${step[@]}" FROM_STAGE=convert PURGE_DICOM=1 AFTER="$after" bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
     unit=pooled.duke.batch; ((k < DUKE_BATCHES - 1)) || unit=pooled.duke.convert
@@ -631,15 +653,44 @@ pooled_job() { # unit dependency KEY=VALUE... -> queue prepare_mama_mia.slurm (C
   record "$unit" "$JOB_ID"
 }
 
+cohort_note() { local why; why=$(pooled_incomplete "$1"); [[ -z "$why" ]] || say "$why"; }
+cohort_closed() { # images|masks -> status 1 and the reason while patients are unaccounted for (before every GPU stage)
+  local why job=$P_DEP; [[ $1 == images ]] || job=$M_DEP
+  if [[ -n "$job" ]]; then why="WAITING: the job that checks the $1 of all patients has not finished (${job#*:}); re-run submit afterwards"
+  else why=$(pooled_incomplete "$1"); fi
+  [[ -z "$why" ]] || { say "$why; nothing started"; return 1; }
+}
+do_approve() { # PART [CODE]: the code is the start of the list's checksum, so only the list that was shown can be approved
+  local dir list sum why; dir=$(completeness_dir "$part"); list=$dir/${part}_review.csv
+  why=$(pooled_incomplete "$part")
+  if [[ -z "$why" ]]; then printf 'Nothing to approve: %s is complete or already approved.\n' "$part"; return 0; fi
+  [[ "$why" == *'not approved'* ]] || fail "$why"
+  sum=$(pooled_sha "$list")
+  if [[ "$code" != "${sum:0:12}" ]]; then
+    printf 'Patients left out or with fewer phases (%s):\n' "$list"
+    awk -F, 'NR > 1 {r = $5; gsub(/"/, "", r); sub(/[:(].*/, "", r); sub(/ +$/, "", r); n[$1 ", " $4 ", " r]++} END {for (k in n) printf "  %4d  %s\n", n[k], k}' "$list" | sort -k2
+    [[ -z "$code" ]] || fail "code '$code' does not belong to this list; nothing approved"
+    printf 'Read the list. To leave these patients out of the study: bash pipeline.sh approve %s %s\n' "$part" "${sum:0:12}"
+    return 0
+  fi
+  printf '%s\n' "$sum" > "$dir/$part.approved"
+  printf 'Approved: %s (%s)\n' "$part" "$list"
+}
 stage_pooled_data() {
   header "pooled_data: pooled cohort images (MAMA-MIA ISPY1/ISPY2/NACT, Duke full cohort, TCGA) -> phase records"
   local records=$POOLED_ROOT/phase_records.csv id from s
   local -a deps=()
   if [[ -f "$records" && $FORCE == false ]]; then
-    if [[ -f "$MAMA_ROOT/converted/cohort.csv" ]] || ! mama_converted; then say "done: $records"; return 0; fi
-    say "$MAMA_ROOT/converted/cohort.csv is missing (records of an older version): the records job runs again"
+    if [[ "$POOLED_DUKE_FULL" != 0 && "$(json_value "$POOLED_ROOT/completeness/images.json" status)" == incomplete ]]; then
+      say "$records exists, but selected patients were never processed: the missing ones are prepared now"
+    elif [[ -f "$MAMA_ROOT/converted/cohort.csv" ]] || ! mama_converted; then
+      say "done: $records"; cohort_note images; return 0
+    else say "$MAMA_ROOT/converted/cohort.csv is missing (records of an older version): the records job runs again"; fi
   fi
   id=$(queued pooled.phases); if [[ -n "$id" ]]; then say "queued: phase-records job $id"; P_DEP=afterok:$id; return 0; fi
+  if [[ "$(json_value "$POOLED_ROOT/completeness/images.json" source_tcga_breast)" == incomplete ]]; then
+    say "NOTE: the last check missed TCGA studies ($POOLED_ROOT/completeness/images_missing.csv): first run --only external --datasets duke,tcga_breast --force"
+  fi
   # Prerequisites first, so that nothing starts when the stage cannot finish.
   if [[ -f "$EXTERNAL_ROOT/tcga_breast/cohort.csv" ]]; then say "tcga_breast: cohort.csv present"
   elif [[ -n "${EXT_COHORT[tcga_breast]:-}" ]]; then
@@ -673,9 +724,11 @@ stage_pooled_data() {
     duke_full_batches
     [[ -z "$DUKE_LAST" ]] || deps+=("afterany:$DUKE_LAST")
   fi
+  # afterany: the records job itself refuses (exit 3) when a selected study was never processed
+  local allow=0; [[ $POOLED_DUKE_FULL != 0 ]] || allow=1
   pooled_job pooled.phases "$(join_dep "${deps[@]+"${deps[@]}"}")" STAGE=phases "OUT_ROOT=$MAMA_ROOT" \
     "POOLED_ROOT=$POOLED_ROOT" "TCGA_ROOT=$EXTERNAL_ROOT/tcga_breast" "METADATA=$EXTERNAL_ROOT/duke/meta/$DUKE_DIGEST_NAME" \
-    "IMAGE_ROOT=$DUKE_NIFTI" 'PHASE_SOURCES=mama_mia tcga_breast duke'
+    "IMAGE_ROOT=$DUKE_NIFTI" "ALLOW_INCOMPLETE=$allow" 'PHASE_SOURCES=mama_mia tcga_breast duke'
   P_DEP=afterok:$JOB_ID
 }
 
@@ -713,15 +766,17 @@ seg_job() { # stage unit dependency -> submit segment_mri_core.slurm STAGE=<stag
 }
 stage_pooled_seg() {
   header "pooled_seg: lesion segmentation S0-S3 (MRI-CORE fine-tuning, LOCO Dice + gate G-S, Duke predictions) -> unified masks"
-  local unified=$POOLED_SEG_ROOT/unified/mask_manifest.csv id dep= t_dep= e_dep= repo=$MRI_FOUNDATION_REPO
+  local unified=$POOLED_SEG_ROOT/unified/mask_manifest.csv id t_dep= e_dep= repo=$MRI_FOUNDATION_REPO
   if [[ -f "$POOLED_SEG_ROOT/unified/COMPLETE" && $FORCE == false ]]; then
-    say "done: $unified (gate G-S: $(seg_gate || true))"; return 0
+    say "done: $unified (gate G-S: $(seg_gate || true))"; cohort_note masks; return 0
   fi
   id=$(queued pooled.seg.predict); if [[ -n "$id" ]]; then say "queued: prediction job $id"; M_DEP=afterany:$id; return 0; fi
-  if [[ -f "$POOLED_ROOT/phase_records.csv" ]]; then say "phase records present: $POOLED_ROOT/phase_records.csv"
-  elif [[ -n "$P_DEP" ]]; then say "after the phase-records job ${P_DEP#afterok:}"; dep=$P_DEP
-  else say 'WAITING: no phase records and no phase-records job (stage pooled_data first); nothing started'; return 0; fi
-  if [[ -z "$dep" && ! ( -f "$MAMA_ROOT/converted/mask_manifest.csv" && -d "$MAMA_ROOT/raw/segmentations/expert" ) ]]; then
+  if [[ ! -f "$POOLED_ROOT/phase_records.csv" && -z "$P_DEP" ]]; then
+    say 'WAITING: no phase records and no phase-records job (stage pooled_data first); nothing started'; return 0
+  fi
+  cohort_closed images || return 0
+  say "phase records present: $POOLED_ROOT/phase_records.csv"
+  if [[ ! ( -f "$MAMA_ROOT/converted/mask_manifest.csv" && -d "$MAMA_ROOT/raw/segmentations/expert" ) ]]; then
     say "WAITING: MAMA-MIA expert masks not prepared ($MAMA_ROOT/converted/mask_manifest.csv, raw/segmentations/expert; stage pooled_data with \$SYNAPSE); nothing started"
     return 0
   fi
@@ -738,7 +793,7 @@ stage_pooled_seg() {
   done
   if seg_folds_done && [[ $FORCE == false ]]; then say "train: ${#SEG_FOLDS[@]} folds complete"
   elif id=$(queued pooled.seg.train); [[ -n "$id" ]]; then say "train: queued: fold array job $id"; t_dep=afterok:$id
-  else seg_job train pooled.seg.train "$dep"; t_dep=afterok:$JOB_ID; fi
+  else seg_job train pooled.seg.train ''; t_dep=afterok:$JOB_ID; fi
   if [[ -f "$POOLED_SEG_ROOT/evaluation/COMPLETE" && -z "$t_dep" && $FORCE == false ]]; then say "eval: done (gate G-S: $(seg_gate || true))"
   elif id=$(queued pooled.seg.eval); [[ -n "$id" ]]; then say "eval: queued: job $id"; e_dep=afterany:$id
   else seg_job eval pooled.seg.eval "$t_dep"; e_dep=afterany:$JOB_ID; fi
@@ -766,7 +821,7 @@ feat_job() { # stage dependency -> submit pooled_features.slurm STAGE=<stage>; i
 }
 stage_pooled_features() {
   header "pooled_features: MRI-CORE mask-ROI embeddings (GPU) + PyRadiomics (CPU array) of all collections"
-  local masks=$POOLED_SEG_ROOT/unified/mask_manifest.csv id dep f todo_m=true todo_r=true merge_dep=
+  local masks=$POOLED_SEG_ROOT/unified/mask_manifest.csv id f todo_m=true todo_r=true merge_dep=
   for f in "$F_MRICORE" "$F_RADIOMICS"; do
     [[ -f "$f" && $FORCE == false ]] || continue
     say "done: $f"
@@ -784,14 +839,13 @@ stage_pooled_features() {
     fi
   fi
   [[ $todo_m == true || $todo_r == true ]] || return 0
-  if [[ -n "$M_DEP" ]]; then say "after the unified-mask job ${M_DEP#afterany:}"
-  elif [[ ! -f "$masks" ]]; then
+  if [[ -z "$M_DEP" && ! -f "$masks" ]]; then
     say 'WAITING: no unified mask manifest and no segmentation job (stage pooled_seg first); nothing started'; return 0
   fi
   if [[ ! -f "$POOLED_ROOT/phase_records.csv" && -z "$P_DEP" && -z "$M_DEP" ]]; then
     say 'WAITING: no phase records and no phase-records job (stage pooled_data first); nothing started'; return 0
   fi
-  dep=$(join_dep "$P_DEP" "$M_DEP")
+  cohort_closed images && cohort_closed masks || return 0
   if [[ $todo_m == true ]]; then
     if [[ -z "$(mricore_checkpoint)" ]]; then
       say "mricore: BLOCKED: MRI-CORE checkpoint missing ($MRI_FOUNDATION_REPO/pretrained_weights/mri_foundation.pth; see the mricore stage)"
@@ -799,11 +853,11 @@ stage_pooled_features() {
       act clone_mri_foundation "$MRI_FOUNDATION_REPO"; say 'would submit: pooled_features.slurm STAGE=mricore (after the clone)'
     else
       [[ -f "$MRI_FOUNDATION_REPO/models/sam/build_sam.py" ]] || act clone_mri_foundation "$MRI_FOUNDATION_REPO"
-      feat_job mricore "$dep"
+      feat_job mricore ''
     fi
   fi
   if [[ $todo_r == true ]]; then
-    if [[ -n "$merge_dep" ]]; then feat_job merge "$merge_dep"; else feat_job radiomics "$dep"; fi
+    if [[ -n "$merge_dep" ]]; then feat_job merge "$merge_dep"; else feat_job radiomics ''; fi
   fi
 }
 
@@ -1014,6 +1068,9 @@ do_status() {
   n=0; for f in "${SEG_FOLDS[@]}"; do case $(seg_fold_state "$f") in done) n=$((n + 1)) ;; short) show pooled_seg "$f" 'SHORT RUN: not a real fold' '' ;; esac; done
   show pooled_seg train "$n/${#SEG_FOLDS[@]} folds complete" "$(jobline pooled.seg.train)"
   show pooled_seg evaluation "$([[ -f "$POOLED_SEG_ROOT/evaluation/gate_g_s.json" ]] && echo "gate G-S: $(seg_gate)" || echo missing)" "$(jobline pooled.seg.eval)"
+  for f in images masks masks_tcga; do
+    n=$(pooled_incomplete "$f"); show pooled_data "all $f" "${n:-every patient accounted for}" ''
+  done
   f=$POOLED_SEG_ROOT/unified/mask_manifest.csv
   show pooled_seg masks "$([[ -f "$f" ]] && echo "unified mask_manifest.csv: $(rows "$f") masks" || echo missing)" "$(jobline pooled.seg.predict)"
   f=$F_MRICORE
@@ -1027,6 +1084,7 @@ do_status() {
 
 # ------------------------------------------------------------------------------------------------ main
 if [[ "$command" == status ]]; then do_status; exit 0; fi
+if [[ "$command" == approve ]]; then do_approve; exit 0; fi
 
 printf 'pipeline %s%s: stages %s; datasets duke %s\n' "$command" "$(is_dry && [[ $command != plan ]] && echo ' --dry-run')" \
   "${SELECTED[*]}" "${EXT[*]-}"

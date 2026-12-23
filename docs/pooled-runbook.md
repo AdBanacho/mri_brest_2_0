@@ -93,11 +93,25 @@ conversion: run it in `tmux`. If it is interrupted, run it again; converted seri
 more than 5% of a batch fails (`$S/external/duke/nifti/_conversion/conversion_report.csv`). The DICOM of the smaller
 Oncotype download (stage `duke`) is deleted under the same check.
 
-Check before you go on: `$S/pooled/phase_summary.json` (rule use and times per collection) and
-`$S/pooled/phase_audit.csv` (excluded studies and why).
+**Every patient must be accounted for.** The phase-records job compares each selected study with what was downloaded and
+converted. Results are in `$S/pooled/completeness/`:
+
+* `images_missing.csv`: studies never processed. No phase records are written and no GPU job starts. Run `submit` again.
+* `images_review.csv`: studies that failed, have fewer phases than published, or a selection with another number of
+  patients than published. At least 20 Duke patients are always here: their phases are missing, repeated or unreadable.
+
+Read that list, then approve it once. The first command shows it with a code, the second approves exactly that list:
+
+```bash
+bash pipeline.sh approve images
+bash pipeline.sh approve images <code>
+```
+
+If the list changes later, it needs a new approval. Check also `$S/pooled/phase_summary.json` (rule use and times per
+collection) and `$S/pooled/phase_audit.csv` (excluded studies and why).
 
 To start without the full Duke download, set `POOLED_DUKE_FULL=0`. The records then hold only the Duke series that are
-already converted. Do not use this for the final study: later records change the input, and with it every `train_id`.
+already converted, and GPU jobs of `pipeline.sh` stay blocked because patients are missing. Do not use this for the final study: later records change the input, and with it every `train_id`.
 
 ### Step 2. Small segmentation test (optional)
 
@@ -144,7 +158,12 @@ Then read, under `$S/pooled/segmentation/`:
   series they were drawn on is in no study we use (`series_not_in_phase_records`);
 * `predict/qc_sheet.csv` and `predict/qc_sheet/*.png`: 30 predicted Duke masks for you to review. The code does not read
   your verdict, so stop here yourself if the masks look wrong;
-* `unified/unified_summary.json`: masks per collection and known limits.
+* `unified/unified_summary.json`: masks per collection and known limits;
+* `completeness/masks_review.csv`: patients without a usable tumour mask (none, empty or unreadable). Approve with
+  `bash pipeline.sh approve masks`, as in step 1. TCGA is separate (`approve masks_tcga`) and is needed only for the
+  final models (step 9).
+
+Features and training wait for this check, so run `submit` again after the segmentation job has finished.
 
 **Warning.** The content of the mask manifest, the phase records and the feature tables is part of every `train_id`. If
 you add TCGA masks after the study has started, all later runs get new ids and earlier runs cannot be validated again.
@@ -157,7 +176,7 @@ STAGE=radiomics RADIOMICS_SHARDS=1 bash pooled_features.slurm submit -- --limit 
 STAGE=mricore bash pooled_features.slurm submit -- --limit 3
 ```
 
-The first job also compiles PyRadiomics, which has not been tried on Helios (`docs/radiomics.md`, "Installation"). Check
+The first job also compiles PyRadiomics (built on the x86_64 login node, not yet in a job; `docs/radiomics.md`, "Installation"). Check
 `$S/pooled/features/{radiomics,mricore}/*_limit3*.csv`. Then run all studies:
 
 ```bash
