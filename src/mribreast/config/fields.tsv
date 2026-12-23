@@ -119,7 +119,7 @@ positive_boost	train	float	1.0		1	legacy	Extra multiplier for the positive-class
 sensitivity_lambda	train	float	0.05		1	legacy	Weight of the soft-sensitivity loss term
 loss	train	choice	ce_soft_sensitivity	ce_soft_sensitivity|ce	1	new	Weighted CE + soft sensitivity (legacy) or weighted CE only
 batch_sampling	train	choice	legacy	legacy|shuffle|balanced_collection|balanced_group	1	new	Training batches: legacy = cohort order, no shuffling; shuffle = seeded shuffling; balanced_collection / balanced_group = every batch draws collections (DUKE, ISPY1, ISPY2, NACT) / collection groups (ISPY1+NACT together) in equal proportion, weights recorded in image_branch.json. Part of train_id only when not legacy
-augmentation	train	choice	none	none|light	1	new	channel_set=dce4 fit rows: light = random flips of each spatial axis and a +-10 % intensity scale (seeded per item and epoch). Part of train_id only when light
+augmentation	train	choice	none	none|light	1	new	channel_set=dce4 fit rows: light = random flips of each spatial axis and a +-10 % intensity scale (seeded per item, epoch and draw). Part of train_id only when light
 ensemble_seeds	train	int	0		1	new	Image branch: number of training seeds whose mean probability is the prediction (before thresholds and alpha); 0 = automatic: 5 for the pooled network models (cnn+dce4, mricore_adapter, feature_mlp), otherwise 1. The resolved number is part of train_id only when > 1
 optimizer	train	choice	adam	adam|adamw	1	new	Optimizer
 lr	train	float	1e-4		1	legacy	Learning rate

@@ -75,14 +75,14 @@ def test_balanced_sampler_equal_draws_and_reproducible():
     batches = [b for _ in range(3) for b in sampler]
     assert len(batches) == 3 * len(sampler) == 3 * 12
     for batch in batches:
-        counts = Counter(groups[i] for i, _ in batch)
+        counts = Counter(groups[i] for i, *_ in batch)
         assert len(batch) == 8 and all(2 <= counts[g] <= 3 for g in ("DUKE", "ISPY2", "NACT"))
-    epoch = [i for b in batches[:12] for i, _ in b]
+    epoch = [i for b in batches[:12] for i, *_ in b]
     totals = Counter(groups[i] for i in epoch)
     assert max(totals.values()) - min(totals.values()) <= 1
     duke = [i for i in epoch if groups[i] == "DUKE"]
     assert len(set(duke)) == len(duke), "a large group is not repeated within an epoch"
-    assert {e for b in batches[12:24] for _, e in b} == {1}
+    assert {e for b in batches[12:24] for _, e, _ in b} == {1}
     again = BalancedGroupBatchSampler(groups, batch_size=8, seed=3)
     assert [b for _ in range(3) for b in again] == batches
     info = sampler.describe()["groups"]
@@ -94,7 +94,7 @@ def test_shuffle_sampler_covers_items_and_drops_singletons():
     sampler = EpochBatchSampler(9, 4, seed=0)
     first, second = list(sampler), list(sampler)
     assert [len(b) for b in first] == [4, 4] and first != second
-    assert sorted(i for b in EpochBatchSampler(8, 4, 0) for i, _ in b) == list(range(8))
+    assert sorted(i for b in EpochBatchSampler(8, 4, 0) for i, *_ in b) == list(range(8))
 
 
 # ------------------------------------------------------------------------------------------------- networks

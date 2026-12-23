@@ -195,7 +195,7 @@ class CropDataset(Dataset):
         return len(self.items) * max(1, self.per_slice)
 
     def __getitem__(self, index: Any) -> dict[str, Any]:
-        index, epoch = index if isinstance(index, tuple) else (index, 0)
+        index, epoch, draw = index if isinstance(index, tuple) else (index, 0, 0)
         position, which = divmod(int(index), max(1, self.per_slice))
         item = self.items[position]
         data = self.source.load(item)
@@ -203,7 +203,9 @@ class CropDataset(Dataset):
         if self.per_slice:
             data = data[..., which]
         if self.augment:
-            rng = np.random.default_rng([self.seed & 0xFFFFFFFF, int(epoch), int(index)])
+            # a balanced batch sampler repeats items of small groups within an epoch: later draws get their own seed
+            repeat = [int(draw)] if draw else []
+            rng = np.random.default_rng([self.seed & 0xFFFFFFFF, int(epoch), int(index), *repeat])
             data = augment_light(data, rng, (1, 2) if two_d else (1, 2, 3))
         data = np.ascontiguousarray(data)
         return {"x": torch.from_numpy(data[:N_CHANNELS]), "y": torch.from_numpy(self.labels[position]),

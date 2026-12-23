@@ -426,7 +426,10 @@ One study = three series (§9b) from the study's own `image_root` plus one mask 
 5. the nearest-neighbour mask is a fifth cached plane, used only by the segmentation loss, never a network input;
 6. cache `<prepared_root>/dce4` (§3 keys: sources, mask fingerprint, all parameters, rule version `dce4-v1`), filled by
    `prepare`; about 18 MB per study at 96³. Augmentation (`light`: flips of every axis, ±10 % intensity of the phase
-   channels; seeded per item and epoch) comes after the cache.
+   channels) comes after the cache, on fit rows only. It is seeded with (seed, epoch, item, draw), where `draw` counts
+   the earlier draws of the item in that epoch: a study that a balanced batch sampler repeats gets another
+   augmentation each time. The result does not depend on `num_workers` or prefetching, and a restarted fit repeats it
+   (a fold or ensemble member always restarts at epoch 0; there is no resume inside a fit).
 
 2D (`image_dim=2d`): axial slices `[C, H=posterior, W=left]` of the same patient-space grid (`target_size_2d`,
 `crop_spacing`), so sagittal studies are reformatted. `mask_max_area`: slice with the largest lesion area and its
@@ -453,7 +456,8 @@ to the same canonical key.
 * **Batches** (`batch_sampling`): `balanced_collection` (DUKE, ISPY1, ISPY2, NACT) or `balanced_group` (ISPY1 + NACT
   together) fill every batch in equal proportion (the remainder rotates), reshuffled passes inside each collection,
   `ceil(n / batch_size)` batches per epoch; counts and weights in `image_branch.json::sampling`. NACT has few patients,
-  so `balanced_collection` repeats each of them several times per epoch. `shuffle` = no balancing; `legacy` is rejected.
+  so `balanced_collection` repeats each of them several times per epoch (with a different `light` augmentation each
+  time; without augmentation the repeats are identical). `shuffle` = no balancing; `legacy` is rejected.
 * **Checkpoint**: highest study-level AUC of the main head on the selection rows; weights only (`best.ckpt`).
 * **MedicalNet** (`pretrained_weights_file`, 3D resnet10/18): local file, never downloaded; `conv1` replicated over 4
   channels / 4; every backbone tensor must match, else an error. The pooled resnets use MedicalNet's architecture
@@ -463,7 +467,8 @@ to the same canonical key.
   Frozen tensors are not stored per fold; the weight files must still exist, with the same hash, at validation.
 * Studies without any frozen feature, or dropped by a mask policy, get no prediction and leave every branch.
 * Verified on CPU with synthetic volumes and random weights only (`tests/unit/test_pooled_input.py`,
-  `test_pooled_models.py`, `tests/e2e/test_e2e_pooled_models.py`): no real image, published weight file or GPU run.
+  `test_pooled_models.py`, `test_pooled_draw_augmentation.py`, `tests/e2e/test_e2e_pooled_models.py`): no real image,
+  published weight file or GPU run.
 
 ## 9e. Duke boxes in pooled runs (`duke_lesion_source=annotation_box`; added 2026-12-23, P5c)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, Iterator, Sequence
 
 import numpy as np
@@ -13,8 +14,9 @@ def _rng(seed: int, *parts: int) -> np.random.Generator:
 
 
 class EpochBatchSampler(Sampler):
-    """Yields batches of ``(item index, epoch)`` pairs, so the dataset can seed its augmentation per item and epoch
-    in any DataLoader worker. The epoch advances with every pass."""
+    """Yields batches of ``(item index, epoch, draw)``; ``draw`` counts the earlier draws of the item in this epoch
+    (0 = first). The dataset can thus seed its augmentation per item, epoch and draw in any DataLoader worker: the
+    triples are made in the main process. The epoch advances with every pass."""
 
     def __init__(self, n_items: int, batch_size: int, seed: int):
         if n_items < 1 or batch_size < 1:
@@ -29,10 +31,15 @@ class EpochBatchSampler(Sampler):
             out.pop()      # one sample cannot pass BatchNorm in training mode (same rule as the legacy branch)
         return out
 
-    def __iter__(self) -> Iterator[list[tuple[int, int]]]:
+    def __iter__(self) -> Iterator[list[tuple[int, int, int]]]:
         epoch, self.epoch = self.epoch, self.epoch + 1
+        drawn: Counter[int] = Counter()
         for batch in self.batches(epoch):
-            yield [(i, epoch) for i in batch]
+            entries = []
+            for i in batch:
+                entries.append((i, epoch, drawn[i]))
+                drawn[i] += 1
+            yield entries
 
     def __len__(self) -> int:
         return len(self.batches(0))
