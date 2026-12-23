@@ -205,7 +205,7 @@ plane are **never** predictors.
 | G-R3: "trains stably" (§8) | five folds finished, loss finite and falling, mean AUC > 0.5 (a proposal) |
 | One multi-task R2 serves all targets (§4, §7) | today: one R2 training per main target, and the other heads are auxiliary and not evaluated. Task P7b will change this |
 | ≈ 145–260 GPU-h, up to 410 with R3 (§7) | at an estimated 2 h per 3D training, the tiers gates, primary and secondary need 166 GPU-h, plus 35–70 for segmentation and embeddings. The optional tier, which holds R3, needs about 1,196 more. The full plan does not fit the limit of 400 GPU-h (`configs/pooled/README.md`); P7b will choose |
-| Peak scratch ≈ 250 GB (§7) | the Duke DICOM alone is ≈ 350 GB (estimate) until it is deleted, and nothing deletes it automatically |
+| Peak scratch ≈ 250 GB (§7) | the Duke DICOM alone is ≈ 350 GB (estimate) until it is deleted, and nothing deletes it automatically. Accepted by the user on 2026-12-23; free space is checked on Helios first (`docs/pooled-runbook.md`, step 0) |
 
 **Not implemented**
 

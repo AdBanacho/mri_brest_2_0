@@ -33,8 +33,8 @@ bash pipeline.sh status    # done / queued / failed, gates, state of the plan
 | TCGA lesion masks as a mask manifest | `TCGA_MASK_MANIFEST` | the TCGA test (F runs) | every TCGA patient is dropped and the F evaluation fails. **No command in this repository makes these masks yet**, because the coordinate convention of the `.les` files is unverified (`docs/datasets/tcga-breast-radiogenomics.md`, TC-D-TCGA-07) |
 | CPU account and partition | `ACCOUNT`, `PARTITION` | download, conversion and radiomics jobs | the Slurm default is used; only the GPU grant has been verified |
 
-**Storage on scratch (estimates).** The design allows about 250 GB at the peak. The parts below add up to more, so check
-the quota first and plan when to delete DICOM.
+**Storage on scratch (estimates).** The temporary 350 GB of Duke DICOM is accepted (user, 2026-12-23), but the free space
+must be checked on Helios first: step 0. If nothing is deleted, the parts below add up to roughly 600–700 GB.
 
 | Part | Size |
 |---|---|
@@ -59,6 +59,25 @@ command line. The scripts use it for the login-node download only and never pass
 finished: `unset SYNAPSE`.
 
 ## 3. Steps
+
+### Step 0. Check the free space on Helios (before any download)
+
+- [ ] Quota and use of scratch. The commands are not tried yet; `hpc-fs` is Cyfronet's own quota tool:
+
+```bash
+hpc-fs                     # quota and use per file system
+df -h "$S"                 # whole file system, not your quota
+du -sh "$S"                # what this project uses already (can be slow)
+```
+
+- [ ] At least **700 GB** free: go on with step 1.
+- [ ] Less than 700 GB but at least 450 GB free: go on, but delete the Duke DICOM as soon as `status` shows
+  `duke_full: all selected series converted`, and before the segmentation and the crop cache.
+- [ ] Less than 450 GB free: stop. Free space or ask for more first. Do not start with `POOLED_DUKE_FULL=0` as a
+  workaround for the final study (step 1 says why).
+- [ ] The limit on the number of files, if `hpc-fs` shows one: the full Duke DICOM has very many small files.
+
+Write the result (date, free space) into `docs/acceptance.md`. All sizes are estimates.
 
 ### Step 1. Data
 
