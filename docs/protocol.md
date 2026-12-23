@@ -258,6 +258,7 @@ runs, so `summarize` judges their completeness correctly.
 | `decision_thresholds.json` | `{threshold_strategy, positive_class, threshold_split, report_unit, folds: {"k": {branch: t}}}` |
 | `threshold_calibration_metrics.csv` | `fold, branch, threshold, balanced_accuracy, sensitivity, specificity, strategy, calibration_rows, threshold_split, report_unit` |
 | `predictions_calibration.csv`, `predictions_validation.csv` | `contracts.predictions_frame` + `decision`, long format over branches; with `recalibration=platt` also `probability_raw, probability_recalibrated` |
+| `predictions_members.csv` | only with an image seed ensemble and a binary target: raw positive-class probability of every member (`seed`) on the outer rows, branches `image` and `fusion` (weight of the ensemble). For the spread over training seeds; nothing is selected on it |
 | `recalibration_parameters.csv` | only with `recalibration=platt`: `fold, branch, method, intercept, slope, reason, fitted_slope, n, n_positive, fit_roles, report_unit` |
 | `branch_comparison.csv` | per branch `<metric>_{mean,std,pooled}`, `is_primary` |
 | `confusion_matrices.json` | per branch pooled + per fold (rows true, columns predicted) |

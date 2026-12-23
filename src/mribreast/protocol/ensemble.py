@@ -42,6 +42,7 @@ class EnsemblePredictor:
     def __init__(self, members: Sequence[FittedPredictor], seeds: Sequence[int], branch: str, directory: Path):
         self.members, self.seeds, self.branch = list(members), list(seeds), branch
         self.directory = Path(directory)
+        self.last_member_probabilities: np.ndarray | None = None    # of the latest predict_proba call (validate)
 
     def member_probabilities(self, frame: pd.DataFrame) -> np.ndarray:
         """``[members, studies, classes]``."""
@@ -52,7 +53,8 @@ class EnsemblePredictor:
         return probs
 
     def predict_proba(self, frame: pd.DataFrame) -> np.ndarray:
-        return self.member_probabilities(frame).mean(axis=0)
+        self.last_member_probabilities = self.member_probabilities(frame)
+        return self.last_member_probabilities.mean(axis=0)
 
     def save(self, directory: Path) -> None:
         """Idempotent: the members were written by ``fit``; copies them when saving elsewhere."""

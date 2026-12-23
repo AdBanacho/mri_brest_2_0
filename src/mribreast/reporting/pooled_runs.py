@@ -34,14 +34,14 @@ _ID_COLLECTION = (("Breast_MRI_", "DUKE"), ("ISPY2_", "ISPY2"), ("ISPY1_", "ISPY
 PRIMARY_SEED = 42
 
 #: spelling in ``experiment_id`` (one ``_``-separated token, any case) -> image model id
-IMAGE_IDS = {m.lower(): m for m in ("R1", "R1-mt", "R1-juno", "R2", "R2-pre", "R2-scratch", "R2-seg", "R2-2D", "R3",
+IMAGE_IDS = {m.lower(): m for m in ("R1", "R1-mt", "R2", "R2-pre", "R2-scratch", "R2-seg", "R2-2D", "R3",
                                     "RAD")}
 MODEL_NAMES = {
     "T0": "Receptor baseline", "AGE": "Age baseline", "R2": "Image model", "F": "Fused (image + receptors)",
     "R1": "Frozen MRI-CORE features + LR", "R1-mt": "Frozen MRI-CORE features, multi-task MLP",
     "R2-pre": "3D CNN, pretrained initialisation", "R2-scratch": "3D CNN, trained from scratch",
     "R2-seg": "3D CNN + segmentation decoder", "R2-2D": "2D CNN", "R3": "MRI-CORE fine-tuned with adapters",
-    "R1-juno": "Frozen Juno features + LR", "RAD": "Radiomics + LR", "RAD+T0": "Radiomics + receptors",
+    "RAD": "Radiomics + LR", "RAD+T0": "Radiomics + receptors",
     "AGE+R2": "Fused (image + age)", "T0+arm": "Receptors + treatment arm",
 }
 

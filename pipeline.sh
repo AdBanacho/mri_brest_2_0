@@ -27,6 +27,8 @@
 #             (Duke patients without expert masks + QC sheet, then the unified mask manifest of all collections)
 #   pooled_features  per-study features from the unified masks (P5, pooled_features.slurm, after pooled_seg): MRI-CORE
 #             mask-ROI embeddings (GPU job) and PyRadiomics (CPU array + assembly job) for all collections
+#   pooled    the pooled pCR + receptor study (P7, configs/pooled/submit.sh): gate runs and primary runs; each run waits
+#             while a gate or the analysis plan is open (WAITING/BLOCKED with the reason; re-run submit afterwards)
 #   extcheck  validate --external_cohort_file for the --runs trainings, then a final summarize (external table)
 # A stage is skipped when its outputs exist; a job recorded in $STATE_DIR/jobs.tsv that is still in squeue is
 # reused as the dependency instead of being submitted again. --force ignores the outputs (never a queued job).
@@ -43,6 +45,8 @@
 #   POOLED_SEG_ROOT (default <POOLED_ROOT>/segmentation)  NNUNET_MANIFESTS NNUNET_DUKE_MASKS TCGA_MASK_MANIFEST (optional
 #             pooled_seg inputs, passed to segment_mri_core.slurm)
 #   POOLED_FEATURES_ROOT (default <POOLED_ROOT>/features)  RADIOMICS_SHARDS (default 20: array tasks of the radiomics)
+#   POOLED_TIERS (default gates,primary; also secondary, optional)  POOLED_RUNS="P01 S02" (run-file filter, any tier)
+#   MEDICALNET_WEIGHTS (ResNet18 file, configs/pooled/README.md)  POOLED_FINAL=1 (final models on TCGA: last step)
 # Everything else (paths, accounts, GPU resources) comes from configs/campaign/base.conf and the existing scripts.
 set -euo pipefail
 set +x   # never trace: the environment may hold $SYNAPSE
@@ -56,13 +60,13 @@ cd -- "$ROOT"
 SYNAPSE_TOKEN=${SYNAPSE:-}
 unset SYNAPSE STAGE FROM_STAGE DATASET
 
-STAGES=(env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features extcheck)
+STAGES=(env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features pooled extcheck)
 KNOWN_DATASETS=(duke ispy2 tcga_breast mama_mia)
 MRI_FOUNDATION_GIT=https://github.com/mazurowski-lab/mri_foundation.git                  # docs/slurm.md
 SAM_URL=https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth             # mri_foundation README
 MRICORE_DRIVE='https://drive.google.com/file/d/1nPkTI3H0vsujlzwY8jxjKwAbOCTJv4yW/view'  # mri_foundation README
 
-usage() { sed -n '2,46p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,50p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------------ arguments
 command=${1:-}
@@ -164,6 +168,9 @@ DUKE_FULL_SELECTION=$ROOT/configs/datasets/duke_full.selection.csv
 POOLED_SEG_ROOT=${POOLED_SEG_ROOT:-$POOLED_ROOT/segmentation}
 POOLED_FEATURES_ROOT=${POOLED_FEATURES_ROOT:-$POOLED_ROOT/features}
 F_MRICORE=$POOLED_FEATURES_ROOT/mricore/mricore_pooled.csv F_RADIOMICS=$POOLED_FEATURES_ROOT/radiomics/radiomics_pooled.csv
+POOLED_DIR=$ROOT/configs/pooled
+POOLED_TIERS=${POOLED_TIERS:-gates,primary}
+read -r -a POOLED_FILTERS <<< "${POOLED_RUNS:-}"
 SEG_FOLDS=(loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final)   # segment_mri_core.slurm SEG_ARRAY 0-4, in this order
 DUKE_DIGEST_NAME=$(basename -- "${CV[3]}")
 MRI_FOUNDATION_REPO=$(realpath -m -- "${MRI_FOUNDATION_REPO:-$ROOT/../mri_foundation}")
@@ -576,7 +583,10 @@ stage_pooled_data() {
   header "pooled_data: pooled cohort images (MAMA-MIA ISPY1/ISPY2/NACT, Duke full cohort, TCGA) -> phase records"
   local records=$POOLED_ROOT/phase_records.csv id from s
   local -a deps=()
-  if [[ -f "$records" && $FORCE == false ]]; then say "done: $records"; return 0; fi
+  if [[ -f "$records" && $FORCE == false ]]; then
+    if [[ -f "$MAMA_ROOT/converted/cohort.csv" ]] || ! mama_converted; then say "done: $records"; return 0; fi
+    say "$MAMA_ROOT/converted/cohort.csv is missing (records of an older version): the records job runs again"
+  fi
   id=$(queued pooled.phases); if [[ -n "$id" ]]; then say "queued: phase-records job $id"; P_DEP=afterok:$id; return 0; fi
   # Prerequisites first, so that nothing starts when the stage cannot finish.
   if [[ -f "$EXTERNAL_ROOT/tcga_breast/cohort.csv" ]]; then say "tcga_breast: cohort.csv present"
@@ -736,6 +746,49 @@ stage_pooled_features() {
   if [[ $todo_r == true ]]; then
     if [[ -n "$merge_dep" ]]; then feat_job merge "$merge_dep"; else feat_job radiomics "$dep"; fi
   fi
+}
+
+stage_pooled() {
+  header "pooled: pCR and receptor study, train -> validate per run file, tiers $POOLED_TIERS (configs/pooled/submit.sh)"
+  local unit name t v skip= failed=false
+  if [[ ! -f "$POOLED_DIR/submit.sh" ]]; then say 'no configs/pooled: skipped'; return 0; fi
+  if [[ -n "$P_DEP$M_DEP" ]]; then
+    say "WAITING: phase records or lesion masks are still being made (job $(join_dep "$P_DEP" "$M_DEP")); re-run submit afterwards; nothing started"
+    return 0
+  fi
+  while IFS= read -r unit; do   # a queued job of a run is never submitted twice
+    [[ -z "$(queued "$unit")" ]] || skip=${skip:+$skip,}${unit#pooled.*.}
+  done < <(units_like pooled.train.; units_like pooled.validate.)
+  local -a cmd=(env "MRI_FOUNDATION_REPO=$MRI_FOUNDATION_REPO" "EXTERNAL_ROOT=$EXTERNAL_ROOT" "MAMA_ROOT=$MAMA_ROOT"
+    "POOLED_ROOT=$POOLED_ROOT" "POOLED_SEG_ROOT=$POOLED_SEG_ROOT" "POOLED_FEATURES_ROOT=$POOLED_FEATURES_ROOT"
+    bash "$POOLED_DIR/submit.sh")
+  ((${#POOLED_FILTERS[@]})) || cmd+=("--tier=$POOLED_TIERS")
+  [[ -z "$skip" ]] || cmd+=("--skip=$skip")
+  [[ $FORCE == false ]] || cmd+=(--force)
+  is_dry && cmd+=(--dry-run)
+  cmd+=(${POOLED_FILTERS[@]+"${POOLED_FILTERS[@]}"})
+  say "$(is_dry && echo 'dry run' || echo 'submit'): $(cmdline "${cmd[@]}")"
+  OUT=$("${cmd[@]}" 2>&1) || failed=true
+  printf '%s\n' "$OUT" | cut -c1-330 | sed 's/^/    | /'
+  is_dry || while read -r name t v; do   # also after a failure: what was submitted must be known to the next run
+    record "pooled.train.$name" "$t"; record "pooled.validate.$name" "$v"
+  done < <(awk '$2 == "train" && $4 == "->" && $5 == "validate" {print $1, $3, $6}' <<< "$OUT")
+  [[ $failed == false ]] || fail 'configs/pooled/submit.sh failed (see above); re-run pipeline.sh to resume'
+}
+pooled_status() { # rows of do_status; values from configs/pooled in a subshell
+  [[ -f "$POOLED_DIR/submit.sh" ]] || return 0
+  local -a PV; local unit id state k
+  mapfile -t PV < <(set +u; source "$POOLED_DIR/base.conf" >/dev/null
+    for k in g_init r2_init g_hr g_r3; do printf '%s\n' "$(pooled_decision $k)"; done
+    pooled_plan_open | head -n 1 | grep . || echo fixed
+    printf '%s\n' "$POOLED_DIR/${PATHS[validation_root]}")
+  show pooled gates "G-init ${PV[0]:-open}${PV[1]:+ (${PV[1]})}, G-HR ${PV[2]:-open}, G-R3 ${PV[3]:-open}" ''
+  show pooled plan "${PV[4]}" ''
+  show pooled evaluations "$(count "$ROOT"/runs/pooled/gates/validation/tr-*/ev-*/COMPLETE) gate, $(count "${PV[5]}"/tr-*/ev-*/COMPLETE) study" ''
+  while IFS= read -r unit; do
+    id=$(last_job "$unit"); state=$(job_state "$id")
+    [[ "$state" == COMPLETED ]] || show pooled "${unit#pooled.}" '' "job $id $state"
+  done < <(units_like pooled.train.; units_like pooled.validate.)
 }
 
 run_file() { # prefix -> the one run file it names (Oncotype campaign A-D, or the target campaign T)
@@ -910,6 +963,7 @@ do_status() {
   show pooled_feat mricore "$([[ -f "$f" ]] && echo "$(rows "$f") studies, $(feat_failed "$f") failed" || echo missing)" "$(jobline pooled.feat.mricore)"
   f=$F_RADIOMICS
   show pooled_feat radiomics "$([[ -f "$f" ]] && echo "$(rows "$f") studies, $(feat_failed "$f") failed" || echo missing)" "$(jobline pooled.feat.merge)"
+  pooled_status
   while IFS= read -r unit; do show extcheck "${unit#extcheck.}" '' "$(jobline "$unit")"; done < <(units_like extcheck.)
   show summary external "$([[ -f "$C_SUMMARY/external_evaluations.csv" ]] && echo 'external_evaluations.csv present' || echo 'no external table yet')" "$(jobline final.summarize)"
 }

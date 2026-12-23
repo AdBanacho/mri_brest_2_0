@@ -568,6 +568,36 @@ Open limits:
 * By hand: Table 5, graphical abstract, final case choice, and checklist page numbers.
 * `private/case_key_DO_NOT_PUBLISH.csv` maps case codes to patient ids. It is git-ignored and must not be submitted.
 
+## 4w. Pooled campaign and submission guard, P7 (executed 2026-12-23, local PC, synthetic data and fake Slurm only)
+
+`configs/pooled/` holds 46 run files in four tiers (gates, primary, secondary, optional), the gate tool `gates.py`,
+the guard `guard.sh` and `submit.sh`. `pipeline.sh` gets a `pooled` stage. Except for the gate runs, nothing is
+submitted while the analysis plan is a draft or a required gate is missing or failed. TCGA runs also need
+`POOLED_FINAL=1`.
+
+Verified:
+
+* 272 targeted Python tests passed, 1 skipped: run files, gates, reporting, protocol, phases, identities and
+  controller parity.
+* Bash with fake Slurm: `test_pipeline.sh` 19, `test_pooled_campaign.sh` 6, `test_prepare_mama_mia.sh` 7.
+* Synthetic CPU runs of P01, P03, S03 and G01 at reduced size.
+
+Two bugs in earlier tasks were fixed:
+
+* Nothing wrote a MAMA-MIA `cohort.csv` containing ISPY2, so the pooled runs could not have loaded it.
+  `pooled-phases` now writes it.
+* ER+ and PR+ were listed as tests on ISPY2, which records neither. They are now left out (45 secondary tests in
+  paper B, 52 in paper A).
+
+Open limits:
+
+* Not verified: any Helios job, real images, published MedicalNet, SAM or MRI-CORE weights, GPU memory, run time, and
+  the MedicalNet licence page.
+* The GPU hours are estimates: 166 for gates, primary and secondary, plus 35–70 for segmentation and embeddings, and
+  about 1,196 more for the optional tier. The full pre-specified list does not fit the approved budget.
+* Undecided: the budget cut, the G-R3 rule, the five outer seeds, and the I-SPY2 treatment-arm baseline (not
+  implemented).
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

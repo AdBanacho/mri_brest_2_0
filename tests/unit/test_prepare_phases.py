@@ -206,13 +206,19 @@ def test_pooled_phases_command_writes_records_audit_and_summary(tmp_path):
             "--mama_table", str(mama / "info.csv"), "--mama_image_root", str(mama / "nifti"),
             "--tcga_cohort", str(tcga / "cohort.csv"), "--tcga_study_table", str(tcga / "tables" / "tcga_study_table.csv"),
             "--tcga_image_root", str(tcga / "nifti"), "--duke_metadata_file", str(tmp_path / "digest.csv"),
-            "--duke_image_root", str(duke_root)]
+            "--duke_image_root", str(duke_root), "--mama_cohort", str(mama / "cohort.csv")]
     assert prepare_cli.main(argv) == 0                                     # registered in python -m mribreast.prepare
     records = pd.read_csv(out / "phase_records.csv", dtype=str, keep_default_na=False)
     assert list(records.columns) == list(phases.RECORD_COLUMNS)
     assert records.groupby("source").size().to_dict() == {"duke": 2, "mama_mia": 4, "tcga_breast": 1}
     assert not records["patient_id"].str.startswith("DUKE_").any()
     assert set(records["image_root"]) == {str(mama / "nifti"), str(tcga / "nifti"), str(duke_root)}
+    # the pooled MAMA-MIA cohort holds I-SPY2 as well, never Duke, with the study ids of the phase records
+    from mribreast.data.external import ExternalCohortSource
+    cohort = pd.read_csv(mama / "cohort.csv", dtype=str, keep_default_na=False)
+    assert set(cohort["collection"]) == {"ISPY1", "ISPY2", "NACT"}
+    assert set(cohort["study_id"]) == set(records.loc[records["source"] == "mama_mia", "study_id"])
+    assert len(ExternalCohortSource(mama / "cohort.csv").load({"phase_count": 2}).frame) == len(cohort)
     tcga_row = records.set_index("source").loc["tcga_breast"]
     assert tcga_row["time_series"] == "a|b|c" and tcga_row["early_rule"] == "window"
     audit = pd.read_csv(out / "phase_audit.csv", dtype=str, keep_default_na=False)

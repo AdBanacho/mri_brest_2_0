@@ -93,6 +93,7 @@ assert_eq "$(arg_value --out_dir "$call")" "$TMP/work/pooled"
 assert_eq "$(arg_values --sources 3 "$call")" 'mama_mia tcga_breast duke'
 assert_eq "$(arg_value --mama_study_table "$call")" "$OUT_ROOT/converted/study_table.csv"
 assert_eq "$(arg_value --mama_table "$call")" "$OUT_ROOT/raw/clinical_and_imaging_info.xlsx" 'Duke fallback times'
+assert_eq "$(arg_value --mama_cohort "$call")" "$OUT_ROOT/converted/cohort.csv" 'pooled MAMA-MIA cohort'
 assert_eq "$(arg_value --tcga_cohort "$call")" "$TMP/ext/tcga breast/cohort.csv"
 assert_eq "$(arg_value --duke_metadata_file "$call")" "$DATA/digest.xlsx"
 assert_eq "$(arg_value --duke_image_root "$call")" "$DATA/nifti"

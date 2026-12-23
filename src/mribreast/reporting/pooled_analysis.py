@@ -25,8 +25,10 @@ SUBTYPE_TARGET = "subtype4_hr"
 RECEPTOR_TARGETS = ("tn_hr", "hr_pos", "her2_pos", "er_pos", "pr_pos")
 TARGET_NAMES = {"pcr_pooled": "pCR", STRICT_TARGET: "pCR, strict (ypT0 ypN0)", "tn_hr": "Triple-negative", "hr_pos": "HR+",
                 "her2_pos": "HER2+", "er_pos": "ER+", "pr_pos": "PR+", "grade3": "Grade 3", SUBTYPE_TARGET: "Subtype (4 classes)"}
+#: collections that never record a target, so no test on them is pre-specified
+NO_LABELS = {"er_pos": ("ISPY2",), "pr_pos": ("ISPY2",)}
 #: image models compared with R2 (plan section 4, "Both", item 2); the other R2 initialisation is added at run time
-COMPARATORS = ("R1", "R1-mt", "R2-seg", "R3", "R1-juno", "R2-2D", "RAD")
+COMPARATORS = ("R1", "R1-mt", "R2-seg", "R3", "R2-2D", "RAD")
 #: Saha 2018 (Br J Cancer, doi:10.1038/s41416-018-0185-8), Duke hold-out of 461 patients: AUC (95% CI) as verified in
 #: docs/research/lit-receptor-subtype-grade.md. Literature values, shown next to ours, never tested against.
 SAHA_2018 = {"tn_hr": (0.654, 0.589, 0.720), "er_pos": (0.649, 0.591, 0.705), "pr_pos": (0.622, 0.569, 0.674),
@@ -83,7 +85,8 @@ def pre_specified(study: str, other_init: str = "R2-pre|R2-scratch") -> list[Tes
         add("primary", "R2", None, (PRIMARY_GROUP,), role="primary")
         add("other collections", "R2", None, others)
         for t in RECEPTOR_TARGETS[1:]:
-            add("other targets", "R2", None, tgt=t)
+            # "where available" (plan section 3): I-SPY2 records HR but neither ER nor PR
+            add("other targets", "R2", None, [g for g in GROUPS if g not in NO_LABELS.get(t, ())], tgt=t)
         add("grade", "R2", None, ("DUKE",), tgt="grade3", scheme="internal:DUKE")
         add("added to age", "AGE+R2", "AGE")
     for m in (*COMPARATORS, other_init):
@@ -129,10 +132,6 @@ class Analysis:
     def cell(self, model: str, target: str, held_out: str, scheme: str = "loco", variant: Iterable[str] = ()) -> Cell:
         if "|" in model:
             raise Missing("the primary R2 run is needed to tell which initialisation is the comparator")
-        if model == "R1-juno":
-            hits = self.book.candidates(model, target, scheme, variant)
-            if not hits:
-                raise Missing("Juno features are not implemented (licence and pretraining data to be checked first)")
         return self.book.cell(model, target, held_out, scheme, variant)
 
     def in_subtype(self, frame: pd.DataFrame, subtype: str | None) -> pd.DataFrame:

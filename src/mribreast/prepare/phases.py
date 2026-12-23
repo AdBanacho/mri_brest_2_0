@@ -408,6 +408,25 @@ def _need(path: str | os.PathLike | None, what: str) -> Path:
     return Path(path)
 
 
+def write_mama_cohort(path: str | os.PathLike, info: pd.DataFrame, study_table: pd.DataFrame,
+                      study_table_file: str | os.PathLike, mask_manifest: str | os.PathLike | None) -> dict[str, Any]:
+    """``cohort.csv`` + ``cohort_audit.csv`` of the pooled MAMA-MIA conversion (``mama_mia_cohort_file``).
+
+    Same harmonised columns as ``external-cohort`` but for ISPY1, ISPY2 **and** NACT and with the study ids of this
+    conversion, i.e. those of the phase records and the unified masks (the external stage converts ISPY1/NACT only)."""
+    from mribreast.prepare.external import build_mama_cohort, write_csv_atomic
+
+    audit_file = Path(study_table_file).parent / "convert_audit.csv"
+    cohort, audit, _ = build_mama_cohort(
+        info, study_table, _read_csv(audit_file) if audit_file.is_file() else None,
+        _read_csv(mask_manifest) if mask_manifest and Path(mask_manifest).is_file() else None,
+        ("ISPY1", "ISPY2", "NACT"))
+    path = Path(path)
+    write_csv_atomic(cohort, path)
+    write_csv_atomic(audit, path.with_name(f"{path.stem}_audit.csv"))
+    return {"file": str(path), "patients": {str(k): int(v) for k, v in cohort["collection"].value_counts().items()}}
+
+
 def build(args: argparse.Namespace) -> dict[str, Any]:
     from mribreast.artifacts.core import write_json_atomic, write_text_atomic
     from mribreast.prepare import mama_mia
@@ -424,6 +443,9 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         parts.append(mama_mia_records(study_table, mama_info, args.mama_image_root or ""))
         inputs.update(mama_study_table=str(args.mama_study_table), mama_table=str(args.mama_table),
                       mama_image_root=str(args.mama_image_root or ""), mama_mask_manifest=str(args.mama_mask_manifest or ""))
+        if args.mama_cohort:
+            inputs["mama_cohort"] = write_mama_cohort(args.mama_cohort, mama_info, study_table, args.mama_study_table,
+                                                      args.mama_mask_manifest)
     if "tcga_breast" in sources:
         cohort = _read_csv(_need(args.tcga_cohort, "--tcga_cohort"))
         study = _read_csv(args.tcga_study_table) if args.tcga_study_table and Path(args.tcga_study_table).is_file() else None
@@ -464,6 +486,7 @@ def add_parser(sub) -> None:
     p.add_argument("--mama_table", help="MAMA-MIA clinical/imaging table (acquisition_times, view); also Duke times")
     p.add_argument("--mama_image_root", help="mama-mia-convert nifti/ (recorded in the image_root column)")
     p.add_argument("--mama_mask_manifest", help="mama-mia-convert mask_manifest.csv (recorded in the summary)")
+    p.add_argument("--mama_cohort", help="also write the harmonised cohort.csv of ISPY1/ISPY2/NACT to this path")
     p.add_argument("--tcga_cohort", help="<external_root>/tcga_breast/cohort.csv")
     p.add_argument("--tcga_study_table", help="<external_root>/tcga_breast/tables/tcga_study_table.csv (phase times)")
     p.add_argument("--tcga_image_root", help="<external_root>/tcga_breast/nifti")

@@ -92,6 +92,33 @@ def test_thresholds_and_metrics_use_the_ensemble(tmp_path):
     frame = make_fake_cohort(40).frame.set_index(STUDY_ID).loc[fold[STUDY_ID]].reset_index()
     predictor = trainer.load(tmp_path / "ckpt" / out.parent.name / "fold_1" / "image", 1)
     np.testing.assert_allclose(fold["prob_1"], predictor.predict_proba(frame)[:, 1], atol=1e-12)
+    # outer predictions of every member: their mean is the reported probability of the same patient
+    members = pd.read_csv(out / "predictions_members.csv")
+    outer = pd.read_csv(out / "predictions_validation.csv").set_index(["fold", STUDY_ID])["prob_1"]
+    assert set(members["branch"]) == {"image"} and sorted(set(members["seed"])) == member_seeds(42, 2)
+    mean = members.groupby(["fold", STUDY_ID])["probability_raw"].mean()
+    np.testing.assert_allclose(mean.sort_index(), outer.sort_index(), atol=1e-12)
+
+
+def test_fused_members_average_to_the_reported_fusion(tmp_path):
+    frame = make_pooled_frame(seed=2)
+    rng = np.random.default_rng(1)
+    frame["signal"] = frame[LABEL] + rng.normal(0, 1, len(frame))
+    frame["other"] = frame[LABEL] + rng.normal(0, 1, len(frame))
+    cohort = CohortTable(frame=frame, continuous_columns=[], categorical_columns=[], audit=pd.DataFrame(),
+                         label=label_definition("oncotype_binary_18", 1))
+    trainers = {"image": EnsembleTrainer(SeededTrainer("image", "signal", noise=1.0), 3),
+                "tabular": FakeTrainer("tabular", "other")}
+    cfg = {**make_cfg("validate", fusion_alpha_selection="inner", recalibration="platt", report_unit="patient",
+                      selection_split="separate"), "split_scheme": "leave_collection_out"}
+    kw = dict(checkpoint_root=tmp_path / "c", input_fingerprints={})
+    run_training(cfg, cohort, trainers, **kw)
+    out = run_validation(cfg, cohort, trainers, validation_root=tmp_path / "v", **kw)
+    key = ["branch", PATIENT_ID]
+    mean = pd.read_csv(out / "predictions_members.csv").groupby(key)["probability_raw"].mean()
+    outer = pd.read_csv(out / "predictions_validation.csv").set_index(key)["probability_raw"]
+    assert set(mean.index.get_level_values(0)) == {"image", "fusion"}
+    np.testing.assert_allclose(mean, outer.loc[mean.index], atol=1e-9)
 
 
 # ------------------------------------------------------------------------------------------------- alpha

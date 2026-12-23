@@ -23,7 +23,8 @@ mkdir -p "$P/src/mribreast/config" "$P/configs"
 cp "$ROOT"/pipeline.sh "$ROOT"/run_experiment.sh "$ROOT"/run_experiment.slurm "$ROOT"/prepare_external.slurm \
   "$ROOT"/segment_mri_core.slurm "$ROOT"/run_mricore_embed.slurm "$ROOT"/prepare_mama_mia.slurm \
   "$ROOT"/pooled_features.slurm "$P/"
-cp -r "$ROOT/configs/campaign" "$ROOT/configs/datasets" "$ROOT/configs/targets" "$P/configs/"
+cp -r "$ROOT/configs/campaign" "$ROOT/configs/datasets" "$ROOT/configs/targets" "$ROOT/configs/pooled" "$P/configs/"
+mkdir -p "$P/docs/article"; printf '# Analysis plan: DRAFT\n' > "$P/docs/article/analysis-plan-pooled.md"
 cp "$ROOT/configs/duke_2d_mri_core_mask.conf" "$P/configs/"
 cp "$ROOT/src/mribreast/config/fields.tsv" "$P/src/mribreast/config/"
 grep -rl "$HELIOS_SCRATCH" "$P" | while IFS= read -r f; do sed -i "s#$HELIOS_SCRATCH#$SCR#g" "$f"; done
@@ -39,7 +40,8 @@ export TARGETS_RUNS='T01 T03'           # one tabular run + the image run (skipp
 export FAKE_SQUEUE_ACTIVE=$TMP/active FAKE_SACCT_STATES=$TMP/sacct
 unset SYNAPSE COMPUTE_INTERNET EXTERNAL_ROOT STATE_DIR ACCOUNT PARTITION SUBSET DATASET STAGE FROM_STAGE TMUX STY \
   FULL_COHORT_IMAGES POOLED_ROOT MAMA_ROOT POOLED_DUKE_FULL SELECTION AFTER \
-  POOLED_FEATURES_ROOT RADIOMICS_SHARDS PHASE_RULE || true
+  POOLED_FEATURES_ROOT RADIOMICS_SHARDS PHASE_RULE POOLED_TIERS POOLED_RUNS POOLED_FINAL MEDICALNET_WEIGHTS \
+  POOLED_GATE_DECISION POOLED_ACCEPT_GS_INCOMPLETE || true
 : > "$FAKE_SQUEUE_ACTIVE"; : > "$FAKE_SACCT_STATES"
 
 nsub() { cat "$FAKE_SBATCH_LOG.count" 2>/dev/null || echo 0; }
@@ -56,7 +58,7 @@ DUKE_BOOKS=(Clinical_and_Other_Features.xlsx Duke-Breast-Cancer-MRI_v2_20220609-
 
 # --------------------------------------------------------------------------------------------- plan: nothing changes
 out=$(bash "$PIPE" plan)
-assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features extcheck ' 'stage order'
+assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features pooled extcheck ' 'stage order'
 assert_contains "$out" 'T01_tabular_clinical'
 assert_contains "$out" 'T03_image_reference: skipped (needs the full-cohort Duke images'
 assert_contains "$out" 'mama_mia: skipped: $SYNAPSE is not set'
@@ -74,12 +76,13 @@ assert_contains "$out" 'external_cohort_file'
 assert_contains "$out" 'afterany:@campaign.validate.B01_models'
 assert_contains "$out" 'tcga_breast: after cohort job @ext.tcga_breast.cohort'
 assert_contains "$out" 'SKIPPED: MAMA-MIA images need $SYNAPSE'
+assert_contains "$out" 'WAITING: gate G-S not evaluated'
 assert_contains "$out" 'Nothing was changed.'
 [[ "$(nsub)" == 0 && "$(py_calls)" == 0 ]] || die 'plan submitted or ran Python'
 [[ ! -e "$SCR" && ! -e "$P/data" && ! -e "$REPO" ]] || die 'plan wrote files'
 expect_fail_msg 'BLOCKED' bash "$PIPE" submit
 [[ "$(nsub)" == 0 && "$(py_calls)" == 0 && ! -e "$SCR" ]] || die 'a blocked submit started something'
-pass 'plan: 12 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
+pass 'plan: 13 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
 
 expect_fail_msg 'unknown command' bash "$PIPE" go
 expect_fail_msg '--from and --only cannot be combined' bash "$PIPE" plan --from duke --only env
@@ -87,7 +90,7 @@ expect_fail_msg "unknown stage 'train'" bash "$PIPE" plan --only train
 expect_fail_msg "unknown dataset 'ispy1'" bash "$PIPE" plan --datasets ispy1
 expect_fail_msg 'COMPUTE_INTERNET must be 0 or 1' env COMPUTE_INTERNET=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --from campaign)
-assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data pooled_seg pooled_features extcheck ' '--from campaign'
+assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data pooled_seg pooled_features pooled extcheck ' '--from campaign'
 expect_fail_msg 'POOLED_DUKE_FULL must be 0 or 1' env POOLED_DUKE_FULL=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --only env,extcheck)
 assert_eq "$(stage_headers "$out")" 'env extcheck ' '--only'
@@ -279,7 +282,11 @@ assert_eq "$(nsub)/$(py_calls)" "$before/0" 'queued pooled jobs are reused'
 mkdir -p "$MAMA/converted" "$POOL"; echo 'patient_id' > "$MAMA/converted/study_table.csv"
 printf 'patient_id,study_id\nP1,S1\nP2,S2\n' > "$POOL/phase_records.csv"
 out=$(bash "$PIPE" submit --only pooled_data)
+assert_contains "$out" 'cohort.csv is missing (records of an older version)'   # ISPY2 rows the study needs
+echo 'patient_id' > "$MAMA/converted/cohort.csv"
+out=$(bash "$PIPE" submit --only pooled_data)
 assert_contains "$out" "done: $POOL/phase_records.csv"
+before=$(nsub)
 rm "$POOL/phase_records.csv"
 out=$(POOLED_DUKE_FULL=0 bash "$PIPE" submit --only pooled_data)   # MAMA-MIA converted: no token needed
 assert_contains "$out" 'mama_mia: done'
@@ -399,5 +406,48 @@ assert_contains "$out" 'mricore: BLOCKED: MRI-CORE checkpoint missing'
 assert_eq "$(($(nsub) - before))" 2 'radiomics does not need the checkpoint'
 mv "$TMP/ckpt" "$REPO/pretrained_weights/mri_foundation.pth"
 pass 'pooled_features: a missing MRI-CORE checkpoint blocks only the embeddings'
+
+# --------------------------------------------------------------------------------------------- pooled (P7)
+GATES=$P/runs/pooled/gates
+: > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+mv "$SEGR/evaluation/gate_g_s.json" "$TMP/gs.json"
+out=$(bash "$PIPE" submit --only pooled)
+assert_contains "$out" 'WAITING: gate G-S not evaluated'
+assert_eq "$(nsub)" "$before" 'nothing without the segmentation gate'
+mv "$TMP/gs.json" "$SEGR/evaluation/gate_g_s.json"
+echo "$(job_of pooled.seg.predict)" > "$FAKE_SQUEUE_ACTIVE"
+assert_contains "$(bash "$PIPE" submit --only pooled)" 'WAITING: phase records or lesion masks are still being made'
+: > "$FAKE_SQUEUE_ACTIVE"
+out=$(bash "$PIPE" plan --only pooled)
+assert_contains "$out" 'would submit train'
+assert_eq "$(nsub)" "$before" 'plan submits nothing'
+out=$(bash "$PIPE" submit --only pooled)              # G01 only: G02 needs the MedicalNet file
+assert_contains "$out" 'WAITING: missing'
+assert_contains "$out" 'WAITING: gate G-init not decided'
+assert_eq "$(($(nsub) - before))" 2 'G01 train + validate'
+g01=$(job_of pooled.train.G01_R2-scratch__init)
+assert_eq "$(dep_of "$(job_of pooled.validate.G01_R2-scratch__init)")" "afterok:$g01" 'gate validation after its training'
+cut -f3 "$JOBS" > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+sed -i "/^$(job_of pooled.seg.predict)\$/d; /^$(job_of pooled.phases)\$/d" "$FAKE_SQUEUE_ACTIVE"
+mkdir -p "$SCR/weights/medicalnet"; touch "$SCR/weights/medicalnet/resnet_18_23dataset.pth"
+out=$(bash "$PIPE" submit --only pooled)
+grep -Eq 'G01_R2-scratch__init +queued' <<< "$out" || die 'a queued gate run was not reused'
+assert_eq "$(($(nsub) - before))" 2 'only G02 is new'
+pass 'pooled: waits for G-S and the masks, submits gate runs only, reuses queued ones'
+
+mkdir -p "$GATES"
+printf '{\n  "g_init": "done",\n  "r2_init": "scratch",\n  "g_hr": "pass",\n  "g_r3": "pending"\n}\n' > "$GATES/decision.json"
+: > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+out=$(POOLED_RUNS=P01 bash "$PIPE" submit --only pooled)
+assert_contains "$out" 'WAITING: the analysis plan is a draft'
+assert_eq "$(nsub)" "$before" 'no study run on a draft plan'
+printf '# Analysis plan\n\nFixed on 2027-01-05, before any pooled result was seen.\n' > "$P/docs/article/analysis-plan-pooled.md"
+out=$(POOLED_RUNS=P01 bash "$PIPE" submit --only pooled)
+assert_eq "$(($(nsub) - before))" 2 'P01 train + validate'
+[[ -n "$(job_of pooled.train.P01_R2__pcr)" ]] || die 'P01 not recorded'
+out=$(bash "$PIPE" status)
+assert_contains "$out" 'G-init done (scratch), G-HR pass, G-R3 pending'
+assert_contains "$out" 'fixed'
+pass 'pooled: study runs only with the gates passed and a fixed plan; status rows'
 
 printf 'All %d pipeline checks passed\n' "$PASSED"

@@ -169,7 +169,7 @@ written, reason given); `manual`. No number is estimated for an absent run.
 | Table 3 | Primary and secondary comparisons | the same; Saha 2018 next to our Duke CV (descriptive) |
 | Table 4 | HR×HER2 strata | TCGA and Duke grade 3 |
 | Table 5 | manual; goes to the supplement for Radiology: AI | manual |
-| S1–S8 | models, pooling, partitions, segmentation, site probe and vendor groups, sensitivity and seeds, data sets, model details | the same |
+| S1–S8 | models, pooling, partitions, segmentation, site probe and vendor groups, sensitivity and seeds (S6_seeds: repeated outer procedure; S6_members: ensemble members, from `predictions_members.csv`), data sets, model details | the same |
 | S9 | – | Oncotype negative result, campaign v2 only; v1 is refused |
 
 **How runs are found.** Only complete evaluations with `cohort_profile=pooled` and `report_unit=patient` count. The model id

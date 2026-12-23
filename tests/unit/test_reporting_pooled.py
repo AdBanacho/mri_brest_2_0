@@ -45,6 +45,22 @@ def small(tmp_path):
     return World(tmp_path, scale=0.4)
 
 
+def test_member_spread_is_reported_apart_from_the_outer_seeds(small, tmp_path):
+    path = small.run("tn_hr", "R2", "AGE", platt=True)
+    preds = pd.read_csv(path / "predictions_validation.csv")
+    image = preds[preds["branch"] == "image"]
+    rng = np.random.default_rng(0)
+    pd.concat([image[["fold", "branch", "patient_id", "study_id", "label"]].assign(
+        seed=s, probability_raw=np.clip(image["probability_raw"] + rng.normal(0, 0.1, len(image)), 0.01, 0.99))
+        for s in (42, 10049, 20056)]).to_csv(path / "predictions_members.csv", index=False)
+    out = tmp_path / "out"
+    study_main(argv(small, "receptor", out, *DRAFT))
+    table = pd.read_csv(next(out.rglob("S6_members*.csv")))
+    assert len(table) == 3 and set(table["Members"].astype(int)) == {3}
+    slot = _slots(out).loc["S6"]
+    assert slot["status"] == "incomplete" and "1 of 5 pre-specified seeds" in slot["reasons"]
+
+
 # ------------------------------------------------------------------------------------------------- slots
 def test_every_slot_is_produced_with_source_data(full):
     study, _, out = full
@@ -52,10 +68,10 @@ def test_every_slot_is_produced_with_source_data(full):
     wanted = ["fig1", "fig2", "fig3", "fig4", "fig5", "fig6", "table1", "table2", "table3", "table4", "table5",
               *(f"S{k}" for k in range(1, 9))] + (["S9"] if study == "receptor" else [])
     assert list(slots.index) == wanted
-    done = {"fig1", "fig2", "fig3", "fig4", "fig5", "table1", "table2", "table3", "table4", "S2", "S3", "S4", "S7"}
+    done = {"fig1", "fig2", "fig3", "fig4", "fig5", "table1", "table2", "table3", "table4", "S1", "S2", "S3", "S4", "S7"}
     assert set(slots.index[slots["status"] == "done"]) == done | ({"S6"} if study == "receptor" else set()), slots["reasons"].to_dict()
     # what cannot exist yet says why
-    assert "Juno" in slots.loc["S1", "reasons"] and "hardware" in slots.loc["S8", "reasons"]
+    assert "hardware" in slots.loc["S8", "reasons"]
     assert "--render_images" in slots.loc["fig6", "reasons"] and slots.loc["table5", "status"] == "manual"
     if study == "pcr":
         assert "treatment arm" in slots.loc["S6", "reasons"]
@@ -145,7 +161,8 @@ def test_report_text_follows_the_journal(full):
     journal = journals.JOURNALS["radiology-ai" if study == "pcr" else "eur-radiol"]
     assert all(f"**{h}**" in text for h in journal.abstract_headings)
     assert ("## Summary statement" in text) == (study == "pcr")
-    assert "3 collections" in text and "k − 2 = 1" in text and "(provisional)" in text
+    assert "3 collections" in text and "k − 2 = 1" in text
+    assert "(provisional)" not in text and not _numbers(out)["q_provisional"]       # every pre-specified run is there
     assert "@@" not in text and "nan" not in text.lower().replace("finance", "")
 
 
@@ -176,6 +193,7 @@ def test_missing_inputs_leave_pending_slots_without_numbers(small, tmp_path):
     assert "random_effects" not in _numbers(out)
     report = (out / "paper_report.md").read_text(encoding="utf-8")
     assert "Primary result on I-SPY2: [pending]" in report
+    assert _numbers(out)["q_provisional"]
 
 
 def test_partial_table_is_marked(small, tmp_path):
@@ -368,3 +386,12 @@ def test_grad_cam_points_at_the_evidence():
     assert grad_cam(net, x, "main", 0).max() == 0
     with pytest.raises(TypeError):
         grad_cam(torch.nn.Linear(2, 2), x, "main")
+
+
+def test_er_and_pr_are_not_prespecified_on_ispy2():
+    """I-SPY2 has no ER/PR labels: such a test could never run and would keep every q value provisional."""
+    from mribreast.reporting.pooled_analysis import pre_specified
+
+    groups = {t: {x.held_out for x in pre_specified("receptor") if x.target == t} for t in ("er_pos", "pr_pos", "hr_pos")}
+    assert groups["er_pos"] == groups["pr_pos"] == {"DUKE", "UCSF_SAGITTAL"}
+    assert groups["hr_pos"] == {"DUKE", "ISPY2", "UCSF_SAGITTAL"}

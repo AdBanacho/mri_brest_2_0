@@ -28,7 +28,7 @@
 #   phases     pooled-phases -> $POOLED_ROOT/{phase_records.csv,phase_audit.csv,phase_summary.json}: time-based
 #              pre/early/late selection (index fallback recorded) for PHASE_SOURCES (default mama_mia tcga_breast
 #              duke): MAMA-MIA converted studies, TCGA cohort ($TCGA_ROOT), Duke full cohort (METADATA + IMAGE_ROOT
-#              sidecars). No token needed.
+#              sidecars). No token needed. Also writes $OUT_ROOT/converted/cohort.csv (ISPY1/ISPY2/NACT).
 # Internet: login nodes reach synapse.org; compute-node internet access is UNVERIFIED, so run STAGE=fetch
 # with `bash` on a login node (downloads are I/O bound; ~94 GB for all images) unless a test job shows
 # that compute nodes can reach repo-prod.prod.sagebase.org.
@@ -130,7 +130,8 @@ if [[ "$STAGE" == phases ]]; then
   for source in "${phase_sources[@]}"; do
     case "$source" in
       mama_mia) inputs+=(--mama_study_table "$OUT_ROOT/converted/study_table.csv" --mama_image_root "$OUT_ROOT/converted/nifti"
-                         --mama_mask_manifest "$OUT_ROOT/converted/mask_manifest.csv") ;;
+                         --mama_mask_manifest "$OUT_ROOT/converted/mask_manifest.csv"
+                         --mama_cohort "$OUT_ROOT/converted/cohort.csv") ;;
       tcga_breast) inputs+=(--tcga_cohort "$TCGA_ROOT/cohort.csv" --tcga_study_table "$TCGA_ROOT/tables/tcga_study_table.csv"
                             --tcga_image_root "$TCGA_ROOT/nifti") ;;
       duke) inputs+=(--duke_metadata_file "$METADATA" --duke_image_root "$IMAGE_ROOT") ;;

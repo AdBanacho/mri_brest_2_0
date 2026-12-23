@@ -213,7 +213,7 @@ recalibrated values).
 <validation_root>/<train_id>/<eval_id>/
   evaluation_manifest.json  validation_config.json  validation_metrics.csv  validation_summary.csv
   decision_thresholds.json  threshold_calibration_metrics.csv
-  predictions_calibration.csv  predictions_validation.csv  branch_comparison.csv
+  predictions_calibration.csv  predictions_validation.csv  [predictions_members.csv]  branch_comparison.csv
   confusion_matrices.json  roc_<branch>.png  confusion_<branch>.png  validation_report.md  COMPLETE
   recalibration_parameters.csv (only recalibration=platt)
 <validation_root>/<train_id>/ext-<dataset>-<hash8>/          (external check, docs/protocol.md §9)

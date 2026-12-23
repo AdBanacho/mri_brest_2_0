@@ -30,6 +30,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 | `pooled_data` | pooled cohort images (P2, section "Pooled cohort images" below): MAMA-MIA ISPY1/ISPY2/NACT fetch -> `prepare_mama_mia.slurm STAGE=convert`; Duke full cohort (`SELECTION=configs/datasets/duke_full.selection.csv` through `prepare_external.slurm`); then `prepare_mama_mia.slurm STAGE=phases` -> `<POOLED_ROOT>/phase_records.csv` | MAMA-MIA fetch: login node (`$SYNAPSE`); Duke download as `duke`; convert + phases: CPU jobs | TCGA cohort job, Oncotype Duke convert (`afterany`) | `<POOLED_ROOT>/phase_records.csv` exists. Waits (starts nothing) without a TCGA cohort, or without `$SYNAPSE` while MAMA-MIA is not converted |
 | `pooled_seg` | pooled lesion segmentation S0-S3 (P3, section "Pooled lesion segmentation" below): `segment_mri_core.slurm STAGE=train` (items job + 5-task fold array) -> `STAGE=eval` -> `STAGE=predict` (+ unified manifest) | GPU jobs (items: 16 CPUs) | phase-records job (`afterok`); eval after train (`afterok`); predict after train (`afterok`) and eval (`afterany`) | `<POOLED_SEG_ROOT>/unified/COMPLETE` exists. Waits without phase records or their queued job, or (no queued job) without the MAMA-MIA mask manifest + expert masks; blocked without the MRI-CORE checkpoint |
 | `pooled_features` | per-study features from the unified masks (P5, section "Pooled features" below): `pooled_features.slurm STAGE=mricore` (embeddings) and `STAGE=radiomics` (array + assembly) | GPU job; CPU array + CPU job | phase-records job (`afterok`), segmentation prediction job (`afterany`) | each table on its own: `<POOLED_FEATURES_ROOT>/mricore/mricore_pooled.csv`, `<POOLED_FEATURES_ROOT>/radiomics/radiomics_pooled.csv`. Waits without the unified mask manifest or phase records unless their job is queued; a missing MRI-CORE checkpoint blocks only the embeddings |
+| `pooled` | the pooled pCR + receptor study (P7, `configs/pooled/README.md`; section "Pooled study" below): `configs/pooled/submit.sh`, tiers `POOLED_TIERS` (default `gates,primary`): train -> validate per run file, no ranking summary | GPU jobs; CPU work for the frozen-feature and radiomics models | nothing is chained: inputs and gates must exist when it is submitted, so re-run `submit` | per run: a complete evaluation for every training row. Per run WAITING/BLOCKED with the reason while a gate, an input or the analysis plan is open |
 | `extcheck` | `validate --external_cohort_file` for `--runs` (default: `EXTCHECK_RUNS` in the campaign `base.conf`, the paper's B1 + B11; without it `B01_models:mri_model=densenet121`), then a final summarize with the external table | GPU jobs | that run's Duke validation + cohort jobs (`afterany`) | a `COMPLETE` `ext-<ds>-*` evaluation of that run exists |
 
 * **Resume.** Every stage is skipped from its outputs. Job ids are recorded in `$STATE_DIR/jobs.tsv` (default
@@ -39,7 +40,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 * **Options:** `--datasets duke,ispy2,tcga_breast,mama_mia` (Duke is always prepared), `--runs B01:mri_model=densenet121,...`
   (run-file prefix + `key=value` fixes), `--campaign DIR`, `--dry-run` (= `plan`). Settings (environment):
   `EXTERNAL_ROOT`, `STATE_DIR`, `COMPUTE_INTERNET`, `ACCOUNT`/`PARTITION` (CPU jobs of `prepare_external.slurm`),
-  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1), `POOLED_FEATURES_ROOT` (default `<POOLED_ROOT>/features`), `RADIOMICS_SHARDS` (default 20). Paths, GPU accounts
+  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1), `POOLED_FEATURES_ROOT` (default `<POOLED_ROOT>/features`), `RADIOMICS_SHARDS` (default 20), `POOLED_TIERS`, `POOLED_RUNS`, `POOLED_FINAL`, `MEDICALNET_WEIGHTS` (stage `pooled`). Paths, GPU accounts
   and resources come from `configs/campaign/base.conf` and the existing scripts.
 * **Order.** `external` runs after `campaign` so that, with login-node downloads, the GPU work is queued before the
   external downloads start.
@@ -427,7 +428,9 @@ POOLED_DUKE_FULL=0 bash pipeline.sh submit --only pooled_data   # Duke: only the
   early_rule, late_rule` (time rule), `index_phases, index_series` (index fallback, the pre-specified sensitivity
   analysis), `rules_agree, rule_version`. `phase_audit.csv` lists every candidate study (`included|excluded` + reason);
   `phase_summary.json` holds aggregates only (rule use, time status, agreement and median times per collection) and
-  the input paths (incl. the MAMA-MIA mask manifest). A patient key may occur in one image source only (the job fails
+  the input paths (incl. the MAMA-MIA mask manifest). The same job writes `<MAMA_ROOT>/converted/cohort.csv` (ISPY1, ISPY2
+  and NACT with the study ids of the records): the `mama_mia_cohort_file` of the pooled runs. The external stage's own
+  `mama_mia/cohort.csv` holds no I-SPY2 patients and is not used for them. A patient key may occur in one image source only (the job fails
   otherwise). The rule itself: `docs/imaging.md` section 9b.
 * Overridable in `prepare_mama_mia.slurm`: `IMAGE_COLLECTIONS POOLED_ROOT TCGA_ROOT PHASE_SOURCES` (besides the
   existing settings); `pipeline.sh` passes absolute paths derived from `base.conf` `SCRATCH` and `EXTERNAL_ROOT`.
@@ -485,6 +488,31 @@ STAGE=radiomics PHASE_RULE=index bash pooled_features.slurm submit # sensitivity
   compiler and package-index access on the node and is **not verified on Helios**. Try it first with
   `STAGE=radiomics RADIOMICS_SHARDS=1 bash pooled_features.slurm submit -- --limit 3`.
 * Resources are estimates. Logs: `<SCRATCH>/slurm/pooled_features_<stage>-<jobid>.out`.
+
+## Pooled study (`pipeline.sh` stage `pooled`, P7; added 2026-12-23; fake-Slurm and synthetic CPU runs only, not run on Helios)
+
+Runs, fixed settings, naming, gates and budget: `configs/pooled/README.md`.
+
+```bash
+bash configs/pooled/submit.sh --list                         # every run: tier, trainings, estimated GPU hours
+bash pipeline.sh plan --only pooled                          # what would start, and why the rest waits
+bash pipeline.sh submit --only pooled                        # tiers gates + primary
+POOLED_TIERS=secondary bash pipeline.sh submit --only pooled # explicit: another tier
+POOLED_RUNS=F01 POOLED_FINAL=1 bash pipeline.sh submit --only pooled   # last step: final model on TCGA
+bash pipeline.sh status                                      # gate decision, plan state, evaluations, unfinished jobs
+```
+
+Order on Helios: `pooled_seg` (gate G-S) -> submit (G01, G02) -> submit again: `gates.py` writes
+`runs/pooled/gates/decision.json` on the login node (standard library Python, seconds) -> fill in, fix and commit the
+analysis plan -> submit again (primary) -> `POOLED_TIERS=secondary` -> final models. Tables and figures:
+`python -m mribreast.reporting.paper --study pcr|receptor` (`docs/article/figures-and-tables.md`, "Pooled papers").
+
+* The guard (`configs/pooled/guard.sh`) is checked by `submit.sh` and again when the controller reads the run file, so
+  `run_experiment.sh --train --config configs/pooled/P01_R2__pcr.conf` by hand is refused too. It is checked at
+  submission: a job already queued is not stopped by a later change of the plan.
+* Roots: `$SCRATCH/pooled_v1/...` and `runs/pooled/{validation,summary}`; gate runs `$SCRATCH/pooled_v1/gates/...` and
+  `runs/pooled/gates/`.
+* Must be put on Helios by hand: the MedicalNet weights (README) at `MEDICALNET_WEIGHTS`.
 
 ## Differences from the reference controller
 

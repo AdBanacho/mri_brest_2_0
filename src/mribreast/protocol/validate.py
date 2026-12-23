@@ -95,6 +95,28 @@ def _refuse(predictions: Mapping[str, np.ndarray], alpha: float) -> dict[str, np
 
 
 RECALIBRATION_FILE = "recalibration_parameters.csv"
+MEMBERS_FILE = "predictions_members.csv"
+
+
+def _member_rows(fold: int, image: Any, frame: pd.DataFrame, kept: pd.DataFrame, predictions: Mapping[str, np.ndarray],
+                 alpha: float, unit: str, positive: int) -> list[pd.DataFrame]:
+    """Outer predictions of every member of an image seed ensemble (as trained, not recalibrated), so that the spread
+    over training seeds can be reported without more trainings. ``fusion`` uses the weight of the ensemble. Uses the
+    probabilities of the predict call just made on ``frame``; nothing is selected or tuned on them."""
+    members = getattr(image, "last_member_probabilities", None)
+    if members is None:
+        return []
+    keep = frame[STUDY_ID].astype(str).isin(set(kept[STUDY_ID].astype(str))).to_numpy()
+    out = []
+    for seed, p in zip(image.seeds, members):
+        probs = {"image": p[keep]}
+        if "tabular" in predictions:
+            probs["fusion"] = fuse_probabilities(probs["image"], predictions["tabular"], alpha)
+        units, values = _units(kept, probs, unit)
+        out += [pd.DataFrame({"fold": fold, "seed": int(seed), "branch": b, PATIENT_ID: units[PATIENT_ID],
+                              STUDY_ID: units[STUDY_ID], LABEL: units[LABEL], "probability_raw": v[:, positive]})
+                for b, v in values.items()]
+    return out
 
 
 def _with_raw(rows: pd.DataFrame, raw: np.ndarray | None, reported: np.ndarray, positive: int) -> pd.DataFrame:
@@ -193,6 +215,7 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
     threshold_tables: list[pd.DataFrame] = []
     calibration_preds: list[pd.DataFrame] = []
     validation_preds: list[pd.DataFrame] = []
+    member_preds: list[pd.DataFrame] = []
     thresholds_json: dict[str, dict[str, float | None]] = {}
     pooled: dict[str, dict[str, list[np.ndarray]]] = {b: {"labels": [], "probs": [], "decisions": []}
                                                       for b in eval_branches}
@@ -226,6 +249,9 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
                                       "rows": len(cal_units)}
             cal_probs = _units(thr_kept, _refuse(thr_pred, chosen), unit)[1]
             ev_pred = _refuse(ev_pred, chosen)
+        if num_classes == 2 and "image" in predictors:
+            member_preds += _member_rows(fold, predictors["image"], eval_frame, ev_kept, ev_pred,
+                                         alpha_folds[str(fold)]["alpha"] if alpha_inner else alpha, unit, positive)
         ev_units, ev_probs = _units(ev_kept, ev_pred, unit)
         cal_labels = cal_units[LABEL].to_numpy(dtype=np.int64)
         ev_labels = ev_units[LABEL].to_numpy(dtype=np.int64)
@@ -372,6 +398,8 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
                           _csv(pd.concat(threshold_tables, ignore_index=True)))
         write_text_atomic(staging / "predictions_calibration.csv", _csv(pd.concat(calibration_preds, ignore_index=True)))
         write_text_atomic(staging / "predictions_validation.csv", _csv(pd.concat(validation_preds, ignore_index=True)))
+        if member_preds:
+            write_text_atomic(staging / MEMBERS_FILE, _csv(pd.concat(member_preds, ignore_index=True)))
         if recalibrate:
             write_text_atomic(staging / RECALIBRATION_FILE, _csv(recalibration_params))
         write_text_atomic(staging / "branch_comparison.csv", _csv(comparison))

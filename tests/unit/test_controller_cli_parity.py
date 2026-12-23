@@ -25,7 +25,9 @@ pytestmark = [pytest.mark.bash, pytest.mark.skipif(BASH is None, reason="bash (>
 
 CONTROLLER = ROOT / "run_experiment.slurm"
 CONFIGS = [ROOT / "experiment.conf", *sorted((ROOT / "configs").glob("*.conf")),
-           *sorted((ROOT / "configs" / "targets").glob("T*.conf"))]   # multi-target campaign
+           *sorted((ROOT / "configs" / "targets").glob("T*.conf")),   # multi-target campaign
+           *(ROOT / "configs" / "pooled" / f"{name}.conf" for name in   # one per model kind; all: test_pooled_configs.py
+             ("G02_R2-pre__init", "P01_R2__pcr", "P03_R1__targets", "P08_R1-mt__tn", "O23_R3__pcr"))]
 STAGES = ("prepare", "train", "validate", "summarize")
 
 

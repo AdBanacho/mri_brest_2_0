@@ -916,6 +916,37 @@ class Paper:
                          "raw_values": "; ".join(f"{s}:{a:.4f}" for s, a, _ in values)})
         self.table(slot, "S6_seeds", rows, f"Spread over the seeds of the outer procedure ({MODEL_NAMES[model]})",
                    ["Folds are fixed by collection; the seed changes the inner splits and the initialisation."])
+        rows = []
+        for g in GROUPS:
+            try:
+                cell = self.an.cell(model, self.target, g)
+            except Missing:
+                continue
+            aucs = self.member_aucs(cell)
+            if len(aucs) < 2:
+                continue
+            slot.cite(cell.source)
+            values = np.array(list(aucs.values()))
+            rows.append({"Held-out collection": GROUP_NAMES[g], "Members": len(values),
+                         "AUC, ensemble (reported model)": _num(self.an.metrics(cell)["auc"]),
+                         "AUC of one member, mean (SD)": f"{_num(values.mean())} ({_num(values.std(ddof=1), 3)})",
+                         "AUC of one member, range": f"{_num(values.min())}–{_num(values.max())}",
+                         "raw_values": "; ".join(f"{s}:{a:.4f}" for s, a in aucs.items())})
+        self.table(slot, "S6_members", rows, f"Spread over the training seeds inside the ensemble ({MODEL_NAMES[model]})",
+                   ["Same inner splits for every member: initialisation, sampling and augmentation vary, the inner split "
+                    "does not. Not the same as repeating the outer procedure with other seeds."])
+
+    @staticmethod
+    def member_aucs(cell: Any) -> dict[int, float]:
+        """AUC of every ensemble member on one held-out collection (empty without ``predictions_members.csv``)."""
+        path = cell.run.path / "predictions_members.csv"
+        if not path.is_file():
+            return {}
+        rows = pd.read_csv(path, dtype={"patient_id": str})
+        rows = rows[(rows["branch"] == cell.branch) & rows["patient_id"].isin(set(cell.frame["patient_id"]))]
+        y = cell.frame.set_index("patient_id")["y"]
+        return {int(s): float(stats.delong_ci(y[part["patient_id"]].to_numpy(), part["probability_raw"].to_numpy())[0])
+                for s, part in rows.groupby("seed")}
 
     def s8(self, slot: Slot) -> None:
         runs = {}
