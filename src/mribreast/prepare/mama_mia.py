@@ -957,21 +957,10 @@ def box_metrics(mask_lo, mask_hi, box_lo, box_hi) -> dict[str, float]:
 
 
 def series_reversed_from_sidecar(path: str | os.PathLike) -> bool | None:
-    """From our converter sidecar (``files`` in ascending slice position): is DICOM file 1 the highest slice?"""
-    try:
-        with open(path, encoding="utf-8") as handle:
-            files = json.load(handle).get("files", [])
-    except (OSError, ValueError):
-        return None
-    numbers = []
-    for name in files:
-        match = re.search(r"(\d+)-(\d+)\.dcm$", Path(str(name)).name)
-        if not match:
-            return None
-        numbers.append(int(match.group(2)))
-    if len(numbers) < 2:
-        return None
-    return numbers[0] > numbers[-1]
+    """From our converter sidecar: is slice 1 the highest slice? ``None`` when the order is missing or unclear."""
+    from mribreast.imaging.annotations import sidecar_slice_order
+
+    return {"ascending": False, "descending": True}.get(sidecar_slice_order(path))
 
 
 def _fit_in_plane(lo, hi, shape, reference) -> tuple[np.ndarray, np.ndarray, str]:

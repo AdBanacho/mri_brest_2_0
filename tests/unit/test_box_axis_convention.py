@@ -242,3 +242,49 @@ def test_x08_rerunning_the_conversion_restores_a_missing_sidecar(tmp_path):
     row = d2n.convert_series(tmp_path / "dl" / series, series, tmp_path / "nifti")
     assert row["status"] == "skipped_existing" and sidecar.is_file()
     assert series_slice_order(tmp_path / "nifti", series) == "descending"
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_x09_tcia_file_names_without_slice_numbers(tmp_path, descending):
+    """TCIA serves ``00000001.dcm`` ... in an order unrelated to the slices: InstanceNumber gives the order."""
+    series, study = generate_uid(), generate_uid()
+    source = tmp_path / "dl" / series
+    _write_duke_series(source, series, study, rows=(0, 0), cols=(0, 0), file_numbers=set(), descending=descending)
+    shuffled = np.random.default_rng(3).permutation(M)
+    for new, old in enumerate(sorted(source.glob("*.dcm"))):
+        old.rename(source / f"{shuffled[new] + 1:08d}.dcm")
+    d2n.convert_series(source, series, tmp_path / "nifti")
+    assert series_slice_order(tmp_path / "nifti", series) == ("descending" if descending else "ascending")
+    assert _status(tmp_path, series, study, (1, 2, 1, 2, 1, 2)) == "eligible"
+
+
+@pytest.mark.parametrize("files, instances, expected", [
+    (["00000002.dcm", "00000001.dcm"], [1, 2], "ascending"),
+    (["1-002.dcm", "1-001.dcm"], None, "descending"),              # sidecar of an older converter
+    (["1-002.dcm", "1-001.dcm"], [1, 2], "unordered"),             # names and headers disagree
+    (["a.dcm", "b.dcm", "c.dcm"], [1, 3, 2], "unordered"),
+    (["a.dcm", "b.dcm"], [1, 1], "unordered"),
+    (["1-001.dcm", "1-002.dcm"], [None, None], "unordered"),
+    (["a.dcm", "b.dcm", "c.dcm"], [1, 2], "unordered"),
+    (["a.dcm", "b.dcm"], None, "unordered"),
+    ([], [], "unordered"),
+])
+def test_x10_unclear_slice_numbers_are_refused(tmp_path, files, instances, expected):
+    import json
+
+    side = tmp_path / d2n.SIDE_CAR_DIR / "u.json"
+    side.parent.mkdir()
+    side.write_text(json.dumps({"files": files, **({} if instances is None else {"instance_numbers": instances})}))
+    assert series_slice_order(tmp_path, "u") == expected
+
+
+def test_x11_sidecar_without_instance_numbers_is_rebuilt(tmp_path):
+    import json
+
+    series, _ = _one_series(tmp_path, descending=True)
+    side = tmp_path / "nifti" / d2n.SIDE_CAR_DIR / f"{series}.json"
+    info = json.loads(side.read_text())
+    info.pop("instance_numbers")
+    side.write_text(json.dumps(info))
+    assert d2n.convert_series(tmp_path / "dl" / series, series, tmp_path / "nifti")["status"] == "skipped_existing"
+    assert json.loads(side.read_text())["instance_numbers"] == list(range(M, 0, -1))

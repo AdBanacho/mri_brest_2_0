@@ -6,10 +6,10 @@ half-open interval ``starts=(c0, r0, s0)``, ``ends=(c1+1, r1+1, s1+1)`` on the l
 boxes' ``convention`` (``box_convention``, docs/imaging.md section 4):
 
 * ``tcia`` (default since 2026-12-22): the data owner's convention. Rows, columns and slices are
-  **1-based** inclusive (slice = DICOM file number after the hyphen), so every axis moves by -1; a series
-  whose file 1 is its *highest* slice (our converter puts the lowest position first) is flipped:
-  ``Start = M - B + 1, End = M - A + 1`` (TCIA wiki). The file order comes from the converter sidecar
-  ``<image_root>/_conversion/<uid>.json`` (``files`` in ascending slice position). Measured on 291
+  **1-based** inclusive (slice = DICOM ``InstanceNumber``), so every axis moves by -1; a series
+  whose slice 1 is its *highest* slice (our converter puts the lowest position first) is flipped:
+  ``Start = M - B + 1, End = M - A + 1`` (TCIA wiki). The slice order comes from the converter
+  sidecar ``<image_root>/_conversion/<uid>.json`` (:func:`sidecar_slice_order`). Measured on 291
   MAMA-MIA expert masks: median 3D IoU 0.86 with this rule, 28/291 series need the flip.
 * ``legacy``: the reference pipeline's reading (0-based, never flipped), kept to reproduce v1 runs.
 
@@ -49,28 +49,40 @@ class AnnotationBoxes(dict):
         self.convention = convention
 
 
-def series_slice_order(image_root: str | os.PathLike, uid: str) -> str:
-    """``ascending`` (file 1 = lowest slice), ``descending`` (file 1 = highest), ``missing`` (no sidecar /
-    unreadable) or ``unordered`` (file numbers not monotonic in slice position, or not ``<n>-<k>.dcm``)."""
-    path = Path(image_root) / SIDECAR_DIR / f"{uid}.json"
-    try:
-        files = json.loads(path.read_text(encoding="utf-8")).get("files") or []
-    except (OSError, ValueError):
-        return "missing"
-    numbers = []
-    for name in files:
-        match = _FILE_NUMBER.search(Path(str(name)).name)
-        if not match:
-            return "unordered"
-        numbers.append(int(match.group(2)))
-    if len(numbers) < 2:
-        return "unordered"
+def _direction(numbers: Sequence[int]) -> str:
     steps = np.diff(numbers)
-    if (steps > 0).all():
+    if len(steps) and (steps > 0).all():
         return "ascending"
-    if (steps < 0).all():
+    if len(steps) and (steps < 0).all():
         return "descending"
     return "unordered"
+
+
+def sidecar_slice_order(path: str | os.PathLike) -> str:
+    """Slice order from one converter sidecar, whose lists are in ascending slice position.
+
+    ``ascending`` (slice 1 = lowest position), ``descending`` (slice 1 = highest), ``missing`` (no sidecar /
+    unreadable) or ``unordered``. The DICOM ``instance_numbers`` decide: TCIA now serves files as ``00000001.dcm``
+    in an order unrelated to the slices. ``<n>-<k>.dcm`` names (older downloads) are used when the sidecar has no
+    instance numbers, and must agree with them when both exist."""
+    try:
+        info = json.loads(Path(path).read_text(encoding="utf-8"))
+        files, instances = info.get("files") or [], info.get("instance_numbers")
+    except (OSError, ValueError, AttributeError):
+        return "missing"
+    matches = [_FILE_NUMBER.search(Path(str(name)).name) for name in files]
+    named = _direction([int(m.group(2)) for m in matches]) if matches and all(matches) else None
+    if instances is None:
+        return named or "unordered"
+    if len(instances) != len(files) or any(type(v) is not int for v in instances):
+        return "unordered"
+    order = _direction(instances)
+    return order if named in (None, order) else "unordered"
+
+
+def series_slice_order(image_root: str | os.PathLike, uid: str) -> str:
+    """:func:`sidecar_slice_order` of ``<image_root>/_conversion/<uid>.json``."""
+    return sidecar_slice_order(Path(image_root) / SIDECAR_DIR / f"{uid}.json")
 
 
 def to_array_box(box: Box, convention: str, slice_count: int, descending: bool = False) -> Box:
@@ -133,7 +145,7 @@ def annotation_coverage(studies: pd.DataFrame, boxes: Mapping[str, Box], image_r
     ``incompatible_series_geometry`` (non-3D, shape or affine disagreement between
     series), ``out_of_volume_box`` (any series), ``unmatched_annotation``.
     New: ``missing_series_file`` (legacy raised while loading); with the ``tcia`` convention also
-    ``missing_slice_order`` (no converter sidecar), ``unknown_slice_order`` (file numbers not monotonic)
+    ``missing_slice_order`` (no converter sidecar), ``unknown_slice_order`` (slice numbers not monotonic)
     and ``inconsistent_slice_order`` (the study's series disagree). Flipped series say so in ``detail``.
     """
     convention = convention or getattr(boxes, "convention", None)

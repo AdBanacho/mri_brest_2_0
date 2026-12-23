@@ -64,6 +64,7 @@ class SeriesGeometry:
     affine: list[list[float]]                   # voxel -> RAS mm
     orientation: str                            # nibabel axis codes, e.g. "LPS"
     files: list[str] = field(default_factory=list)   # sorted by slice position
+    instance_numbers: list[int | None] = field(default_factory=list)   # InstanceNumber, same order as files
     rescale: bool = False
     dtype: str = ""
     acquisition_time_s: float | None = None     # series start (s after midnight; phases.series_start_time)
@@ -166,12 +167,14 @@ def inspect_series(series_dir: str | os.PathLike, expected_uid: str, *, expected
     from mribreast.prepare.phases import series_start_time
 
     start, time_tag = series_start_time(headers)
+    instances = [getattr(headers[i][1], "InstanceNumber", None) for i in order]
     slopes = {float(getattr(ds, "RescaleSlope", 1) or 1) for _, ds in headers}
     intercepts = {float(getattr(ds, "RescaleIntercept", 0) or 0) for _, ds in headers}
     return SeriesGeometry(
         series_uid=str(expected_uid), study_uid=study_uid, patient_id=str(getattr(first, "PatientID", "")),
         shape=(cols, rows, len(files)), spacing=(float(pixel_spacing[1]), float(pixel_spacing[0]), step),
         affine=ras.tolist(), orientation="".join(nib.aff2axcodes(ras)), files=files,
+        instance_numbers=[None if v is None else int(v) for v in instances],
         rescale=slopes != {1.0} or intercepts != {0.0}, acquisition_time_s=start, time_source=time_tag)
 
 
@@ -204,7 +207,7 @@ def _volume_sitk(series_dir: Path, geometry: SeriesGeometry) -> np.ndarray:
 
 
 def _write_sidecar(sidecar: Path, geometry, backend: str, reconstructed: bool = False) -> None:
-    """``_conversion/<uid>.json``: geometry + ``files`` in ascending slice position (atomic)."""
+    """``_conversion/<uid>.json``: geometry + ``files`` and ``instance_numbers`` in ascending slice position (atomic)."""
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     info = asdict(geometry)
     info["files"] = [Path(f).name for f in info["files"]]
@@ -217,9 +220,10 @@ def _write_sidecar(sidecar: Path, geometry, backend: str, reconstructed: bool = 
 
 
 def _sidecar_complete(sidecar: Path) -> bool:
-    """Sidecar present and written by a converter that records ``acquisition_time_s`` (the value may be null)."""
+    """Sidecar present and written by a converter that records ``acquisition_time_s`` (the value may be null) and
+    ``instance_numbers`` (the slice order of annotation boxes)."""
     try:
-        return "acquisition_time_s" in json.loads(sidecar.read_text(encoding="utf-8"))
+        return {"acquisition_time_s", "instance_numbers"} <= set(json.loads(sidecar.read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return False
 
@@ -308,10 +312,7 @@ def verify_series(series_dir: str | os.PathLike, expected_uid: str, output_root:
         raise VerificationError(f"{target}: affine differs from the DICOM geometry")
     if stored.shape != volume.shape or not np.array_equal(stored, volume):
         raise VerificationError(f"{target}: voxels differ from the DICOM series")
-    # the only header value the box-order audit needs beyond the sidecar (docs/research/audit_box_slice_order.py)
-    instances = [getattr(_require_pydicom().dcmread(f, stop_before_pixels=True, specific_tags=["InstanceNumber"]),
-                         "InstanceNumber", None) for f in geometry.files]
-    info["instance_numbers"] = [None if v is None else int(v) for v in instances]
+    info["instance_numbers"] = geometry.instance_numbers      # must survive the deletion of the DICOM
     info["verified_bytes"] = target.stat().st_size
     tmp = sidecar.with_name(f".{sidecar.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")

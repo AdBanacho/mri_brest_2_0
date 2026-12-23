@@ -139,9 +139,8 @@ map to array axes `(0, 1, 2)`; stored half-open as `((c0,r0,s0),(c1+1,r1+1,s1+1)
 * If no fit study is eligible, `fit` raises (legacy behaviour).
 * **Open assumption (requires checking on real data):** the workbook names no
   series UID, origin or orientation. The column/row/slice → axis mapping and the
-  slice numbering have not been checked visually against real DICOM/NIfTI
-  overlays (no reference series in this environment). Until verified, treat
-  results with boxes as provisional; shape/affine checks cannot prove it.
+  slice numbering were checked on overlays of six real series on 2026-12-23 (below); the full cohort
+  has not been checked after the new conversion. Until then, treat results with boxes as provisional.
 * **Box convention: fixed 2026-12-22 (`box_convention`, default `tcia`).** The TCIA collection wiki
   (https://wiki.cancerimagingarchive.net/x/IQNdC, quoted in `tests/unit/test_box_axis_convention.py`) says:
   values are start/end **row**, **column**, **slice**; the slice number is the number after the hyphen in the
@@ -159,13 +158,28 @@ map to array axes `(0, 1, 2)`; stored half-open as `((c0,r0,s0),(c1+1,r1+1,s1+1)
   all 773,126 rows and every series is numbered 1..N.
 
   **What `tcia` does** (`imaging/annotations.py`, the single place where workbook numbers become array indices,
-  `annotation_coverage`): subtract 1 on every axis; read the series' file order from the converter sidecar
-  `<image_root>/_conversion/<uid>.json` (`files` in ascending slice position) and flip the slice range when
-  file 1 is the highest slice. New coverage statuses: `missing_slice_order` (no sidecar),
-  `unknown_slice_order` (file numbers not monotonic), `inconsistent_slice_order` (the study's series disagree);
+  `annotation_coverage`): subtract 1 on every axis; read the series' slice order from the converter sidecar
+  `<image_root>/_conversion/<uid>.json` (`instance_numbers` in ascending slice position, since 2026-12-23) and flip
+  the slice range when slice 1 is the highest slice. New coverage statuses: `missing_slice_order` (no sidecar),
+  `unknown_slice_order` (slice numbers not monotonic, or contradicting `<n>-<k>.dcm` names), `inconsistent_slice_order` (the study's series disagree);
   flipped studies say `slice order descending: flipped` in `detail`. A workbook value 0 is `out_of_volume_box`.
   Boxes travel as `AnnotationBoxes` (a dict that carries its convention); a plain mapping without a convention
   is refused, so a copy can never fall back to the old reading silently.
+
+  **Slice order from `InstanceNumber` (2026-12-23).** TCIA now serves `00000001.dcm`, … in an order unrelated to the
+  slices, so the file-name rule used before gave `unknown_slice_order` for all six real series tried. `<n>-<k>.dcm`
+  names are still read from sidecars without instance numbers. Evidence, by enhancement (phase 1 − pre) inside the box
+  versus its surroundings on the earlier NIfTI: over 258 patients the flipped reading is higher in 223. In 40 random
+  patients `InstanceNumber` picks the higher reading in 39 (the other is a tie), 32/32 where the readings differ clearly;
+  32 of the 40 series are descending. **Independent check:** 291 Duke expert-mask boxes
+  (MedVision detection plan v1.2.1 of MAMA-MIA-Lite, SHA-256 of the zip `b8b09bdabaa87466aded25b4fe6d46291be707a53352145d673def378048e877`)
+  include 22 patients whose earlier NIfTI we hold. Placed by their published affine, those masks are **mirrored along the
+  slice axis** relative to our images: mirroring them gives more enhancement inside the mask in 20 of 22 (equal to two
+  decimals in the other two), and median 3D IoU 0.85 with the boxes read by `InstanceNumber`, against 0.07 as placed. Our own
+  affine was compared with `ImagePositionPatient` and the pixels of the first and last slice on six series and is right.
+  The "28/291 reversed" above therefore counts the mirrored grid and must not be used as the share of reversed series.
+  Whether the original Synapse masks and images are mirrored too, or only the Lite copy, has not been checked.
+  `map_duke_masks` (pooled segmentation) trusts that affine and would put such masks on the wrong slices.
 
   **Identity:** `box_convention` enters `train_id` only for runs that use boxes (`use_annotation_boxes` or
   `box_mode != none`) and only when it is not `legacy`. Runs without boxes keep their ids; every box run
@@ -185,6 +199,7 @@ map to array axes `(0, 1, 2)`; stored half-open as `((c0,r0,s0),(c1+1,r1+1,s1+1)
   | Slice = 1-based file number, ascending series | exact lesion (X02); legacy reading one slice off (X02b), absorbed by `box_margin` 0.1 (X03) |
   | Series whose file 1 is the highest slice | flipped, exact lesion (X04); legacy reading holds **no** lesion voxel (X04b) |
   | Sidecar file order, missing sidecar, value 0, mixed series order, sidecar restored by re-conversion | X05–X08 |
+  | TCIA names without slice numbers, unclear or contradicting numbers refused, older sidecar rebuilt | X09–X11 |
 
   Still open: the box check against our own Duke NIfTI on Helios (`STAGE=box-check prepare_mama_mia.slurm`) and
   `docs/research/audit_box_slice_order.py DOWNLOAD_ROOT Annotation_Boxes.xlsx` over all 922 patients (the
