@@ -90,7 +90,8 @@ From the MAMA-MIA table: Duke and ISPY2 are axial, ISPY1 and NACT are sagittal; 
    crop, so plane differences matter less.
 4. **Intensity**: per study, percentile scaling on the pre-contrast phase; enhancement maps (post − pre)/pre as
    additional channels. No ComBat or other harmonisation fitted on held-out collections.
-5. **Balanced sampling**: each training batch draws collections in equal proportion (weights recorded).
+5. **Balanced sampling**: training batches draw DUKE, ISPY2 and ISPY1+NACT in equal proportion (weights recorded; NACT merged
+   with ISPY1: user, 2026-12-23).
 6. **Confound documentation**: a collection classifier on the image representation (expected AUC ≈ 1) and every
    result also reported within collection and within HR×HER2 strata.
 
@@ -199,7 +200,7 @@ plane are **never** predictors.
 |---|---|
 | Inner split by `StratifiedGroupKFold` (§5) | `StratifiedKFold` over unique patients, stratified by collection × label. Patients still never cross roles; the strata are exact (`docs/protocol.md` §1.2) |
 | α chosen "in inner CV" (§4) | chosen on one inner holdout, the threshold patients. Only the penalty of the logistic regressions uses inner cross-validation |
-| Batches draw *collections* equally (§2.3) | `balanced_group`: DUKE, ISPY2, and ISPY1+NACT together |
+| Batches draw *collections* equally (§2.3) | `balanced_group`: DUKE, ISPY2, and ISPY1+NACT together (confirmed by the user, 2026-12-23) |
 | Late phase nearest 450–600 s (§2.3) | the same, but only among phases after the early one |
 | G-init, then G-HR (§8) | both read the runs G01 and G02. These use one head (`hr_pos`), one seed, and DUKE + UCSF-sagittal only |
 | G-R3: "trains stably" (§8) | five folds finished, loss finite and falling, mean AUC > 0.5 (a proposal) |

@@ -251,15 +251,14 @@ File: `docs/article/analysis-plan-pooled.md`. The guard reads its first five lin
    `Fixed on <YYYY-MM-DD>, before any pooled result was seen.` The word DRAFT must not remain in the first five lines.
 4. §2: replace the bracket `[to fill from configs/pooled/base.conf: ...]` with the backbone from G-init and the settings
    in `configs/pooled/README.md` ("Settings of R2 and why"). No `[to fill` may remain anywhere in the file.
-5. §2: remove the note that the late-phase rule "still needs the user's confirmation" once you have decided it.
-6. Commit it. The commit is the timestamp:
+5. Commit it. The commit is the timestamp:
 
 ```bash
 git add docs/article/analysis-plan-pooled.md
 git commit -m "Fix the pooled analysis plan"
 ```
 
-7. If you committed on another machine, pull on Helios while no job is queued. `bash pipeline.sh status` must then show
+6. If you committed on another machine, pull on Helios while no job is queued. `bash pipeline.sh status` must then show
    `plan  fixed`.
 
 After that, every change is a dated entry under *Amendments* in the plan.
@@ -270,8 +269,8 @@ After that, every change is a dated entry under *Amendments* in the plan.
 
 | # | Decision | Now in the code | Why it matters | Recommendation in the docs |
 |---|---|---|---|---|
-| 1 | **Late phase after the early one** | the late phase is chosen only among phases after the early phase | without it, a study with a late first post-contrast phase would use one phase as both early and late. The rule was added during implementation | confirm it and keep it in the plan (`docs/imaging.md` §9b) |
-| 2 | **Balanced batches: `balanced_group`** | DUKE, ISPY2 and ISPY1+NACT in equal parts | the design says "collections". With `balanced_collection`, the 64 NACT patients would repeat several times per epoch | none stated. `base.conf` uses `balanced_group`; if you keep it, say so in the plan |
+| 1 | **Late phase after the early one** (**decided 2026-12-23: yes**) | the late phase is chosen only among phases after the early phase | without it, a study with a late first post-contrast phase would use one phase as both early and late. The rule was added during implementation | done: in the plan (`docs/imaging.md` §9b) |
+| 2 | **Balanced batches: `balanced_group`** (**decided 2026-12-23: yes**) | DUKE, ISPY2 and ISPY1+NACT in equal parts | the design says "collections". With `balanced_collection`, the 64 NACT patients would repeat several times per epoch | done: in the plan |
 | 3 | **Intensity clipping for the MRI-CORE embeddings** | each phase is scaled with the pre-contrast percentiles and clipped to [0, 1] | strongly enhancing lesions can saturate in the early and late inputs of R1 and R1-mt. The alternative is `--intensity per_volume`, which removes the enhancement scale between phases. R2 is not affected: it clips at 4 | look at `early_clipped_fraction` on the first real run, then decide (`docs/segmentation-mri-core.md` §10) |
 | 4 | **Which optional runs to keep within 400 GPU-h** (pending task P7b) | the limit is decided (user, 2026-12-23): at most 400 GPU-h for the whole study, including segmentation, embeddings, gates and R3. Today the code trains one R2 per main target: gates + primary + secondary 166 GPU-h, segmentation and embeddings 35–70, optional tier about 1,196 more (all estimates) | the full plan does not fit, and analyses that stay undone must leave the plan. "One model, all targets" is approved: one trained R2 will be evaluated on all its heads. It is **not built yet**; P7b builds it and proposes the optional runs that fit | wait for P7b, measure G01, then choose before fixing the plan |
 | 5 | **Five outer seeds or ensemble members** | O25 and O26 repeat the whole procedure with four more seeds (240 GPU-h, estimate). Every evaluation already gives the spread of its five ensemble members | the plan (§4, "Both", item 6) asks for outer seeds. Members vary initialisation, sampling and augmentation, but not the inner split | members do not replace outer seeds (`configs/pooled/README.md`). If you drop O25/O26, change the plan text |
