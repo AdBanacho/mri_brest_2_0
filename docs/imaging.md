@@ -170,7 +170,7 @@ map to array axes `(0, 1, 2)`; stored half-open as `((c0,r0,s0),(c1+1,r1+1,s1+1)
   slices, so the file-name rule used before gave `unknown_slice_order` for all six real series tried. `<n>-<k>.dcm`
   names are still read from sidecars without instance numbers. Evidence, by enhancement (phase 1 − pre) inside the box
   versus its surroundings on the earlier NIfTI: over 258 patients the flipped reading is higher in 223. In 40 random
-  patients `InstanceNumber` picks the higher reading in 39 (the other is a tie), 32/32 where the readings differ clearly;
+  patients (of these 258) `InstanceNumber` picks the higher reading in 39 (the other is a tie), 32/32 where the readings differ clearly;
   32 of the 40 series are descending. **Independent check:** 291 Duke expert-mask boxes
   (MedVision detection plan v1.2.1 of MAMA-MIA-Lite, SHA-256 of the zip `b8b09bdabaa87466aded25b4fe6d46291be707a53352145d673def378048e877`)
   include 22 patients whose earlier NIfTI we hold. Placed by their published affine, those masks are **mirrored along the

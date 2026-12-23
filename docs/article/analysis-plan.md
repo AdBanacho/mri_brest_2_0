@@ -147,3 +147,12 @@ Format: date, what changed, why, and whether results had been seen.
   (Table S6, one row per target and branch, AUC with DeLong CI, positive/negative controls flagged), are never ranked
   against each other or against the Oncotype models, and none of them can replace the primary hypothesis. No
   multi-target result had been seen (nothing had been run).
+* **2026-12-24 — correction of the 2026-12-22 box entry: more series need the slice flip than stated there.** The "~10 %"
+  (28 of 291) was measured against expert masks that turned out to be mirrored along the slices relative to the original
+  scans. By the slice number in the DICOM headers, 32 of 40 Duke series are stored in descending order (one series each
+  of 40 patients, drawn at random from the 258 whose earlier NIfTI and boxes we hold, not from all 922).
+  The count for the full cohort is still open and will be reported. The slice order is now read from the DICOM
+  `InstanceNumber`, because the file names TCIA serves no longer carry it (`docs/imaging.md` §4). The v1 box-based runs,
+  including B1, were therefore affected much more often than that entry says. The box convention itself (`tcia`), B1, A1,
+  α, the comparison, the test, the bootstrap and the unit are unchanged. Reason: a geometry check on images, DICOM headers
+  and expert masks, without any model result. v1 results had been seen; no v2 result existed.

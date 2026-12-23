@@ -25,10 +25,11 @@ Panel b needs a real Duke case, which only exists where the images are (Helios s
       --predictions runs/campaign_v2/validation/<B1 train_id>/ev-a0.5-<hash>/predictions_validation.csv
 
 ``--workbook_box`` reads the workbook numbers exactly as the pipeline does (``box_convention=tcia``: 1-based on
-every axis, slice range flipped when the series' file 1 is its highest slice; ``imaging.annotations``). Without
+every axis, slice range flipped when the series' slice 1 (DICOM InstanceNumber) is its highest; ``imaging.annotations``). Without
 ``--image_root``/``--series_uid`` pass ``--slice_order ascending|descending``. ``--box C0 C1 R0 R1 S0 S1`` still
 takes 0-based inclusive *array* indices (axes 0, 1, 2) for a box that is already converted. Never pass workbook
-numbers to ``--box``: that is the v1 reading that mislocated about 10% of the boxes.
+numbers to ``--box``: that is the v1 reading, wrong in every descending series (32 of 40 randomly sampled series;
+replace the count in panel a with the full-cohort one after the new conversion, ``docs/imaging.md`` section 4).
 
 ``--predictions`` prints that patient's out-of-fold p_MRI, p_tabular, p_fused, threshold decision and true RS
 group under the case. Use the v2 reference evaluation; the v1 files (``runs/archive/oncotype_v1/validation/``,
@@ -128,7 +129,7 @@ def draw_pipeline(ax, n_patients=None):
     # preparation on the cluster (images only)
     _box(ax, x_prep, y_ext, w_prep, y_img + h_img - y_ext, "Preparation (HPC)",
          "DICOM → NIfTI per phase,\nslice order recorded\n\nDuke boxes read as\npublished: 1-based,\n"
-         "slice range flipped in\ndescending series (≈10%)\n\nexternal series\nreoriented to Duke axes\n\n"
+         "slice range flipped in\ndescending series\n(32 of 40 sampled)\n\nexternal series\nreoriented to Duke axes\n\n"
          "deterministic cache", MUTED, 0.07)
     # nested cross-validation frame (Duke only)
     top = y_tab + h_tab + 0.105
