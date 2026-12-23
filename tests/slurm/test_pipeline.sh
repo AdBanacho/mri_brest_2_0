@@ -137,7 +137,7 @@ assert_contains "$(cat "$cfg")" 'TRAIN[mri_model]=densenet121'
 assert_contains "$(cat "$SCR/pipeline/configs/warmup.conf")" 'MAX_JOBS=1'
 snap=$(grep -l -- '--validate' "$FAKE_SBATCH_LOG.job$ext" >/dev/null && sed -n '/^--snapshot$/{n;p;}' "$FAKE_SBATCH_LOG.job$ext")
 assert_contains "$(cat "$snap")" "[external_cohort_file]=\"$EXTR/ispy2/cohort.csv|$EXTR/tcga_breast/cohort.csv\""
-assert_contains "$(cat "$snap")" "[clinical_features_file]=\"$(native "$P/data/duke/Clinical_and_Other_Features.xlsx")\""
+assert_contains "$(cat "$snap")" "[clinical_features_file]=\"$(native "$(realpath -m -- "$P/data/duke/Clinical_and_Other_Features.xlsx")")\""   # snapshots resolve links
 assert_eq "$(sort -u "$FAKE_SBATCH_LOG.env")" 'SYNAPSE=unset' 'no token in any job environment'
 assert_eq "$(nsub)" 30 'jobs: duke 4, MRI-CORE 2, warm-up 1, campaign 7, targets 3, external 10, checks 2, summary 1'
 assert_contains "$out" 'mama_mia: SKIPPED'
@@ -213,6 +213,13 @@ pass '--only external --datasets ispy2 resubmits just that chain'
 # Duke with downloads on the login node (COMPUTE_INTERNET=0, the default)
 rm -rf "$P/data/duke/nifti"; mkdir -p "$P/data/duke/nifti"
 expect_fail_msg 'is not a link to' bash "$PIPE" submit --only duke
+assert_contains "$(cat "$TMP/failure.out")" 'do not delete it'
+rm -rf "$P/data/duke/nifti"; mkdir -p "$TMP/old store"; touch "$TMP/old store/1.nii.gz"
+if ln -s "$TMP/old store" "$P/data/duke/nifti" 2>/dev/null && [[ -L "$P/data/duke/nifti" ]]; then   # Git Bash may copy instead
+  expect_fail_msg "rm '$P/data/duke/nifti'" bash "$PIPE" submit --only duke      # names the link ...
+  assert_not_contains "$(cat "$TMP/failure.out")" "rm '$TMP/old store"           # ... never its target
+  [[ -f "$TMP/old store/1.nii.gz" ]] || die 'old image store changed'
+fi
 rm -rf "$P/data/duke/nifti" "$EXTR/duke/nifti"; touch "$EXTR/duke/download_list.csv"   # (on Linux the report sat behind the link)
 reset_py; before=$(nsub)
 out=$(bash "$PIPE" submit --only duke)
@@ -221,6 +228,12 @@ assert_eq "$(($(nsub) - before))" 1 'only the conversion is queued'
 assert_contains "$(cat "$FAKE_SBATCH_LOG.job$(job_of duke.convert)")" 'STAGE=convert'
 assert_contains "$out" 'NOTE: downloads run on this login node'
 pass 'Duke: an unmanaged data/duke/nifti is refused; COMPUTE_INTERNET=0 downloads on the login node, then queues convert'
+if [[ -L "$P/data/duke/nifti" ]]; then   # the job stopped before its report existed: the pipeline's own link is accepted
+  : > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+  out=$(bash "$PIPE" submit --only duke) || die "resume refused its own link: $out"
+  assert_eq "$(($(nsub) - before))" 1 'the conversion is queued again'
+fi
+pass 'Duke: an interrupted download or conversion resumes through the existing link'
 
 # --------------------------------------------------------------------------------------------- MAMA-MIA and the token
 reset_py; before=$(nsub)
@@ -321,7 +334,7 @@ assert_eq "$(dep_of "$seval")" "afterok:$strain" 'evaluation after the folds'
 assert_eq "$(dep_of "$spred")" "afterok:$strain,afterany:$seval" 'prediction after the folds and the evaluation'
 assert_contains "$(cat "$FAKE_SBATCH_LOG.job$strain")" '--array=0-4'
 assert_contains "$(cat "$FAKE_SBATCH_LOG.job$spred")" "SEG_ROOT=$SEGR"
-assert_contains "$(cat "$FAKE_SBATCH_LOG.job$spred")" "BOXES=$P/data/duke/Annotation_Boxes.xlsx"
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$spred")" "BOXES=$(realpath -m -- "$P/data/duke/Annotation_Boxes.xlsx")"   # links resolved at submission
 assert_eq "$(awk '$0 == "--stage" {getline; print; exit}' "$FAKE_SBATCH_LOG.job$seval")" eval 'evaluation job stage'
 pass 'pooled_seg: waits for phase records; items -> fold array -> evaluation -> prediction + unified manifest'
 

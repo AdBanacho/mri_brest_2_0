@@ -128,7 +128,8 @@ fi
 # ------------------------------------------------------------------------------------------------ campaign values
 [[ -f "$campaign/base.conf" && -f "$campaign/submit.sh" ]] || fail "--campaign $campaign lacks base.conf/submit.sh"
 CAMPAIGN_DIR=$(cd -- "$campaign" && pwd)
-abs_from() { if [[ -z "$2" || "$2" == /* || "$2" =~ ^[A-Za-z]:[/\\] ]]; then printf '%s' "$2"; else realpath -m -- "$1/$2"; fi; }
+# -s: never resolve links. data/duke/* are links, and the duke stage must see (and name) the link, not its target.
+abs_from() { if [[ -z "$2" || "$2" == /* || "$2" =~ ^[A-Za-z]:[/\\] ]]; then printf '%s' "$2"; else realpath -ms -- "$1/$2"; fi; }
 # base.conf is the single source of the campaign's paths (sourced in a subshell, as the controller does).
 mapfile -t CV < <(
   set +u; cd -- "$CAMPAIGN_DIR"
@@ -380,16 +381,21 @@ stage_fetch() {
 
 stage_duke() {
   header "duke: Duke images (select -> check -> download -> convert; restores _conversion sidecars)"
-  local report=$C_IMAGE_ROOT/_conversion/conversion_report.csv id
+  local report=$C_IMAGE_ROOT/_conversion/conversion_report.csv id advice
   if [[ -f "$report" && $FORCE == false ]]; then say "done: $report"; return 0; fi
   id=$(queued duke.convert)
   if [[ -n "$id" ]]; then say "queued: convert job $id"; DEP_DUKE=afterany:$id; return 0; fi
   if [[ -e "$C_IMAGE_ROOT" || -L "$C_IMAGE_ROOT" ]]; then
-    [[ -L "$C_IMAGE_ROOT" && "$(readlink -f -- "$C_IMAGE_ROOT")" == "$(readlink -f -- "$DUKE_NIFTI")" ]] ||
+    [[ -L "$C_IMAGE_ROOT" && "$(realpath -m -- "$C_IMAGE_ROOT")" == "$(realpath -m -- "$DUKE_NIFTI")" ]] || {
+      if [[ -L "$C_IMAGE_ROOT" ]]; then advice="It is a link to $(readlink -- "$C_IMAGE_ROOT"). Remove only the link, never its target:
+    rm '$C_IMAGE_ROOT'      (no -r, no trailing slash)"
+      else advice="It is a real directory: move it aside (mv), do not delete it."; fi
       fail "$C_IMAGE_ROOT exists but is not a link to $DUKE_NIFTI and has no $report.
-  The campaign needs converter sidecars (box_convention=tcia, docs/imaging.md section 4). Either remove it
-  (rm $C_IMAGE_ROOT) so the pipeline converts Duke into $DUKE_NIFTI and links it, or re-run the conversion
-  for that tree by hand (docs/imaging.md section 4) and re-run pipeline.sh."
+  The campaign needs converter sidecars (box_convention=tcia, docs/imaging.md section 4).
+  $advice
+  Then re-run pipeline.sh: it converts Duke into $DUKE_NIFTI and links it here.
+  Do not add sidecars to the old images: their slice order is not verified against the DICOM headers."
+    }
   elif is_dry; then say "would link $C_IMAGE_ROOT -> $DUKE_NIFTI"
   else mkdir -p -- "$DUKE_NIFTI" "$(dirname -- "$C_IMAGE_ROOT")"; ln -s -- "$DUKE_NIFTI" "$C_IMAGE_ROOT"; say "linked $C_IMAGE_ROOT -> $DUKE_NIFTI"; fi
   local from=select s
