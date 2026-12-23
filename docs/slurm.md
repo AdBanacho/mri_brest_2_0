@@ -29,6 +29,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 | `external` | `prepare_external.slurm` per dataset -> `cohort.csv` | download as `duke`; MAMA-MIA download always on the login node | fetch | `<EXTERNAL_ROOT>/<ds>/cohort.csv` exists |
 | `pooled_data` | pooled cohort images (P2, section "Pooled cohort images" below): MAMA-MIA ISPY1/ISPY2/NACT fetch -> `prepare_mama_mia.slurm STAGE=convert`; Duke full cohort (`SELECTION=configs/datasets/duke_full.selection.csv` through `prepare_external.slurm`); then `prepare_mama_mia.slurm STAGE=phases` -> `<POOLED_ROOT>/phase_records.csv` | MAMA-MIA fetch: login node (`$SYNAPSE`); Duke download as `duke`; convert + phases: CPU jobs | TCGA cohort job, Oncotype Duke convert (`afterany`) | `<POOLED_ROOT>/phase_records.csv` exists. Waits (starts nothing) without a TCGA cohort, or without `$SYNAPSE` while MAMA-MIA is not converted |
 | `pooled_seg` | pooled lesion segmentation S0-S3 (P3, section "Pooled lesion segmentation" below): `segment_mri_core.slurm STAGE=train` (items job + 5-task fold array) -> `STAGE=eval` -> `STAGE=predict` (+ unified manifest) | GPU jobs (items: 16 CPUs) | phase-records job (`afterok`); eval after train (`afterok`); predict after train (`afterok`) and eval (`afterany`) | `<POOLED_SEG_ROOT>/unified/COMPLETE` exists. Waits without phase records or their queued job, or (no queued job) without the MAMA-MIA mask manifest + expert masks; blocked without the MRI-CORE checkpoint |
+| `pooled_features` | per-study features from the unified masks (P5, section "Pooled features" below): `pooled_features.slurm STAGE=mricore` (embeddings) and `STAGE=radiomics` (array + assembly) | GPU job; CPU array + CPU job | phase-records job (`afterok`), segmentation prediction job (`afterany`) | each table on its own: `<POOLED_FEATURES_ROOT>/mricore/mricore_pooled.csv`, `<POOLED_FEATURES_ROOT>/radiomics/radiomics_pooled.csv`. Waits without the unified mask manifest or phase records unless their job is queued; a missing MRI-CORE checkpoint blocks only the embeddings |
 | `extcheck` | `validate --external_cohort_file` for `--runs` (default: `EXTCHECK_RUNS` in the campaign `base.conf`, the paper's B1 + B11; without it `B01_models:mri_model=densenet121`), then a final summarize with the external table | GPU jobs | that run's Duke validation + cohort jobs (`afterany`) | a `COMPLETE` `ext-<ds>-*` evaluation of that run exists |
 
 * **Resume.** Every stage is skipped from its outputs. Job ids are recorded in `$STATE_DIR/jobs.tsv` (default
@@ -38,7 +39,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 * **Options:** `--datasets duke,ispy2,tcga_breast,mama_mia` (Duke is always prepared), `--runs B01:mri_model=densenet121,...`
   (run-file prefix + `key=value` fixes), `--campaign DIR`, `--dry-run` (= `plan`). Settings (environment):
   `EXTERNAL_ROOT`, `STATE_DIR`, `COMPUTE_INTERNET`, `ACCOUNT`/`PARTITION` (CPU jobs of `prepare_external.slurm`),
-  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1). Paths, GPU accounts
+  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1), `POOLED_FEATURES_ROOT` (default `<POOLED_ROOT>/features`), `RADIOMICS_SHARDS` (default 20). Paths, GPU accounts
   and resources come from `configs/campaign/base.conf` and the existing scripts.
 * **Order.** `external` runs after `campaign` so that, with login-node downloads, the GPU work is queued before the
   external downloads start.
@@ -455,6 +456,35 @@ STAGE=train SEG_ARRAY=4 bash segment_mri_core.slurm -- --steps 200   # smoke: on
 `pipeline.sh` skips complete folds/evaluation, reuses queued jobs (`pooled.seg.{items,train,eval,predict}` in
 `jobs.tsv`) and shows items, folds, the gate status and the unified manifest in `status`. Resource numbers are
 estimates, not measurements. Logs: `<SEG_ROOT>/pooled_seg_<stage>-<jobid>.out` (`-%A_%a` for the array).
+
+## Pooled features (`pipeline.sh` stage `pooled_features`, P5; added 2026-12-23; fake-Slurm and unit tested only, not run on Helios)
+
+`pooled_features.slurm` computes the per-study image features of all collections from the unified masks. What is computed:
+`docs/segmentation-mri-core.md` section 10 (embeddings) and `docs/radiomics.md`.
+
+| `STAGE` | Jobs | Output under `FEATURES_ROOT` |
+|---|---|---|
+| `mricore` | one GPU job (24 GB, 12 h) | `mricore/mricore_pooled.csv` + audit, provenance, cache |
+| `radiomics` | CPU array of `RADIOMICS_SHARDS` tasks (2 CPUs, 8 GB, 12 h each) that fill the cache, then the job `merge` (`afterany`), which computes what is missing and writes the table | `radiomics/radiomics_pooled.csv` + audit, manifest, cache |
+| `merge` | only that last job | as above |
+
+```bash
+bash pipeline.sh submit --only pooled_features
+STAGE=mricore bash pooled_features.slurm submit --dry-run          # by hand: prints the sbatch line
+STAGE=mricore bash pooled_features.slurm submit -- --limit 3       # smoke run: writes mricore_pooled_limit3.csv
+STAGE=radiomics PHASE_RULE=index bash pooled_features.slurm submit # sensitivity: writes radiomics_pooled_index.csv
+```
+
+* Both jobs resume from per-study caches: a job killed at its time limit is submitted again and continues.
+* A finished table is skipped even when the masks changed later; the stage then prints a note. `--force` runs the jobs
+  again, and only the studies whose files changed are recomputed.
+* `status` shows the number of studies and of failed studies per table. Failures are in `*_audit.csv`.
+* Environment: `POOLED_ROOT`, `FEATURES_ROOT`, `PHASE_RECORDS`, `MASKS`, `MRICORE_REPO`, `CHECKPOINT`, `VENV_ROOT`,
+  `LOG_DIR`, `GPU_ACCOUNT`, `GPU_PARTITION`, and `ACCOUNT`/`PARTITION` for the CPU jobs.
+* The first radiomics task builds its venv and compiles PyRadiomics 3.0.1 (no wheel for Python >= 3.10). This needs a C
+  compiler and package-index access on the node and is **not verified on Helios**. Try it first with
+  `STAGE=radiomics RADIOMICS_SHARDS=1 bash pooled_features.slurm submit -- --limit 3`.
+* Resources are estimates. Logs: `<SCRATCH>/slurm/pooled_features_<stage>-<jobid>.out`.
 
 ## Differences from the reference controller
 

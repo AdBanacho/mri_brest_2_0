@@ -5,7 +5,8 @@
 # allowed steps (external-fetch; select/check/download only when downloads run on the login node), and the pooled_data
 # stage (MAMA-MIA ISPY1/ISPY2/NACT fetch on the login node -> convert job; Duke full cohort with its own selection;
 # phase-records job after both conversions and the TCGA cohort; never DUKE images from MAMA-MIA), and the pooled_seg
-# stage (segment_mri_core.slurm STAGE=train/eval/predict chained after the phase records; resume from outputs).
+# stage (segment_mri_core.slurm STAGE=train/eval/predict chained after the phase records; resume from outputs), and
+# the pooled_features stage (pooled_features.slurm: GPU embeddings, CPU radiomics array + assembly after the masks).
 #
 # The pipeline runs in a mirror of the project (scripts, configs, fields.tsv) whose Helios scratch path is replaced
 # by a temporary directory, so the real campaign configs, submit.sh, prepare_external.slurm, segment_mri_core.slurm
@@ -20,7 +21,8 @@ SCR=$TMP/scratch
 EXTR=$SCR/external
 mkdir -p "$P/src/mribreast/config" "$P/configs"
 cp "$ROOT"/pipeline.sh "$ROOT"/run_experiment.sh "$ROOT"/run_experiment.slurm "$ROOT"/prepare_external.slurm \
-  "$ROOT"/segment_mri_core.slurm "$ROOT"/run_mricore_embed.slurm "$ROOT"/prepare_mama_mia.slurm "$P/"
+  "$ROOT"/segment_mri_core.slurm "$ROOT"/run_mricore_embed.slurm "$ROOT"/prepare_mama_mia.slurm \
+  "$ROOT"/pooled_features.slurm "$P/"
 cp -r "$ROOT/configs/campaign" "$ROOT/configs/datasets" "$ROOT/configs/targets" "$P/configs/"
 cp "$ROOT/configs/duke_2d_mri_core_mask.conf" "$P/configs/"
 cp "$ROOT/src/mribreast/config/fields.tsv" "$P/src/mribreast/config/"
@@ -36,7 +38,8 @@ export CAMPAIGN_RUNS='A03 B01 C02'   # one run per dependency kind: embeddings, 
 export TARGETS_RUNS='T01 T03'           # one tabular run + the image run (skipped: FULL_COHORT_IMAGES unset)
 export FAKE_SQUEUE_ACTIVE=$TMP/active FAKE_SACCT_STATES=$TMP/sacct
 unset SYNAPSE COMPUTE_INTERNET EXTERNAL_ROOT STATE_DIR ACCOUNT PARTITION SUBSET DATASET STAGE FROM_STAGE TMUX STY \
-  FULL_COHORT_IMAGES POOLED_ROOT MAMA_ROOT POOLED_DUKE_FULL SELECTION AFTER || true
+  FULL_COHORT_IMAGES POOLED_ROOT MAMA_ROOT POOLED_DUKE_FULL SELECTION AFTER \
+  POOLED_FEATURES_ROOT RADIOMICS_SHARDS PHASE_RULE || true
 : > "$FAKE_SQUEUE_ACTIVE"; : > "$FAKE_SACCT_STATES"
 
 nsub() { cat "$FAKE_SBATCH_LOG.count" 2>/dev/null || echo 0; }
@@ -53,7 +56,7 @@ DUKE_BOOKS=(Clinical_and_Other_Features.xlsx Duke-Breast-Cancer-MRI_v2_20220609-
 
 # --------------------------------------------------------------------------------------------- plan: nothing changes
 out=$(bash "$PIPE" plan)
-assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data pooled_seg extcheck ' 'stage order'
+assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features extcheck ' 'stage order'
 assert_contains "$out" 'T01_tabular_clinical'
 assert_contains "$out" 'T03_image_reference: skipped (needs the full-cohort Duke images'
 assert_contains "$out" 'mama_mia: skipped: $SYNAPSE is not set'
@@ -76,7 +79,7 @@ assert_contains "$out" 'Nothing was changed.'
 [[ ! -e "$SCR" && ! -e "$P/data" && ! -e "$REPO" ]] || die 'plan wrote files'
 expect_fail_msg 'BLOCKED' bash "$PIPE" submit
 [[ "$(nsub)" == 0 && "$(py_calls)" == 0 && ! -e "$SCR" ]] || die 'a blocked submit started something'
-pass 'plan: 11 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
+pass 'plan: 12 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
 
 expect_fail_msg 'unknown command' bash "$PIPE" go
 expect_fail_msg '--from and --only cannot be combined' bash "$PIPE" plan --from duke --only env
@@ -84,7 +87,7 @@ expect_fail_msg "unknown stage 'train'" bash "$PIPE" plan --only train
 expect_fail_msg "unknown dataset 'ispy1'" bash "$PIPE" plan --datasets ispy1
 expect_fail_msg 'COMPUTE_INTERNET must be 0 or 1' env COMPUTE_INTERNET=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --from campaign)
-assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data pooled_seg extcheck ' '--from campaign'
+assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data pooled_seg pooled_features extcheck ' '--from campaign'
 expect_fail_msg 'POOLED_DUKE_FULL must be 0 or 1' env POOLED_DUKE_FULL=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --only env,extcheck)
 assert_eq "$(stage_headers "$out")" 'env extcheck ' '--only'
@@ -339,5 +342,62 @@ assert_contains "$out" '5/5 folds complete'
 assert_contains "$out" 'unified mask_manifest.csv: 3 masks'
 assert_contains "$out" 'items.csv: 2 expert masks'
 pass 'pooled_seg resume: queued jobs reused, complete folds/evaluation skipped, status rows'
+
+# --------------------------------------------------------------------------------------------- pooled_features (P5)
+FEAT=$POOL/features
+touch "$REPO/models/sam/build_sam.py"
+mv "$SEGR/unified/mask_manifest.csv" "$TMP/unified.csv"; : > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+out=$(bash "$PIPE" submit --only pooled_features)
+assert_contains "$out" 'WAITING: no unified mask manifest'
+echo "$(job_of pooled.seg.predict)" > "$FAKE_SQUEUE_ACTIVE"
+out=$(bash "$PIPE" plan --only pooled_features)       # segmentation still queued: chained behind it
+assert_contains "$out" "--dependency=afterany:$(job_of pooled.seg.predict)"
+: > "$FAKE_SQUEUE_ACTIVE"
+mv "$TMP/unified.csv" "$SEGR/unified/mask_manifest.csv"
+mv "$POOL/phase_records.csv" "$TMP/records.csv"
+out=$(bash "$PIPE" submit --only pooled_features)
+assert_contains "$out" 'WAITING: no phase records'
+mv "$TMP/records.csv" "$POOL/phase_records.csv"
+out=$(bash "$PIPE" plan --only pooled_features)
+assert_contains "$out" '--array=0-19'
+[[ "$(nsub)" == "$before" && ! -e "$FEAT" && -z "$(job_of pooled.feat.mricore)" ]] || die 'pooled_features waited or planned but changed something'
+pass 'pooled_features waits for the unified masks and phase records; plan changes nothing'
+
+out=$(ACCOUNT=cpu-acc bash "$PIPE" submit --only pooled_features)
+assert_eq "$(($(nsub) - before))" 3 'jobs: embeddings, radiomics array, radiomics assembly'
+fm=$(job_of pooled.feat.mricore) fr=$(job_of pooled.feat.radiomics) fa=$(job_of pooled.feat.merge)
+assert_eq "$(dep_of "$fm")$(dep_of "$fr")" '' 'inputs present: nothing to wait for'
+assert_eq "$(dep_of "$fa")" "afterany:$fr" 'assembly after the array'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$fm")" '--gres=gpu:1'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$fm")" "MASKS=$SEGR/unified/mask_manifest.csv"
+assert_not_contains "$(cat "$FAKE_SBATCH_LOG.job$fr")" '--gres'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$fr")" '--account=cpu-acc'
+printf '%s\n' "$fm" "$fa" > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+out=$(bash "$PIPE" submit --only pooled_features)
+assert_contains "$out" "mricore: queued: job $fm"
+assert_contains "$out" "radiomics: queued: assembly job $fa"
+assert_eq "$(nsub)" "$before" 'queued feature jobs are reused'
+echo "$fr" > "$FAKE_SQUEUE_ACTIVE"; mkdir -p "$FEAT/mricore"
+printf 'patient_id,study_id\nA,1\nB,2\n' > "$FEAT/mricore/mricore_pooled.csv"
+printf 'patient_id,study_id,collection,status,detail\nA,1,DUKE,ok,\nB,2,DUKE,ok,\nC,3,DUKE,failed,"x, y"\n' > "$FEAT/mricore/mricore_pooled_audit.csv"
+out=$(bash "$PIPE" submit --only pooled_features)
+assert_contains "$out" "done: $FEAT/mricore/mricore_pooled.csv"
+assert_eq "$(($(nsub) - before))" 1 'only the assembly job is missing'
+assert_eq "$(dep_of "$(job_of pooled.feat.merge)")" "afterany:$fr" 'new assembly after the running array'
+: > "$FAKE_SQUEUE_ACTIVE"; mkdir -p "$FEAT/radiomics"; printf 'patient_id\nA\n' > "$FEAT/radiomics/radiomics_pooled.csv"
+before=$(nsub)
+out=$(bash "$PIPE" submit --only pooled_features)
+assert_eq "$(nsub)" "$before" 'finished features are skipped'
+assert_contains "$(bash "$PIPE" status)" '2 studies, 1 failed'
+touch -d '+1 hour' "$SEGR/unified/mask_manifest.csv"
+assert_contains "$(bash "$PIPE" plan --only pooled_features)" 'NOTE: the unified masks are newer'
+pass 'pooled_features: GPU job, CPU array and assembly; queued jobs reused, finished tables skipped, status rows'
+
+rm -rf "$FEAT"; mv "$REPO/pretrained_weights/mri_foundation.pth" "$TMP/ckpt"; before=$(nsub)
+out=$(bash "$PIPE" submit --only pooled_features)
+assert_contains "$out" 'mricore: BLOCKED: MRI-CORE checkpoint missing'
+assert_eq "$(($(nsub) - before))" 2 'radiomics does not need the checkpoint'
+mv "$TMP/ckpt" "$REPO/pretrained_weights/mri_foundation.pth"
+pass 'pooled_features: a missing MRI-CORE checkpoint blocks only the embeddings'
 
 printf 'All %d pipeline checks passed\n' "$PASSED"

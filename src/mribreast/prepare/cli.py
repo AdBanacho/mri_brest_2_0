@@ -10,7 +10,10 @@ Commands (each reads inputs read-only and writes only below its output path):
 * ``mama-mia-map``   - MAMA-MIA x Duke series mapping (legacy ``mama_mia/readFromXlmx.py``)
 * ``segment-mri-core`` - box-prompted lesion masks (MRI-CORE/SAM) + mask manifest (new;
   docs/segmentation-mri-core.md; needs ``.[segment]`` and the read-only ``mri_foundation`` checkout)
-* ``mricore-embed``  - frozen MRI-CORE encoder embeddings per study (feature group ``mricore``)
+* ``mricore-embed``  - frozen MRI-CORE encoder embeddings per study (feature group ``mricore``): Duke box ROI (default)
+  or, with ``--roi mask``, the lesion mask of every pooled collection (pre/early/late/enhancement)
+* ``radiomics``      - pooled PyRadiomics features from the same masks and phases (feature group ``radiomics_pooled``;
+  docs/radiomics.md; needs ``.[radiomics]``)
 * ``external-fetch|select|check|download|cohort`` - external cohorts on Helios: committed non-image file lists,
   selection-derived image download list, contract cohort table (docs/datasets/external-contract.md)
 * ``pooled-phases``  - per-study DCE phase records of the pooled cohort (MAMA-MIA ISPY1/ISPY2/NACT, TCGA, Duke full
@@ -276,9 +279,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--overwrite", action="store_true", help="replace outputs made with different settings")
     p.set_defaults(func=_segment)
 
-    from mribreast.prepare import external, ispy2, mricore_embed, phases, tcga_breast
+    from mribreast.prepare import external, ispy2, mricore_embed, phases, radiomics, tcga_breast
 
     mricore_embed.add_parser(sub)
+    radiomics.add_parser(sub)      # pooled radiomics (PyRadiomics is imported only when it runs)
     # External cohorts (docs/datasets/): each module registers its own subcommands.
     mama_mia.add_parser(sub)       # mama-mia-fetch | -convert | -box-check | -summary
     ispy2.add_parser(sub)          # ispy2-select | -download | -convert | -tables

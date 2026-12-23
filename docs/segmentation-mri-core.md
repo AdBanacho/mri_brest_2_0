@@ -371,3 +371,48 @@ stages are estimates.
 | Evaluation, ESM S4, gate | `prepare/segmentation/evaluate.py` | `test_segmentation_pooled.py` (fake segmenter) |
 | Prediction, QC, unified manifest | `prepare/segmentation/predict.py` | `test_segmentation_pooled.py` |
 | Slurm stages / pipeline stage | `segment_mri_core.slurm`, `pipeline.sh` | `tests/slurm/test_segment.sh`, `tests/slurm/test_pipeline.sh` |
+
+## 10. Pooled embeddings: `mricore-embed --roi mask` (P5; added 2026-12-23; synthetic data and a fake encoder only)
+
+Model R1 of `docs/research/pooled-design.md` needs MRI-CORE embeddings for every collection, but the Duke job
+(`mricore-embed`, default `--roi box`) needs an annotation box and one phase. `--roi mask` uses the unified lesion masks
+(section 9) and the phase records instead. The box mode, its columns and its cache keys are unchanged (pinned by a test).
+
+```bash
+python -m mribreast prepare-data mricore-embed --roi mask \
+  --phase_records <POOLED_ROOT>/phase_records.csv --mask_manifest <SEG_ROOT>/unified/mask_manifest.csv \
+  --mricore_repo ../mri_foundation --checkpoint ../mri_foundation/pretrained_weights/mri_foundation.pth \
+  --output <POOLED_ROOT>/features/mricore/mricore_pooled.csv
+```
+
+For each study with a mask:
+
+1. **Inputs.** Pre, early and late post-contrast volumes (`--phase_rule time`, or `index` for the sensitivity analysis)
+   and the mask must share one grid; otherwise the study is audited as failed. Unlike the segmenter, the encoder gets
+   the whole slice, as in the box mode.
+2. **Slices.** The slices of the acquisition plane (axial: axis 2; sagittal: axis 0) that contain the lesion, at most 16
+   (`--max_slices`), evenly spaced. Sagittal slices are turned so that the head is at the top.
+3. **Intensity.** Each phase is scaled to [0, 1] with the [0.5, 99.5] percentiles of the **pre-contrast** volume (design
+   section 2.3) and clipped. The enhancement map is `(early - pre) / max(pre, 0.05 x p99.5(pre))` with the fixed window
+   0-300 %. Strong enhancement above the pre-contrast range is therefore clipped in the early and late inputs; the audit
+   column `early_clipped_fraction` gives the share of lesion voxels affected. `--intensity per_volume` scales each phase
+   with its own percentiles, as the box mode does. Look at that column on the first real run before fixing the choice
+   in the analysis plan.
+4. **Pooling.** Frozen encoder, 768-d patch tokens after the final norm (`--layer blocks`). Tokens are averaged with the
+   share of lesion pixels they cover as weight, then slices are averaged with equal weight.
+
+Output: `patient_id` (canonical key), `study_id`, `collection` and `mricore_{pre,early,late,enh}_000..767` (3,072
+features), plus `<stem>_audit.csv`, `<stem>_provenance.json` and the per-study cache. When early and late are the same
+phase the vector is copied. `--shard I/N`, resume, failures and `--limit` work as in `docs/radiomics.md`. Read the file
+with `mribreast.data.mricore.load_pooled_mricore(path)`: it accepts only the id columns and these names, and raises on
+duplicate studies. Scaling and imputation belong inside the training folds.
+
+Extraction uses no labels, so it may run before gate G-S has passed; the gate status is copied into the provenance file.
+Training on predicted Duke masks still has to wait for the gate.
+
+| Piece | Code | Tests |
+| --- | --- | --- |
+| Study table, volumes, intensity rules, cache, shards | `prepare/pooled_studies.py` | `tests/unit/test_pooled_features.py` |
+| Mask-ROI embeddings | `prepare/mricore_pooled.py` | `tests/unit/test_pooled_features.py` |
+| Loaders and column whitelist | `data/pooled_features.py`, `data/mricore.py`, `data/radiomics.py` | `tests/unit/test_pooled_features.py` |
+| Slurm jobs and pipeline stage | `pooled_features.slurm`, `pipeline.sh` | `tests/slurm/test_pooled_features.sh`, `tests/slurm/test_pipeline.sh` |

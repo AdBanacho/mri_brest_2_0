@@ -36,6 +36,9 @@ prepare = ["requests>=2.31", "pydicom>=2.4", "SimpleITK>=2.3", "synapseclient>=4
 # Box-prompted lesion segmentation with MRI-CORE/SAM (prepare-data segment-mri-core). Never imported by
 # train/validate. torchvision must match the installed torch (on Helios: pip-constrained to ML-bundle's torch).
 segment = ["einops>=0.7", "torchvision>=0.16"]
+# Pooled radiomics (prepare-data radiomics, docs/radiomics.md). Never imported by train/validate. 3.0.1 has no wheel
+# for Python >= 3.10: pip builds it from source and needs numpy installed first plus --no-build-isolation.
+radiomics = ["pyradiomics==3.0.1", "SimpleITK>=2.3"]
 tensorboard = ["tensorboard>=2.14"]
 test = ["pytest>=7.4"]
 

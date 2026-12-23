@@ -18,6 +18,7 @@ coverage is reported in the cohort notes.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +26,11 @@ import numpy as np
 import pandas as pd
 
 from mribreast.contracts import PATIENT_ID, STUDY_ID
+from mribreast.data.pooled_features import read_pooled_features
 
 MRICORE_PREFIX = "mricore_"
+#: pooled mask-ROI embeddings (``mricore-embed --roi mask``): mricore_<phase>_<k>
+POOLED_MRICORE_COLUMN = re.compile(r"mricore_(?:pre|early|late|enh)_\d{3}")
 
 
 class MriCoreFeaturesError(ValueError):
@@ -51,6 +55,13 @@ def read_mricore_features(path: str | Path) -> pd.DataFrame:
     if not np.isfinite(values.to_numpy()).all():
         raise MriCoreFeaturesError(f"{path}: non-numeric or non-finite values in feature columns")
     return pd.concat([out, values], axis=1)
+
+
+def load_pooled_mricore(path: str | Path) -> pd.DataFrame:
+    """Pooled mask-ROI embeddings, one row per study: ``patient_id, study_id, collection`` +
+    ``mricore_{pre,early,late,enh}_<k>`` floats. Raises on duplicate studies, unexpected columns (e.g. the Duke box
+    file's ``mricore_roi_*``) and non-finite values."""
+    return read_pooled_features(path, POOLED_MRICORE_COLUMN, MriCoreFeaturesError)
 
 
 def merge_mricore(studies: pd.DataFrame, path: str | Path) -> tuple[pd.DataFrame, list[str], dict[str, Any]]:

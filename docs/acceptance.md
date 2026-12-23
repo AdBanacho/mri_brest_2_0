@@ -471,6 +471,29 @@ Open limits:
 * The MAMA-MIA nnU-Net was trained on MAMA-MIA cases, so as a comparator it is in-sample and optimistic.
 * P5 still needs a `mask_kind` choice that accepts mixed expert and predicted masks in one manifest.
 
+## 4s. Pooled feature extraction, P5b (executed 2026-12-23, local PC, synthetic data and fake Slurm only)
+
+`mricore-embed --roi mask` computes frozen MRI-CORE embeddings of the lesion mask, and `prepare-data radiomics`
+computes PyRadiomics features (`docs/radiomics.md`). Both cover the pre, early and late phases and the enhancement
+map in every collection. `pooled_features.slurm` and the `pipeline.sh` stage `pooled_features` run them after
+`pooled_seg`.
+
+Verified:
+
+* Targeted unit tests: 78 passed, 1 skipped (PyRadiomics is not installed on this PC). A fake encoder and a fake
+  extractor were used. The Duke box mode of `mricore-embed` keeps its cache key.
+* `test_pooled_features.sh` 3/3 and `test_pipeline.sh` 17/17.
+
+Open limits:
+
+* Not verified: real PyRadiomics (whether it accepts the parameter file, and its build on Helios), pooled extraction
+  with real MRI-CORE weights, real images, Slurm resources and run times.
+* MRI-CORE inputs are scaled with the pre-contrast percentiles and clipped, so strongly enhancing lesions can
+  saturate (`early_clipped_fraction` in the audit). Confirm this choice before the analysis plan is fixed.
+* TCGA studies get no features until their lesion masks are supplied (`TCGA_MASK_MANIFEST`).
+* Nothing here stops training on predicted Duke masks before gate G-S passes.
+* R1-juno is not implemented. Its licence and its cohort overlap must be checked first.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

@@ -1,0 +1,41 @@
+{
+  "params_id": "radiomics_pooled",
+  "version": "1.0",
+  "description": "Fixed parameters of the pooled PyRadiomics features (docs/radiomics.md). Never edit a released version: any change is a new file with a new version. The sha256 of the canonical JSON content is written to every manifest and is part of the cache key.",
+  "preprocessing": {
+    "scale_percentiles": [0.5, 99.5],
+    "scale_reference": "pre",
+    "scale_to": 100.0,
+    "enhancement_post_phase": "early",
+    "enhancement_floor_fraction": 0.05,
+    "enhancement_clip": [-1.0, 5.0],
+    "enhancement_scale": 100.0,
+    "crop_margin_mm": 20.0
+  },
+  "pyradiomics": {
+    "setting": {
+      "binWidth": 5,
+      "resampledPixelSpacing": [1, 1, 1],
+      "interpolator": "sitkBSpline",
+      "padDistance": 5,
+      "label": 1,
+      "normalize": false,
+      "force2D": false,
+      "distances": [1],
+      "voxelArrayShift": 0,
+      "minimumROIDimensions": 2,
+      "minimumROISize": 8,
+      "additionalInfo": false
+    },
+    "imageType": {"Original": {}},
+    "featureClass": {
+      "shape": [],
+      "firstorder": [],
+      "glcm": [],
+      "glrlm": [],
+      "glszm": [],
+      "gldm": [],
+      "ngtdm": []
+    }
+  }
+}

@@ -34,6 +34,9 @@ size/mtime still match. A killed or timed-out job therefore resumes where it sto
 only embeds the new studies. Memory is one study's volume plus the model, not the cohort.
 
 Box convention: :mod:`mribreast.imaging.annotations` (array axes ``(column, row, slice)``).
+
+All of the above is the default ``--roi box`` (Duke cohort). ``--roi mask`` is the pooled mode: pre / early / late /
+enhancement embeddings of the lesion mask for every collection, see :mod:`mribreast.prepare.mricore_pooled`.
 """
 
 from __future__ import annotations
@@ -60,6 +63,9 @@ IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 PATCH_SIZE = 16
 CACHE_VERSION = "mricore-embed-cache-v1"
+BOX_REQUIRED = ("clinical_features_file", "metadata_file", "image_root")
+MASK_REQUIRED = ("phase_records", "mask_manifest")
+MASK_ARGS = ("roi", *MASK_REQUIRED, "phase_rule", "intensity", "shard")     # not recorded by the box mode
 VECTOR_ARGS = ("phase", "subtract_phase", "pool", "layer", "image_size", "max_slices", "roi_margin")
 
 
@@ -412,6 +418,20 @@ def embed_studies(studies: pd.DataFrame, matched: Mapping[str, Any], box_status:
 
 
 def run(args) -> int:
+    roi = getattr(args, "roi", "box")
+    missing = [f"--{k}" for k in (MASK_REQUIRED if roi == "mask" else BOX_REQUIRED) if not getattr(args, k, None)]
+    if missing:
+        raise SystemExit(f"mricore-embed --roi {roi} needs {', '.join(missing)}")
+    if roi == "mask":
+        from mribreast.prepare import mricore_pooled
+
+        return mricore_pooled.run(args)
+    if any(getattr(args, k, None) for k in (*MASK_REQUIRED, "shard")):
+        raise SystemExit("--phase_records, --mask_manifest and --shard need --roi mask")
+    return run_box(args)
+
+
+def run_box(args) -> int:
     import torch
 
     from mribreast.artifacts import write_json_atomic, write_text_atomic
@@ -455,7 +475,7 @@ def run(args) -> int:
         "mricore_repo": str(Path(args.mricore_repo).resolve()), "mricore_commit": _git_commit(Path(args.mricore_repo)),
         "checkpoint": str(ckpt.resolve()), "checkpoint_sha256": checkpoint_sha256,
         "weight_check": weight_check, "device": device, "torch": torch.__version__,
-        "arguments": {k: v for k, v in vars(args).items() if k != "func"},
+        "arguments": {k: v for k, v in vars(args).items() if k != "func" and k not in MASK_ARGS},
         "studies": len(studies), "embedded": embedded, "skipped": len(audit) - embedded, "features": len(columns),
         "cache": {"dir": str(cache.directory), "reused": cache.hits, "computed": cache.writes}})
     print(f"wrote {output} ({embedded}/{len(studies)} studies, {len(columns)} features)")
@@ -464,9 +484,21 @@ def run(args) -> int:
 
 def add_parser(sub) -> None:
     p = sub.add_parser("mricore-embed", help="frozen MRI-CORE encoder embeddings per study (feature group mricore)")
-    p.add_argument("--clinical_features_file", required=True)
-    p.add_argument("--metadata_file", required=True)
-    p.add_argument("--image_root", required=True, help="directory of <SeriesInstanceUID>.nii.gz (read only)")
+    p.add_argument("--roi", choices=("box", "mask"), default="box",
+                   help="box = Duke annotation box, one phase (default); mask = lesion mask of every pooled collection, "
+                        "pre/early/late/enhancement (docs/segmentation-mri-core.md section 10)")
+    p.add_argument("--phase_records", default=None, help="--roi mask: pooled-phases phase_records.csv")
+    p.add_argument("--mask_manifest", default=None, help="--roi mask: pooled-seg-unify mask_manifest.csv")
+    p.add_argument("--phase_rule", choices=("time", "index"), default="time",
+                   help="--roi mask: time = primary selection of the records; index = phases 0-1-2 (sensitivity)")
+    p.add_argument("--intensity", choices=("pre_contrast", "per_volume"), default="pre_contrast",
+                   help="--roi mask: percentiles that scale the phases (pre_contrast = pooled design 2.3)")
+    p.add_argument("--shard", default=None, metavar="I/N",
+                   help="--roi mask: compute only every N-th study into the cache (Slurm array); a run without --shard "
+                        "assembles the table and computes what is missing")
+    p.add_argument("--clinical_features_file", default=None, help="--roi box")
+    p.add_argument("--metadata_file", default=None, help="--roi box")
+    p.add_argument("--image_root", default=None, help="--roi box: directory of <SeriesInstanceUID>.nii.gz (read only)")
     p.add_argument("--annotation_boxes_file", default=None, help="Duke Annotation_Boxes.xlsx (needed for --pool roi/both)")
     p.add_argument("--box_convention", choices=("tcia", "legacy"), default="tcia",
                    help="how workbook numbers are read (docs/imaging.md section 4): tcia = 1-based, flipped series from the converter sidecar (default); legacy = 0-based, no flip (v1)")
