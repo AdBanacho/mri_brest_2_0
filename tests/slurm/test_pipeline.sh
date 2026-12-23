@@ -309,7 +309,7 @@ printf 'patient_id,study_id\nP1,S1\n' > "$POOL/phase_records.csv"
 out=$(bash "$PIPE" submit --only pooled_seg)
 assert_contains "$out" 'WAITING: MAMA-MIA expert masks not prepared'
 assert_eq "$(nsub)" "$before" 'pooled_seg waits for the MAMA-MIA masks'
-mkdir -p "$MAMA/raw/segmentations/expert"; echo 'patient_id' > "$MAMA/converted/mask_manifest.csv"
+mkdir -p "$MAMA/raw/segmentations/expert"; touch "$MAMA/raw/clinical_and_imaging_info.xlsx"; echo 'patient_id' > "$MAMA/converted/mask_manifest.csv"
 out=$(bash "$PIPE" plan --only pooled_seg)
 assert_contains "$out" '--job-name=pooled_seg_items'
 [[ "$(nsub)" == "$before" && ! -e "$SEGR" ]] || die 'pooled_seg plan changed something'
@@ -331,7 +331,16 @@ assert_contains "$out" "queued: prediction job $spred"
 assert_eq "$(nsub)" "$before" 'queued pooled_seg jobs are reused'
 : > "$FAKE_SQUEUE_ACTIVE"
 mkdir -p "$SEGR/items" "$SEGR/evaluation"; touch "$SEGR/items/COMPLETE"; printf 'patient_id\nA\nB\n' > "$SEGR/items/items.csv"
-for f in loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final; do mkdir -p "$SEGR/train/$f"; touch "$SEGR/train/$f/COMPLETE"; done
+for f in loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final; do
+  mkdir -p "$SEGR/train/$f"; touch "$SEGR/train/$f/COMPLETE"
+  printf '{\n  "settings": {\n    "steps": 6000,\n    "seed": 1\n  }\n}\n' > "$SEGR/train/$f/train_manifest.json"
+done
+sed -i 's/6000/200/' "$SEGR/train/loco-NACT/train_manifest.json"; before=$(nsub)      # a smoke run left in the real folder
+out=$(bash "$PIPE" plan --only pooled_seg)
+assert_contains "$out" 'loco-NACT is a short run'; assert_contains "$out" '--job-name=pooled_seg_train'
+assert_not_contains "$out" 'eval: done'; assert_eq "$(nsub)" "$before" 'plan submits nothing'
+out=$(bash "$PIPE" status); assert_contains "$out" 'SHORT RUN'; assert_contains "$out" '4/5 folds complete'
+sed -i 's/200/6000/' "$SEGR/train/loco-NACT/train_manifest.json"
 touch "$SEGR/train/final/segmenter_state_dict.pt"
 printf '{\n  "status": "pass",\n  "note": "x"\n}\n' > "$SEGR/evaluation/gate_g_s.json"; touch "$SEGR/evaluation/COMPLETE"
 out=$(bash "$PIPE" submit --only pooled_seg)
@@ -448,6 +457,8 @@ assert_eq "$(($(nsub) - before))" 2 'P01 train + validate'
 out=$(bash "$PIPE" status)
 assert_contains "$out" 'G-init done (scratch), G-HR pass, G-R3 pending'
 assert_contains "$out" 'fixed'
+assert_contains "$out" 'GPU budget: '
+awk -F'\t' '$2 == "prep" {n++} END {exit !(n >= 4)}' "$P/runs/pooled/ledger.tsv" || die 'segmentation jobs are missing in the GPU ledger'
 pass 'pooled: study runs only with the gates passed and a fixed plan; status rows'
 
 printf 'All %d pipeline checks passed\n' "$PASSED"

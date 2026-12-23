@@ -1,0 +1,75 @@
+# GPU budget and job ledger of the pooled study (sourced by submit.sh and pipeline.sh). The limit covers everything:
+# segmentation, embeddings, gates, trainings, evaluations and reruns. There is no switch that raises it.
+#
+# Ledger (tab separated, git-ignored below runs/): time, kind (train|validate|prep), name, Slurm id, GPUs, estimated
+# GPU-h, state, GPU-h so far (sacct). A job counts with its estimate, or with what it already used if that is more;
+# once Slurm says that all its tasks ended it counts with the measured hours. Without sacct the estimates stay.
+POOLED_PROJECT=${POOLED_PROJECT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)}
+POOLED_LEDGER=${POOLED_LEDGER:-$POOLED_PROJECT/runs/pooled/ledger.tsv}
+POOLED_HOURS_FILE=${POOLED_HOURS_FILE:-$POOLED_PROJECT/runs/pooled/hours_3d}      # written by submit.sh --set-hours-3d=X
+POOLED_GPU_LIMIT=400      # user, 2026-12-23
+POOLED_RERUN_RESERVE=40   # kept free for reruns: deferred runs may not use it
+POOLED_PREP_HOURS=70      # upper estimate of segmentation + embeddings; counted even before those jobs exist
+
+# Estimated hours of the GPU preparation jobs (pipeline.sh); they add up to POOLED_PREP_HOURS.
+declare -A PREP_HOURS=([items]=1 [train]=50 [eval]=5 [predict]=7 [mricore]=7)
+# Hours of one training (one fold, one seed) on a GH200 if a 3D training takes 2 h; and of one evaluated fold member.
+declare -A HOURS=([3d]=2.0 [seg]=2.6 [2d]=0.5 [r3]=3.5 [mlp]=0.02 [cpu]=0)
+declare -A VALIDATE_HOURS=([3d]=0.05 [seg]=0.05 [2d]=0.02 [r3]=0.1 [mlp]=0 [cpu]=0)
+
+hours_3d() { # measured hours of one 3D training (gate G01), else the estimate
+  local v=
+  [[ ! -f $POOLED_HOURS_FILE ]] || v=$(tr -d ' \r\n' < "$POOLED_HOURS_FILE")
+  if [[ $v =~ ^[0-9]+(\.[0-9]+)?$ ]] && calc_true "$v > 0"; then printf '%s' "$v"; else printf '%s' "${HOURS[3d]}"; fi
+}
+calc() { awk "BEGIN {printf \"%.2f\", $1}"; }
+calc_true() { awk "BEGIN {exit !($1)}"; }
+run_hours() { # kind trainings evaluated_members -> GPU-h; every kind scales with the measured 3D time
+  calc "$(hours_3d) / ${HOURS[3d]} * ($2 * ${HOURS[$1]} + $3 * ${VALIDATE_HOURS[$1]})"
+}
+
+# ---------------------------------------------------------------- Slurm
+JOB_LIVE='PENDING|RUNNING|CONFIGURING|COMPLETING|SUSPENDED|REQUEUE|RESIZING'
+job_live() { # still in squeue (which also lists jobs that ended a moment ago)
+  [[ -n ${1:-} ]] && command -v squeue > /dev/null 2>&1 || return 1
+  grep -Eq "$JOB_LIVE" <<< "$(squeue -h -j "$1" -o %T 2> /dev/null)"
+}
+job_never() { grep -q 'DependencyNeverSatisfied' <<< "$(squeue -h -j "$1" -o %r 2> /dev/null)"; }
+job_states() { # comma list from sacct, or nothing
+  [[ -n ${1:-} ]] && command -v sacct > /dev/null 2>&1 || return 0
+  sacct -n -X -P -j "$1" -o State 2> /dev/null | awk '{print $1}' | sort -u | paste -sd, -
+}
+
+# ---------------------------------------------------------------- ledger
+ledger_add() { # kind name job gpus hours
+  mkdir -p -- "$(dirname -- "$POOLED_LEDGER")"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\topen\t0\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$1" "$2" "$3" "$4" "$5" >> "$POOLED_LEDGER"
+}
+ledger_job() { [[ ! -f $POOLED_LEDGER ]] || awk -F'\t' -v k="$1" -v n="$2" '$2 == k && $3 == n {id = $4} END {print id}' "$POOLED_LEDGER"; }
+ledger_refresh() { # [target file]: asks sacct about the open jobs; writes the ledger, or a copy for a dry run
+  local out=${1:-$POOLED_LEDGER} t kind name id gpus est state used rows new
+  [[ -f $POOLED_LEDGER ]] || return 0
+  new=$(while IFS=$'\t' read -r t kind name id gpus est state used; do
+    if [[ $state == open ]] && command -v sacct > /dev/null 2>&1; then
+      rows=$(sacct -n -X -P -j "$id" -o ElapsedRaw,State 2> /dev/null || true)
+      if [[ -n $rows ]]; then
+        used=$(awk -F'|' -v g="$gpus" '{s += $1} END {printf "%.2f", g * s / 3600}' <<< "$rows")
+        grep -Eq "$JOB_LIVE" <<< "$rows" || state=$(awk -F'|' '{split($2, w, " "); print w[1]}' <<< "$rows" | sort -u | paste -sd, -)
+      fi
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$t" "$kind" "$name" "$id" "$gpus" "$est" "$state" "$used"
+  done < "$POOLED_LEDGER")
+  printf '%s\n' "$new" > "$out.tmp.$$" && mv -- "$out.tmp.$$" "$out"
+}
+ledger_sum() { # prep | runs -> GPU-h counted
+  [[ -f $POOLED_LEDGER ]] || { echo 0.00; return; }
+  awk -F'\t' -v w="$1" '($2 == "prep") == (w == "prep") && $5 > 0 {s += ($7 != "open") ? $8 : ($8 > $6 ? $8 : $6)} END {printf "%.2f", s}' "$POOLED_LEDGER"
+}
+budget_spent() { # [extra prep hours]: committed GPU-h; preparation counts with its full allowance until it exceeds it
+  local prep; prep=$(calc "$(ledger_sum prep) + ${1:-0}")
+  calc "($prep > $POOLED_PREP_HOURS ? $prep : $POOLED_PREP_HOURS) + $(ledger_sum runs)"
+}
+prep_budget_open() { # hours -> prints why a preparation job may not start; nothing when it may
+  local total; total=$(budget_spent "$1")
+  calc_true "$total <= $POOLED_GPU_LIMIT" || echo "BLOCKED: GPU budget: $total GPU-h with this job, limit $POOLED_GPU_LIMIT"
+}

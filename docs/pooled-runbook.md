@@ -16,8 +16,8 @@ bash pipeline.sh status    # done / queued / failed, gates, state of the plan
 
 * Without `--only`, `submit` also runs the Oncotype campaign, the target campaign and the external checks. The steps
   below use `--only`.
-* Start pooled runs through `pipeline.sh`, not `configs/pooled/submit.sh`. Only `pipeline.sh` records job ids, so only it
-  knows that a run is already queued.
+* Pooled runs start through `pipeline.sh` or `configs/pooled/submit.sh`. Both use one ledger (`runs/pooled/ledger.tsv`) with
+  the job ids and GPU hours. Do not delete it: it knows what is queued and how much of the 400 GPU-h is used.
 * Do not edit, pull or switch the checkout while jobs are queued. Jobs run the code as it is when they start.
 * Below, `S` is the `SCRATCH` value in `configs/campaign/base.conf`. Set it once per shell: `S=<that path>`. Scratch is
   purged from time to time.
@@ -30,7 +30,7 @@ bash pipeline.sh status    # done / queued / failed, gates, state of the plan
 | MedicalNet ResNet18 `resnet_18_23dataset.pth` (source and licence note: `configs/pooled/README.md`) | `$S/weights/medicalnet/` (or set `MEDICALNET_WEIGHTS`) | G02, and R2 if G-init chooses it | G02 waits, and so does everything after G-init |
 | Synapse token (free account, scopes *view* and *download*) | the environment of the login shell only (§2) | MAMA-MIA images and masks | `pooled_data` starts nothing |
 | nnU-Net predictions for the Duke cases (MAMA-MIA automatic masks, 49.7 MB for all collections) | step 3 fetches them | second half of gate G-S | G-S is `incomplete` and blocks |
-| TCGA lesion masks as a mask manifest | `TCGA_MASK_MANIFEST` | the TCGA test (F runs) | every TCGA patient is dropped and the F evaluation fails. **No command in this repository makes these masks yet**, because the coordinate convention of the `.les` files is unverified (`docs/datasets/tcga-breast-radiogenomics.md`, TC-D-TCGA-07) |
+| TCGA lesion masks as a mask manifest | `TCGA_MASK_MANIFEST` | the TCGA test (F runs) | every TCGA patient is dropped and the F evaluation fails. Made from the TCIA `.les` files in step 3; you have to choose the coordinate convention after looking at overlays |
 | CPU account and partition | `ACCOUNT`, `PARTITION` | download, conversion and radiomics jobs | the Slurm default is used; only the GPU grant has been verified |
 
 **Storage on scratch (estimates).** The temporary 350 GB of Duke DICOM is accepted (user, 2026-12-23), but the free space
@@ -104,21 +104,42 @@ STAGE=train SEG_ARRAY=4 bash segment_mri_core.slurm -- --steps 200
 ```
 
 It makes the items, then trains the `final` fold for 200 steps. Look at the log, `loss.csv`, run time and memory. Wait
-until both jobs have ended before step 3. The real job trains this fold again, because the settings differ.
+until both jobs have ended before step 3. The real job trains this fold again: a fold with fewer than 6,000 steps is
+reported as a short run and never counts as done. This test is started by hand, so it is not in the GPU ledger.
 
 ### Step 3. Segmentation and gate G-S
+
+**First the TCGA masks** (`docs/datasets/tcga-breast-radiogenomics.md` §5.3). The `.les` files do not say where their
+coordinates start or how slices are numbered. Run this on a compute node with the Python of step 10; it needs no GPU:
+
+```bash
+Z=<path of TCGA_Segmented_Lesions_UofC.zip>       # the fetch puts it below $S/external/tcga_breast/
+$PY -m mribreast prepare-data tcga-les-check --lesions_zip $Z --phase_records $S/pooled/phase_records.csv \
+  --out_dir $S/pooled/tcga_les/check
+```
+
+Read `report.json` and open the PNGs in `overlays/` (one per patient and convention). Then choose:
+
+```bash
+$PY -m mribreast prepare-data tcga-les-convert --lesions_zip $Z --phase_records $S/pooled/phase_records.csv \
+  --check_report $S/pooled/tcga_les/check/report.json --convention <the one you chose> --out_dir $S/pooled/tcga_les/masks
+export TCGA_MASK_MANIFEST=$S/pooled/tcga_les/masks/mask_manifest.csv
+```
+
+If the report says `unresolved`, stop and look at the images. You can still choose with `--accept_unsupported "<reason>"`,
+which is stored with the masks. Patients without a mask are listed in `conversion_audit.csv`.
 
 ```bash
 PARTS=masks_automatic STAGE=fetch bash prepare_mama_mia.slurm       # login node, needs the token
 export NNUNET_DUKE_MASKS=$S/mama_mia/raw/segmentations/automatic
-# export TCGA_MASK_MANIFEST=<manifest>    # when it exists; see the warning below
 bash pipeline.sh submit --only pooled_seg
 ```
 
 Then read, under `$S/pooled/segmentation/`:
 
 * `evaluation/gate_g_s.json`: the gate (§4);
-* `items/duke_expert/mapping_audit.csv`: expert masks that did not fit our Duke grid;
+* `items/duke_expert/mapping_audit.csv`: expert masks left out, because they did not fit our Duke grid or because the
+  series they were drawn on is in no study we use (`series_not_in_phase_records`);
 * `predict/qc_sheet.csv` and `predict/qc_sheet/*.png`: 30 predicted Duke masks for you to review. The code does not read
   your verdict, so stop here yourself if the masks look wrong;
 * `unified/unified_summary.json`: masks per collection and known limits.
@@ -148,12 +169,13 @@ studies in `status`.
 
 ```bash
 POOLED_RUNS=G01 bash pipeline.sh submit --only pooled
-grep pooled.train.G01 $S/pipeline/jobs.tsv                          # the job id
-sacct -j <id> -o JobID,State,Elapsed,MaxRSS                         # when it has finished
+bash configs/pooled/submit.sh --status G01                          # when it has finished: "G01 measured ... h"
+bash configs/pooled/submit.sh --set-hours-3d=<that number>          # all estimates now use it
+bash configs/pooled/submit.sh --list                                # the plan with the measured time
 ```
 
-G01 needs a passed gate G-S. It is one job with five trainings (five folds, one seed), so `Elapsed / 5` is the time of one
-training. The budget assumes 2 h per 3D training (estimate); the limit for the whole study is 400 GPU-h. Two caveats:
+G01 needs a passed gate G-S. It is one job with five trainings (five folds, one seed). The budget assumes 2 h per 3D
+training (estimate); the hard limit for the whole study is 400 GPU-h. Two caveats:
 
 * G01 also fills the crop cache for its patients, which makes it slower.
 * G01 has no I-SPY2 patients. Folds that train on I-SPY2 have more batches per epoch and take longer.
@@ -171,20 +193,22 @@ bash pipeline.sh status
 
 ### Step 7. Fix the analysis plan
 
-See §5. Nothing below starts before the plan is fixed **and committed**. Wait for task P7b first (decision 4): it changes
-which runs exist.
+See §5. Nothing below starts before the plan is fixed **and committed**.
 
 ### Step 8. Study runs
 
 ```bash
 bash pipeline.sh submit --only pooled                                 # tiers gates + primary
 POOLED_TIERS=secondary bash pipeline.sh submit --only pooled          # after the primary tier
-POOLED_RUNS="O01 O07" bash pipeline.sh submit --only pooled           # single runs of any tier, by prefix
+POOLED_TIERS=optional bash pipeline.sh submit --only pooled           # strict pCR, Duke box crops
+POOLED_RUNS="O08 O09" bash pipeline.sh submit --only pooled           # single runs of any tier, by prefix
+bash configs/pooled/submit.sh --status                                # state of every run, and the budget
 ```
 
-The estimated hours of every run: `bash configs/pooled/submit.sh --list`. Nothing in the code enforces the 400 GPU-h limit,
-so add up what you submit. The tiers are as built today; P7b will change them. The R3 pilot is `POOLED_RUNS=G03`; one more
-`submit` after it writes gate G-R3.
+One training of P02 gives all receptor targets, so there are no separate HR, HER2, ER, PR or subtype runs. The limit of
+400 GPU-h is enforced: `BLOCKED: GPU budget` means that the run would pass it, `DEFERRED` that it would take hours which
+planned runs or the rerun reserve need. The R3 pilot is `POOLED_RUNS=G03` (deferred); one more `submit` after it writes gate
+G-R3.
 
 ### Step 9. TCGA, the last step of paper B
 
@@ -195,7 +219,7 @@ Do this only when every other choice is final and the TCGA masks are in the unif
 POOLED_RUNS=F01 POOLED_FINAL=1 bash pipeline.sh submit --only pooled
 ```
 
-Each final model can be evaluated with one setting only. A second setting is refused.
+Each head of the final model can be evaluated with one setting only. A second setting is refused.
 
 ### Step 10. Tables and figures
 
@@ -209,7 +233,7 @@ ls -d $S/.venvs/aarch64/runtime-*/        # built by the training jobs; use the 
 PY=<that directory>/bin/python
 $PY -m mribreast paper --study pcr --journal radiology-ai --validation_root runs/pooled/validation \
   --checkpoint_root $S/pooled_v1/checkpoints --segmentation_dir $S/pooled/segmentation/evaluation \
-  --out runs/pooled/paper_a --render_images
+  --ispy2_clinical_file <ISPY2-Imaging-Cohort-1-Clinical-Data.xlsx> --out runs/pooled/paper_a --render_images
 $PY -m mribreast paper --study receptor --journal eur-radiol --validation_root runs/pooled/validation \
   --checkpoint_root $S/pooled_v1/checkpoints --segmentation_dir $S/pooled/segmentation/evaluation \
   --oncotype_root runs/campaign_v2/validation --out runs/pooled/paper_b --render_images
@@ -222,9 +246,11 @@ any pre-specified test is pending. Never share `private/`. Details: `docs/articl
 
 * Logs: `$S/pooled_v1/slurm/` (study runs), `$S/slurm/` (data and features), `$S/pooled/segmentation/pooled_seg_*`.
 * Fix the cause and run `submit` again. Finished folds and finished seeds are kept.
-* If a training failed or reached its 48 h limit, its validation job can stay pending with the reason
-  `DependencyNeverSatisfied`. The pipeline then keeps reporting the run as `queued`. Cancel that job
-  (`scancel <validate job id>`), then run `submit` again.
+* If a training failed, its validation job can wait for ever (`DependencyNeverSatisfied`). `submit` says so, cancels that one
+  job and submits the run again. If only the evaluation failed, only the evaluation is repeated.
+* `CHANGED INPUTS`: a finished training read another version of a file (cohort, phase records, masks or features) than the
+  one there now. Its results do not belong to the current data. Restore the file, or move the old results aside and use
+  `--force`. A change of the images themselves is found by the evaluation, not by this check.
 
 ## 4. Gates
 
@@ -233,7 +259,7 @@ any pre-specified test is pending. Never share `private/`. Details: `docs/articl
 | **G-S** segmentation | median Dice on held-out Duke ≥ 0.75, and ≥ nnU-Net − 0.05 on the same cases | go to step 4 | `incomplete`: nnU-Net masks are missing. Set `NNUNET_DUKE_MASKS` and repeat only the evaluation: `STAGE=eval bash segment_mri_core.slurm`. Or decide to accept it with `POOLED_ACCEPT_GS_INCOMPLETE=1` on every `submit`, and report that. `fail`: always blocks. Look at `dice_per_case.csv`, the mapping audit and the training loss. The nnU-Net was trained on these patients, so it is an optimistic comparator |
 | **G-init** backbone | always decides: the higher mean fold AUC for `hr_pos` wins; a difference below 0.01 means DenseNet121 | write the backbone into the plan | `gates.py` prints an error if the two runs are not comparable: fix that cause |
 | **G-HR** positive control | the chosen backbone has mean fold AUC ≥ 0.60 | fix the plan, then the study runs | everything else is BLOCKED. Debug data, masks and training. Do not look at pCR or TN |
-| **G-R3** (optional tier) | five folds finished, training loss falls, mean AUC > 0.5 | R3 runs may start | R3 stays out; report that |
+| **G-R3** (deferred tier) | five folds finished, training loss falls, mean AUC > 0.5 | R3 runs may start | R3 stays out; report that |
 
 **Repeating G-init and G-HR after a fix.** A decision is never changed silently. Move the old decision file and the
 outdated evaluations under `runs/pooled/gates/` aside, keep them, and write down why. Then run the gates again. Also say
@@ -272,12 +298,14 @@ After that, every change is a dated entry under *Amendments* in the plan.
 | 1 | **Late phase after the early one** (**decided 2026-12-23: yes**) | the late phase is chosen only among phases after the early phase | without it, a study with a late first post-contrast phase would use one phase as both early and late. The rule was added during implementation | done: in the plan (`docs/imaging.md` §9b) |
 | 2 | **Balanced batches: `balanced_group`** (**decided 2026-12-23: yes**) | DUKE, ISPY2 and ISPY1+NACT in equal parts | the design says "collections". With `balanced_collection`, the 64 NACT patients would repeat several times per epoch | done: in the plan |
 | 3 | **Intensity clipping for the MRI-CORE embeddings** | each phase is scaled with the pre-contrast percentiles and clipped to [0, 1] | strongly enhancing lesions can saturate in the early and late inputs of R1 and R1-mt. The alternative is `--intensity per_volume`, which removes the enhancement scale between phases. R2 is not affected: it clips at 4 | look at `early_clipped_fraction` on the first real run, then decide (`docs/segmentation-mri-core.md` §10) |
-| 4 | **Which optional runs to keep within 400 GPU-h** (pending task P7b) | the limit is decided (user, 2026-12-23): at most 400 GPU-h for the whole study, including segmentation, embeddings, gates and R3. Today the code trains one R2 per main target: gates + primary + secondary 166 GPU-h, segmentation and embeddings 35–70, optional tier about 1,196 more (all estimates) | the full plan does not fit, and analyses that stay undone must leave the plan. "One model, all targets" is approved: one trained R2 will be evaluated on all its heads. It is **not built yet**; P7b builds it and proposes the optional runs that fit | wait for P7b, measure G01, then choose before fixing the plan |
-| 5 | **Five outer seeds or ensemble members** | O25 and O26 repeat the whole procedure with four more seeds (240 GPU-h, estimate). Every evaluation already gives the spread of its five ensemble members | the plan (§4, "Both", item 6) asks for outer seeds. Members vary initialisation, sampling and augmentation, but not the inner split | members do not replace outer seeds (`configs/pooled/README.md`). If you drop O25/O26, change the plan text |
+| 4 | **Which runs to keep within 400 GPU-h** | P7b is built. Planned: gates, primary, secondary and optional tier, 264 GPU-h, plus 70 for segmentation and embeddings and 40 in reserve = 374 (estimates). Deferred: index phases, the other initialisation, R2-seg, R3, internal pCR CV, four more outer seeds | analyses that stay undone must leave the plan, or q values stay provisional | measure G01, enter the hours, look at `--list`, then remove what does not fit from the plan before fixing it |
+| 5 | **Five outer seeds or ensemble members** | O25 and O26 repeat the whole procedure with four more seeds (246 GPU-h, estimate): deferred, they do not fit. Every evaluation already gives the spread of its five ensemble members | the plan (§4, "Both", item 6) asks for outer seeds. Members vary initialisation, sampling and augmentation, but not the inner split | members do not replace outer seeds (`configs/pooled/README.md`). If you drop O25/O26, change the plan text |
 | 6 | **Rule for G-R3** | five folds finished, loss finite and falling, mean AUC > 0.5 | the design only says "trains stably" | the rule is a proposal: accept it, change it, or drop R3 |
-| 7 | **I-SPY2 treatment arm** | not implemented. The slot stays pending | the plan lists it (§4, A5), and pCR in I-SPY2 depends on the arm | none stated. Implement it, or remove it from the plan and name it as a limitation |
+| 7 | **I-SPY2 treatment arm** | `T0+arm` against `T0` inside I-SPY2, cross-validated, table S6. Arms with fewer than 30 patients in the fit rows are pooled. No q value | the plan lists it among the secondary analyses (§4, A5), which share one q family, but does not say whether it is a test | write into the plan that it is a side analysis outside the family, or ask for it inside |
 | 8 | **Scale of the random-effects summary** | AUCs are combined on the logit scale, ΔAUC on its own scale (DerSimonian–Laird) | the plan does not say it. With three collections the prediction interval is very wide on any scale | none stated. Write the method into the plan |
 | 9 | **One q-value family per paper** | all secondary tests of a paper form one Benjamini–Hochberg family: 52 tests in paper A, 45 in paper B | an unfinished optional analysis keeps every q value provisional. Cutting tests changes the family | matches the plan ("within each paper"). Fix the final list together with decision 4 |
+| 10 | **Checkpoint ties** | at equal inner AUC, the epoch with the lower inner loss (`checkpoint_tie_break=val_loss`) | the old rule keeps the earliest epoch, which can be the untrained epoch 0. A training choice made before any real result | confirm, or set it back to `earliest` in `configs/pooled/base.conf`; this changes every image `train_id` |
+| 11 | **Heads selected on TN** | HR+, HER2+, ER+, PR+, subtype and grade 3 come from networks whose checkpoints were selected on TN | part of "one model, all targets". A weak result for such a target may partly reflect this | say it in the plan and in the paper |
 
 Also correct or confirm in the plan text:
 
@@ -286,4 +314,4 @@ Also correct or confirm in the plan text:
 * ER and PR are not recorded in I-SPY2, so they have no test and no fold there.
 * G-HR is tested on the better of the G01/G02 runs, with one head and one seed, inside DUKE and UCSF only.
 * If G-S was accepted as `incomplete`, say so.
-* If no TCGA masks can be made, the TCGA analysis must leave the plan.
+* If no TCGA masks can be made, the TCGA analysis must leave the plan. If they can, name the chosen `.les` convention.

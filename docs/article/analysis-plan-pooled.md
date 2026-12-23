@@ -33,8 +33,17 @@ earlier, separate analysis.
   else the last post, else the early phase. Studies without strictly increasing times per phase use phases 0, 1, 2 by
   index. The "after the early one" condition was added during implementation and confirmed by the user on
   2026-12-23.
+* **One network, several targets** (user, 2026-12-23). Paper A uses a network whose checkpoints are selected on pCR.
+  Paper B uses one network whose checkpoints are selected on `tn_hr`; its other output heads give `hr_pos`, `her2_pos`,
+  `er_pos`, `pr_pos` and `subtype4_hr`. A second network trained inside Duke, with an added grade head, gives the Duke
+  internal results including `grade3`. For each head, thresholds, recalibration, α and the clinical partner model are
+  fitted on inner patients with that head's label. A patient who contributed any label to a fold's network is never
+  evaluated in that fold. The pCR output of the paper B network is not reported.
+* **Checkpoint ties.** Among epochs with equal inner validation AUC, the epoch with the lowest inner validation loss is
+  kept. Set before any real result was seen; still needs the user's confirmation.
 * **Receptor baseline (A): T0**, logistic regression on HR, HER2 and age.
-* **Fused model (A): F** = `α·p_R2 + (1−α)·p_T0`, α from {0.25, 0.5, 0.75} chosen in inner CV.
+* **Fused model (A): F** = `α·p_R2 + (1−α)·p_T0`, α from {0.25, 0.5, 0.75}, chosen on one inner
+  holdout (the threshold patients of the fold, who train no model).
 * **Primary hypothesis A:** on the held-out **ISPY2** collection, AUC(F) − AUC(T0) > 0 (paired DeLong, two-sided).
 * **Primary hypothesis B:** on the held-out **ISPY2** collection, AUC(R2, `tn_hr`) > 0.5 (DeLong, two-sided).
 * α = 0.05 per paper. A and B are **two separate papers** (decided 2026-12-22), each with one primary hypothesis,
@@ -46,7 +55,8 @@ earlier, separate analysis.
 ## 3. Validation
 
 1. **Leave-one-collection-out.** Outer folds: ISPY2, DUKE, UCSF-sagittal (ISPY1 + NACT). The model is trained on the
-   other collections; penalty, α, calibration and threshold come from patient-grouped inner CV inside them,
+   other collections; the penalty comes from patient-grouped inner CV; α, calibration and
+   threshold come from one patient-grouped inner holdout inside them,
    stratified by collection × label. The held-out collection is used once, for the final prediction.
 2. **TCGA (B only):** the final model, trained on all four collections, is applied once to TCGA (91). Descriptive.
 3. Canonical patient keys are unique across collections (MAMA-MIA DUKE = Duke; MAMA-MIA ISPY2 = TCIA I-SPY2).
@@ -59,12 +69,14 @@ A:
 2. Within HR×HER2 strata (four strata, each held-out collection).
 3. R2 image-only AUC vs 0.5.
 4. Strict definition `pcr_pooled_strict` (ypT0 ypN0).
-5. I-SPY2 treatment arm added to the receptor baseline (reported, not part of the primary model).
+5. Side analysis, not a test of this family (no *q* value): the I-SPY2 treatment arm added to T0, against T0, by
+   patient-grouped five-fold cross-validation inside I-SPY2 only. Arms with fewer than 30 patients in the fit rows are
+   pooled; missing arms form their own level. The arm is in no other model.
 
 B:
 1. Held-out DUKE and UCSF-sagittal collections; TCGA.
 2. `hr_pos` (positive control), `her2_pos` (weak/negative control), `subtype4_hr` (macro AUC, one-vs-rest),
-   `er_pos`/`pr_pos` where available, `grade3` (Duke internal CV only).
+   `er_pos`/`pr_pos` (held-out DUKE and UCSF-sagittal only; I-SPY2 does not record them), `grade3` (Duke internal CV only).
 3. Comparison with the published Duke hold-out (Saha 2018: TN 0.65, ER 0.65, HER2 0.50) on our Duke internal CV.
 4. **Clinical baseline:** AGE (penalised LR on age, the only clinical variable common to all collections) and the fused
    AGE+R2 (`α·p_R2 + (1−α)·p_AGE`), each held-out collection: does the image add to age?
@@ -79,9 +91,14 @@ Both:
    mask, one fixed parameter file, penalised LR: deep learning vs radiomics). For A also **RAD+T0** vs T0.
 3. **Lesion location:** Duke with box crops instead of masks.
 4. **Phase selection:** by index (0–2) instead of by acquisition time.
-5. Calibration (intercept, slope), Brier and ΔBrier, sensitivity and specificity at the inner-CV threshold.
+5. Calibration (intercept, slope), Brier and ΔBrier, sensitivity and specificity at the inner-holdout threshold.
 6. Robustness: five seeds of the outer procedure (folds fixed by collection; seeds vary inner splits and
    initialisation); report the spread.
+
+**Computing limit: 400 GPU-hours in total** (user, 2026-12-23). The following are done only if the measured training time
+allows, in this order: phase selection by index; the R2 initialisation not chosen; R2-seg; R3; four additional outer
+seeds. The spread of the five ensemble members is reported in any case; it does not include variation of the inner split.
+Analyses removed for this reason are named here before the plan is fixed: *[to fill after G01]*.
 
 ## 5. Confounding and bias checks (reported, not tested)
 

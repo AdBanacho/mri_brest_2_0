@@ -132,6 +132,45 @@ For "does pooling help" (R1-single, any model): `split_scheme=leave_collection_o
 
 Tests: `tests/unit/test_loco_transfer.py`, `tests/review/test_review_p5c_leakage.py`.
 
+### 1.8 Evaluating another head of a training (`eval_head`, task P7b, 2026-12-23)
+
+`validate --eval_head <target>` evaluates an extra head (`multitask_targets`) of a finished multi-task training instead of the
+main target. Nothing is trained again except the tabular partner. The default `main` leaves every `eval_id` unchanged; any
+other value enters `eval_id`, so each head has its own evaluation directory. Code: `protocol/heads.py`,
+`protocol/validate.py`; the inputs are built in `cli.build_head`.
+
+Some patients have the head's label and no main label. They are in no role of the split plan, and most of them trained the
+shared network as `aux_only` rows (§1.4). Per fold:
+
+| Role | Rows used for the head |
+|---|---|
+| `outer_eval`, leave-collection-out | every patient of the held-out collection group with the head's label, with or without a main label. The group trained nothing in this fold |
+| `outer_eval`, `final` | every TCGA patient with the head's label |
+| `outer_eval`, internal CV | patients in the fold's `outer_eval` role only. Patients without a main label trained **every** fold's network, so they are never evaluated; `excluded_studies.csv` lists them |
+| threshold, recalibration, α | the plan's threshold patients that have the head's label |
+| fit of the tabular partner (T0/AGE) | the rows whose label entered the head's loss, with the head's label as target |
+
+`check_head_fold` checks the final rows again: no evaluated or threshold patient trained any head of the fold's network, and
+none has an inner role. The labels are compared with the fingerprint in `train_manifest.json`. A fold whose held-out
+collection has no label for the head is left out (ER and PR in I-SPY2). The external test set is evaluated once **per head**.
+
+**Checkpoints were selected on the main target.** `evaluation_manifest.json::evaluated_head` records
+`was_checkpoint_selection_target: false`; `validation_config.json` has `target` = head and `trained_target` = main target; the
+report and the paper tables say it. A four-class head uses argmax and no recalibration.
+
+Rules: the head must be in `multitask_targets`; not with `selection_split=outer`, `positive_class != 1` or an external
+cohort; a receptor head cannot have a partner that reads receptors (`prediction_time=post_biopsy`).
+
+Which run supplies which head: `configs/pooled/README.md`. Tests: `test_pooled_heads.py`, `test_review_pooled_heads.py`.
+
+### 1.9 Equal validation AUC (`checkpoint_tie_break`, task P7b, 2026-12-23)
+
+The checkpoint of an epoch is chosen by the inner validation AUC. On few patients several epochs often have the same AUC.
+`earliest` (default, as in the legacy pipeline) keeps the first of them, which can be the untrained epoch 0. `val_loss` keeps
+the one with the lower validation loss (class-weighted log loss of the study probabilities on the same patients). Early
+stopping counts as before. The rule applies to multi-task networks only, enters `train_id` only when it is not `earliest`,
+and is on in `configs/pooled/base.conf`. No held-out patient is involved.
+
 ## 2. What data each decision uses
 
 | mode | fit (weights, preprocessing, selector, tabular model) | checkpoint selection / early stopping (`FoldData.selection`) | threshold tuning | evaluation |

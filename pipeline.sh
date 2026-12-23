@@ -45,7 +45,7 @@
 #   POOLED_SEG_ROOT (default <POOLED_ROOT>/segmentation)  NNUNET_MANIFESTS NNUNET_DUKE_MASKS TCGA_MASK_MANIFEST (optional
 #             pooled_seg inputs, passed to segment_mri_core.slurm)
 #   POOLED_FEATURES_ROOT (default <POOLED_ROOT>/features)  RADIOMICS_SHARDS (default 20: array tasks of the radiomics)
-#   POOLED_TIERS (default gates,primary; also secondary, optional)  POOLED_RUNS="P01 S02" (run-file filter, any tier)
+#   POOLED_TIERS (default gates,primary; also secondary, optional, deferred)  POOLED_RUNS="P01 S03" (run-file filter, any tier)
 #   MEDICALNET_WEIGHTS (ResNet18 file, configs/pooled/README.md)  POOLED_FINAL=1 (final models on TCGA: last step)
 # Everything else (paths, accounts, GPU resources) comes from configs/campaign/base.conf and the existing scripts.
 set -euo pipefail
@@ -172,6 +172,9 @@ POOLED_DIR=$ROOT/configs/pooled
 POOLED_TIERS=${POOLED_TIERS:-gates,primary}
 read -r -a POOLED_FILTERS <<< "${POOLED_RUNS:-}"
 SEG_FOLDS=(loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final)   # segment_mri_core.slurm SEG_ARRAY 0-4, in this order
+SEG_MIN_STEPS=${SEG_MIN_STEPS:-6000}   # steps of a real segmentation fold (prepare/segmentation/train.py default)
+if [[ -f "$POOLED_DIR/budget.sh" ]]; then source "$POOLED_DIR/budget.sh"
+else prep_budget_open() { :; }; ledger_add() { :; }; declare -A PREP_HOURS=(); fi
 DUKE_DIGEST_NAME=$(basename -- "${CV[3]}")
 MRI_FOUNDATION_REPO=$(realpath -m -- "${MRI_FOUNDATION_REPO:-$ROOT/../mri_foundation}")
 DUKE_NIFTI=$EXTERNAL_ROOT/duke/nifti
@@ -528,7 +531,7 @@ stage_targets() {
 
 stage_external() {
   header "external: external cohorts -> <EXTERNAL_ROOT>/<dataset>/cohort.csv (prepare_external.slurm)"
-  [[ $MAMA_SKIPPED == false ]] || say 'mama_mia: SKIPPED: $SYNAPSE is not set (export SYNAPSE=<token> in this shell to include it)'
+  [[ $MAMA_SKIPPED == false ]] || say 'mama_mia: SKIPPED: $SYNAPSE is not set (read -rs SYNAPSE && export SYNAPSE in this shell to include it; the token is not shown)'
   ((${#EXT[@]})) || { say 'no external dataset selected'; return 0; }
   local ds id from s
   for ds in "${EXT[@]}"; do
@@ -602,7 +605,7 @@ stage_pooled_data() {
     id=$(queued pooled.mama.convert)
     if [[ -n "$id" ]]; then mama_todo=false; say "mama_mia: queued: convert job $id"; deps+=("afterany:$id")
     elif [[ -z "$SYNAPSE_TOKEN" ]]; then
-      say 'SKIPPED: MAMA-MIA images need $SYNAPSE (export SYNAPSE=<token> in this shell); nothing started'
+      say 'SKIPPED: MAMA-MIA images need $SYNAPSE (read -rs SYNAPSE && export SYNAPSE in this shell); nothing started'
       return 0
     fi
   fi
@@ -639,7 +642,18 @@ stage_pooled_data() {
 }
 
 # ------------------------------------------------------------------------------------------------ pooled segmentation (P3)
-seg_folds_done() { local f; for f in "${SEG_FOLDS[@]}"; do [[ -f "$POOLED_SEG_ROOT/train/$f/COMPLETE" ]] || return 1; done; }
+seg_fold_state() { # fold -> done | open | short (a smoke run: fewer steps than the plan needs, never used as a fold)
+  local dir=$POOLED_SEG_ROOT/train/$1 steps
+  [[ -f "$dir/COMPLETE" ]] || { printf open; return; }
+  steps=$(sed -n 's/^ *"steps": *\([0-9][0-9]*\),*\r*$/\1/p' "$dir/train_manifest.json" 2>/dev/null | head -n 1)
+  if [[ -n "$steps" ]] && ((steps >= SEG_MIN_STEPS)); then printf 'done'; else printf short; fi
+}
+seg_folds_done() { local f; for f in "${SEG_FOLDS[@]}"; do [[ "$(seg_fold_state "$f")" == done ]] || return 1; done; }
+prep_ledger() { is_dry || ledger_add prep "$1" "$2" 1 "$3"; }   # GPU preparation jobs count against the 400 GPU-h
+prep_allowed() { # GPU-h what -> stops before a GPU job that would pass the limit
+  local why; why=$(prep_budget_open "$1")
+  [[ -z "$why" ]] || fail "$2: $why (configs/pooled/budget.sh)"
+}
 seg_gate() { local f=$POOLED_SEG_ROOT/evaluation/gate_g_s.json; [[ -f "$f" ]] && sed -n 's/^  "status": "\(.*\)",*$/\1/p' "$f" | head -n 1; }
 seg_job() { # stage unit dependency -> submit segment_mri_core.slurm STAGE=<stage>; ids recorded; JOB_ID = last id
   local stage=$1 unit=$2 dep=$3 id
@@ -649,12 +663,13 @@ seg_job() { # stage unit dependency -> submit segment_mri_core.slurm STAGE=<stag
                 "TCGA_MASK_MANIFEST=${TCGA_MASK_MANIFEST:-}" bash "$ROOT/segment_mri_core.slurm")
   [[ -z "$dep" ]] || cmd+=(--dependency "$dep")
   is_dry && cmd+=(--dry-run)
+  prep_allowed "${PREP_HOURS[$stage]}" "segmentation $stage"
   capture "${cmd[@]}"
   if [[ $stage == train ]]; then
-    id=$(slurm_id 'pooled-seg items: '); [[ -z "$id" ]] || record pooled.seg.items "$id"
+    id=$(slurm_id 'pooled-seg items: '); [[ -z "$id" ]] || { record pooled.seg.items "$id"; prep_ledger seg.items "$id" "${PREP_HOURS[items]}"; }
   fi
   id=$(slurm_id "pooled-seg $stage: ")
-  if [[ -n "$id" ]]; then record "$unit" "$id"; JOB_ID=$id
+  if [[ -n "$id" ]]; then record "$unit" "$id"; prep_ledger "seg.$stage" "$id" "${PREP_HOURS[$stage]}"; JOB_ID=$id
   elif is_dry; then JOB_ID=$(placeholder "$unit")
   else fail "no Slurm ID for $unit in the segment_mri_core.slurm output"; fi
 }
@@ -679,10 +694,14 @@ stage_pooled_seg() {
   if [[ ! -f "$repo/models/sam/__init__.py" ]]; then act clone_mri_foundation "$repo"; fi
   if [[ ! -f "$repo/pretrained_weights/sam_vit_b_01ec64.pth" ]]; then act fetch_sam "$repo/pretrained_weights/sam_vit_b_01ec64.pth"; fi
   if [[ ! -f "$repo/pretrained_weights/mri_foundation.pth" ]]; then act ln -s MRI_CORE_vitb.pth "$repo/pretrained_weights/mri_foundation.pth"; fi
+  local fold
+  for fold in "${SEG_FOLDS[@]}"; do   # pooled-seg-train repeats a fold whose settings (steps) differ from the job's
+    [[ "$(seg_fold_state "$fold")" != short ]] || say "train: $fold is a short run (fewer than $SEG_MIN_STEPS steps, or no step count in train_manifest.json): not a real fold, trained again"
+  done
   if seg_folds_done && [[ $FORCE == false ]]; then say "train: ${#SEG_FOLDS[@]} folds complete"
   elif id=$(queued pooled.seg.train); [[ -n "$id" ]]; then say "train: queued: fold array job $id"; t_dep=afterok:$id
   else seg_job train pooled.seg.train "$dep"; t_dep=afterok:$JOB_ID; fi
-  if [[ -f "$POOLED_SEG_ROOT/evaluation/COMPLETE" && $FORCE == false ]]; then say "eval: done (gate G-S: $(seg_gate || true))"
+  if [[ -f "$POOLED_SEG_ROOT/evaluation/COMPLETE" && -z "$t_dep" && $FORCE == false ]]; then say "eval: done (gate G-S: $(seg_gate || true))"
   elif id=$(queued pooled.seg.eval); [[ -n "$id" ]]; then say "eval: queued: job $id"; e_dep=afterany:$id
   else seg_job eval pooled.seg.eval "$t_dep"; e_dep=afterany:$JOB_ID; fi
   seg_job predict pooled.seg.predict "$(join_dep "$t_dep" "$e_dep")"
@@ -698,10 +717,12 @@ feat_job() { # stage dependency -> submit pooled_features.slurm STAGE=<stage>; i
                 bash "$ROOT/pooled_features.slurm" submit)
   [[ -z "$dep" ]] || cmd+=(--dependency "$dep")
   is_dry && cmd+=(--dry-run)
+  [[ $stage != mricore ]] || prep_allowed "${PREP_HOURS[mricore]:-0}" 'MRI-CORE embeddings'
   capture "${cmd[@]}"
   is_dry && return 0
   for s in mricore radiomics merge; do
     id=$(slurm_id "pooled-features $s: "); [[ -z "$id" ]] || record "pooled.feat.$s" "$id"
+    [[ -z "$id" || $s != mricore ]] || prep_ledger feat.mricore "$id" "${PREP_HOURS[mricore]:-0}"   # the others use no GPU
   done
   [[ -n "$(slurm_id)" ]] || fail "no Slurm ID for pooled features ($stage) in the pooled_features.slurm output"
 }
@@ -750,20 +771,18 @@ stage_pooled_features() {
 
 stage_pooled() {
   header "pooled: pCR and receptor study, train -> validate per run file, tiers $POOLED_TIERS (configs/pooled/submit.sh)"
-  local unit name t v skip= failed=false
+  local name t v failed=false
   if [[ ! -f "$POOLED_DIR/submit.sh" ]]; then say 'no configs/pooled: skipped'; return 0; fi
   if [[ -n "$P_DEP$M_DEP" ]]; then
     say "WAITING: phase records or lesion masks are still being made (job $(join_dep "$P_DEP" "$M_DEP")); re-run submit afterwards; nothing started"
     return 0
   fi
-  while IFS= read -r unit; do   # a queued job of a run is never submitted twice
-    [[ -z "$(queued "$unit")" ]] || skip=${skip:+$skip,}${unit#pooled.*.}
-  done < <(units_like pooled.train.; units_like pooled.validate.)
+  # submit.sh keeps its own ledger (runs/pooled/ledger.tsv): it never submits a queued run twice, and it sees a
+  # validation that waits for a failed training
   local -a cmd=(env "MRI_FOUNDATION_REPO=$MRI_FOUNDATION_REPO" "EXTERNAL_ROOT=$EXTERNAL_ROOT" "MAMA_ROOT=$MAMA_ROOT"
     "POOLED_ROOT=$POOLED_ROOT" "POOLED_SEG_ROOT=$POOLED_SEG_ROOT" "POOLED_FEATURES_ROOT=$POOLED_FEATURES_ROOT"
     bash "$POOLED_DIR/submit.sh")
   ((${#POOLED_FILTERS[@]})) || cmd+=("--tier=$POOLED_TIERS")
-  [[ -z "$skip" ]] || cmd+=("--skip=$skip")
   [[ $FORCE == false ]] || cmd+=(--force)
   is_dry && cmd+=(--dry-run)
   cmd+=(${POOLED_FILTERS[@]+"${POOLED_FILTERS[@]}"})
@@ -777,7 +796,7 @@ stage_pooled() {
 }
 pooled_status() { # rows of do_status; values from configs/pooled in a subshell
   [[ -f "$POOLED_DIR/submit.sh" ]] || return 0
-  local -a PV; local unit id state k
+  local -a PV; local k
   mapfile -t PV < <(set +u; source "$POOLED_DIR/base.conf" >/dev/null
     for k in g_init r2_init g_hr g_r3; do printf '%s\n' "$(pooled_decision $k)"; done
     pooled_plan_open | head -n 1 | grep . || echo fixed
@@ -785,10 +804,10 @@ pooled_status() { # rows of do_status; values from configs/pooled in a subshell
   show pooled gates "G-init ${PV[0]:-open}${PV[1]:+ (${PV[1]})}, G-HR ${PV[2]:-open}, G-R3 ${PV[3]:-open}" ''
   show pooled plan "${PV[4]}" ''
   show pooled evaluations "$(count "$ROOT"/runs/pooled/gates/validation/tr-*/ev-*/COMPLETE) gate, $(count "${PV[5]}"/tr-*/ev-*/COMPLETE) study" ''
-  while IFS= read -r unit; do
-    id=$(last_job "$unit"); state=$(job_state "$id")
-    [[ "$state" == COMPLETED ]] || show pooled "${unit#pooled.}" '' "job $id $state"
-  done < <(units_like pooled.train.; units_like pooled.validate.)
+  while IFS= read -r k; do show pooled run "$k" ''; done < <(
+    env "MRI_FOUNDATION_REPO=$MRI_FOUNDATION_REPO" "EXTERNAL_ROOT=$EXTERNAL_ROOT" "MAMA_ROOT=$MAMA_ROOT" "POOLED_ROOT=$POOLED_ROOT" \
+      "POOLED_SEG_ROOT=$POOLED_SEG_ROOT" "POOLED_FEATURES_ROOT=$POOLED_FEATURES_ROOT" bash "$POOLED_DIR/submit.sh" --status 2>&1 |
+      grep -Ev '^[^ ]+ +(WAITING|DEFERRED|not submitted|would run)' || true)
 }
 
 run_file() { # prefix -> the one run file it names (Oncotype campaign A-D, or the target campaign T)
@@ -954,7 +973,7 @@ do_status() {
   show pooled_data records "$([[ -f "$f" ]] && echo "phase_records.csv: $(rows "$f") studies" || echo missing)" "$(jobline pooled.phases)"
   f=$POOLED_SEG_ROOT/items/items.csv
   show pooled_seg items "$([[ -f "$f" ]] && echo "items.csv: $(rows "$f") expert masks" || echo missing)" "$(jobline pooled.seg.items)"
-  n=0; for f in "${SEG_FOLDS[@]}"; do [[ -f "$POOLED_SEG_ROOT/train/$f/COMPLETE" ]] && n=$((n + 1)); done
+  n=0; for f in "${SEG_FOLDS[@]}"; do case $(seg_fold_state "$f") in done) n=$((n + 1)) ;; short) show pooled_seg "$f" 'SHORT RUN: not a real fold' '' ;; esac; done
   show pooled_seg train "$n/${#SEG_FOLDS[@]} folds complete" "$(jobline pooled.seg.train)"
   show pooled_seg evaluation "$([[ -f "$POOLED_SEG_ROOT/evaluation/gate_g_s.json" ]] && echo "gate G-S: $(seg_gate)" || echo missing)" "$(jobline pooled.seg.eval)"
   f=$POOLED_SEG_ROOT/unified/mask_manifest.csv
@@ -973,7 +992,7 @@ if [[ "$command" == status ]]; then do_status; exit 0; fi
 
 printf 'pipeline %s%s: stages %s; datasets duke %s\n' "$command" "$(is_dry && [[ $command != plan ]] && echo ' --dry-run')" \
   "${SELECTED[*]}" "${EXT[*]-}"
-[[ $MAMA_SKIPPED == false ]] || printf 'mama_mia: skipped: $SYNAPSE is not set (export SYNAPSE=<token> in this interactive shell to include it)\n'
+[[ $MAMA_SKIPPED == false ]] || printf 'mama_mia: skipped: $SYNAPSE is not set (read -rs SYNAPSE && export SYNAPSE in this interactive shell to include it)\n'
 preflight
 if ((${#BLOCKERS[@]})); then
   printf 'BLOCKED (nothing was started):\n'; printf '  %s\n' "${BLOCKERS[@]}"

@@ -25,6 +25,7 @@ import pandas as pd
 import pytorch_lightning as pl
 import torch
 import torch.nn.functional as F
+from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
 from torch.utils.data import DataLoader, Dataset
 from torchmetrics.functional.classification import multiclass_auroc
 
@@ -75,11 +76,31 @@ def soft_dice_loss(logits: torch.Tensor, mask: torch.Tensor, valid: torch.Tensor
     return (1 - (2 * (p * m).sum(1) + eps) / (p.sum(1) + m.sum(1) + eps)).mean()
 
 
+# ------------------------------------------------------------------------------------------------- checkpoint selection
+class TieBreakCheckpoint(ModelCheckpoint):
+    """``ModelCheckpoint`` of the best ``monitor`` whose ties go to the lower ``tie_metric`` instead of the earliest
+    epoch (``checkpoint_tie_break=val_loss``). An untrained first epoch cannot win on an equal AUC then."""
+
+    def __init__(self, *args: Any, tie_metric: str = "val_loss", **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self.tie_metric, self.best_tie, self.best_epoch = tie_metric, float("inf"), None
+
+    def _save_monitor_checkpoint(self, trainer: pl.Trainer, monitor_candidates: dict[str, torch.Tensor]) -> None:
+        current, loss = monitor_candidates.get(self.monitor), monitor_candidates.get(self.tie_metric)
+        value = float("inf") if loss is None or not torch.isfinite(loss) else float(loss)
+        tied = (current is not None and self.best_model_score is not None
+                and bool(torch.isfinite(current)) and float(current) == float(self.best_model_score))
+        if (tied and value < self.best_tie) or (not tied and self.check_monitor_top_k(trainer, current)):
+            self._update_best_and_save(current, trainer, monitor_candidates)
+            self.best_tie, self.best_epoch = value, int(monitor_candidates["epoch"])
+
+
 # ------------------------------------------------------------------------------------------------- lightning module
 class MultiTaskModule(pl.LightningModule):
     def __init__(self, network: torch.nn.Module, heads: Mapping[str, int], class_weights: Mapping[str, torch.Tensor],
                  *, lr: float, optimizer: str, weight_decay: float, scheduler: str, seg_weight: float = 0.0,
-                 aggregation: str = "mean_prob", positive_class: int = 1, frozen: Sequence[str] = ()):
+                 aggregation: str = "mean_prob", positive_class: int = 1, frozen: Sequence[str] = (),
+                 selection_loss: bool = False):
         super().__init__()
         self.network = network
         self.heads = list(heads)
@@ -88,6 +109,7 @@ class MultiTaskModule(pl.LightningModule):
         self.scheduler_name, self.seg_weight = scheduler, float(seg_weight)
         self.aggregation, self.positive_class = aggregation, int(positive_class)
         self.frozen = {f"network.{k}" for k in frozen}
+        self.selection_loss = bool(selection_loss)
         for name in self.heads:
             self.register_buffer(f"weight_{name}", torch.as_tensor(class_weights[name], dtype=torch.float32),
                                  persistent=False)
@@ -133,8 +155,15 @@ class MultiTaskModule(pl.LightningModule):
         auc = float(multiclass_auroc(torch.as_tensor(study), torch.as_tensor(labels[first]), num_classes=k,
                                      average="macro"))
         self.log("val_auc_roc", auc, prog_bar=True, on_step=False, on_epoch=True)
+        values = {"val_auc_roc": auc}
+        if self.selection_loss:   # class-weighted cross-entropy of the study probabilities, weights of the fit rows
+            y = labels[first].astype(int)
+            weight = self._weights()[self.heads[0]].cpu().numpy()[y]
+            nll = -np.log(np.clip(study[np.arange(len(y)), y], 1e-12, None))
+            values["val_loss"] = float((weight * nll).mean())
+            self.log("val_loss", values["val_loss"], on_step=False, on_epoch=True)
         if not self.trainer.sanity_checking:
-            self.history.setdefault(int(self.current_epoch), {"epoch": int(self.current_epoch)})["val_auc_roc"] = auc
+            self.history.setdefault(int(self.current_epoch), {"epoch": int(self.current_epoch)}).update(values)
 
     def on_train_epoch_end(self) -> None:
         row = self.history.setdefault(int(self.current_epoch), {"epoch": int(self.current_epoch)})
@@ -312,6 +341,12 @@ class MultiTaskPredictor:
     def predict_proba(self, frame: pd.DataFrame) -> np.ndarray:
         return self.predict_all_heads(frame)[self.owner.main]
 
+    def for_head(self, head: str) -> "HeadPredictor":
+        """The same network as a predictor of one of its extra heads."""
+        if head not in self.owner.heads:
+            raise ValueError(f"no head {head!r}; this network has {list(self.owner.heads)}")
+        return HeadPredictor(self, head)
+
     def save(self, directory: Path) -> None:
         directory = Path(directory)
         if directory.resolve() == self.directory.resolve():
@@ -320,6 +355,21 @@ class MultiTaskPredictor:
         for name in (CHECKPOINT, BRANCH_FILE, SCALER_FILE, "history.csv", "input_audit_fit.csv"):
             if (self.directory / name).exists():
                 shutil.copyfile(self.directory / name, directory / name)
+
+
+class HeadPredictor:
+    """``FittedPredictor`` view of an extra head (``eval_head``); the checkpoint stays the one of the main target."""
+
+    branch = "image"
+
+    def __init__(self, inner: MultiTaskPredictor, head: str):
+        self.inner, self.head, self.checkpoint_path = inner, head, inner.checkpoint_path
+
+    def predict_proba(self, frame: pd.DataFrame) -> np.ndarray:
+        return self.inner.predict_all_heads(frame)[self.head]
+
+    def save(self, directory: Path) -> None:
+        self.inner.save(directory)
 
 
 # ------------------------------------------------------------------------------------------------- trainer
@@ -463,7 +513,6 @@ class MultiTaskImageBranch:
 
     # ------------------------------------------------------------------ fit
     def fit(self, data: FoldData) -> MultiTaskPredictor:
-        from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
         from pytorch_lightning.loggers import CSVLogger
 
         cfg, seed = self.cfg, int(data.seed)
@@ -497,13 +546,15 @@ class MultiTaskImageBranch:
         sampler = self._sampler(rows, train_ds, seed)
         in_features = len(scaler.table) if scaler is not None else N_CHANNELS
         network, weight_info = self._network(in_features, initialise=True)
+        by_loss = str(cfg.get("checkpoint_tie_break", "earliest")) == "val_loss"
         module = MultiTaskModule(network, self.heads, weights, lr=float(cfg["lr"]), optimizer=str(cfg["optimizer"]),
                                  weight_decay=float(cfg["weight_decay"]), scheduler=str(cfg["scheduler"]),
                                  seg_weight=float(cfg["seg_loss_weight"]), aggregation=self.aggregation,
-                                 positive_class=self.positive_class, frozen=sorted(self._frozen(network)))
-        checkpoint = ModelCheckpoint(dirpath=str(out), filename="best", monitor="val_auc_roc", mode="max", save_top_k=1,
-                                     save_weights_only=True, auto_insert_metric_name=False,
-                                     enable_version_counter=False)
+                                 positive_class=self.positive_class, frozen=sorted(self._frozen(network)),
+                                 selection_loss=by_loss)
+        checkpoint = (TieBreakCheckpoint if by_loss else ModelCheckpoint)(
+            dirpath=str(out), filename="best", monitor="val_auc_roc", mode="max", save_top_k=1, save_weights_only=True,
+            auto_insert_metric_name=False, enable_version_counter=False)
         callbacks: list[Any] = [checkpoint]
         if cfg["early_stopping"]:
             callbacks.append(EarlyStopping(monitor="val_auc_roc", mode="max", patience=int(cfg["early_stopping_patience"]),
@@ -519,6 +570,8 @@ class MultiTaskImageBranch:
         history.to_csv(out / "history.csv", index=False)
         finite = history.dropna(subset=["val_auc_roc"]) if "val_auc_roc" in history else history.iloc[:0]
         best = checkpoint.best_model_score
+        best_epoch = (checkpoint.best_epoch if by_loss else
+                      int(finite.loc[finite["val_auc_roc"].idxmax(), "epoch"]) if len(finite) else None)
         write_json_atomic(out / BRANCH_FILE, {
             "schema_version": MANIFEST_SCHEMA_VERSION, "branch": "image", "kind": "multitask", "fold": int(data.fold),
             "seed": seed, "image_arch": self.arch, "main_target": self.main, "heads": self.heads,
@@ -539,7 +592,8 @@ class MultiTaskImageBranch:
                          "augmentation": str(cfg["augmentation"])},
             "selection": {"monitor": "val_auc_roc (main head only)", "unit": "study",
                           "best_score": float(best) if best is not None else None,
-                          "best_epoch": int(finite.loc[finite["val_auc_roc"].idxmax(), "epoch"]) if len(finite) else None},
+                          **({"tie_break": "lower val_loss (class-weighted cross-entropy of the selection studies)"}
+                             if by_loss else {}), "best_epoch": best_epoch},
             "counts": {"fit_studies": int(len(data.fit)), "training_rows": int(len(rows)),
                        "training_items": len(train_ds), "selection_studies": int(len(selection)),
                        "training_rows_per_collection": {str(k): int(v) for k, v in

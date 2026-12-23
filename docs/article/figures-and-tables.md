@@ -172,7 +172,7 @@ written, reason given); `manual`. No number is estimated for an absent run.
 | Table 3 | Primary and secondary comparisons | the same; Saha 2018 next to our Duke CV (descriptive) |
 | Table 4 | HR×HER2 strata | TCGA and Duke grade 3 |
 | Table 5 | manual; goes to the supplement for Radiology: AI | manual |
-| S1–S8 | models, pooling, partitions, segmentation, site probe and vendor groups, sensitivity and seeds (S6_seeds: repeated outer procedure; S6_members: ensemble members, from `predictions_members.csv`), data sets, model details | the same |
+| S1–S8 | models, pooling, partitions, segmentation, site probe and vendor groups, sensitivity, I-SPY2 treatment arm (paper A: S6_treatment_arm, S6_arms) and seeds (S6_seeds: repeated outer procedure; S6_members: ensemble members, from `predictions_members.csv`), data sets, model details | the same |
 | S9 | – | Oncotype negative result, campaign v2 only; v1 is refused |
 
 **How runs are found.** Only complete evaluations with `cohort_profile=pooled` and `report_unit=patient` count. The model id
@@ -181,6 +181,15 @@ follows from the configuration (`reporting/pooled_runs.py`); `experiment_id` mus
 `R2-scratch`. An id that contradicts the configuration is refused. Two different prediction sets for one slot make it
 pending ("ambiguous"). If an image+tabular run with `fusion_alpha_selection=inner` exists, R2, T0 and F are all taken from
 it, so they share their patients.
+
+**Heads of one training.** An evaluation with `eval_head` fills the slot of that target. The table notes name the target its
+checkpoints were selected on, and `numbers.json::evaluated_heads` lists them. A dedicated run and a head of another run for
+one slot are always "ambiguous" when their predictions differ, whatever their recalibration or fusion.
+
+**Treatment arm (S6, paper A).** Needs `--ispy2_clinical_file` (TCIA clinical table). `T0+arm` against `T0`, both refitted by
+patient-grouped five-fold cross-validation on the I-SPY2 patients of the main model; paired DeLong, no q value. Arms with
+fewer than 30 patients in a fold's fit rows are pooled; a missing arm is its own level. The arm is assigned after the MRI and
+depends on the subtype, so this is no pre-treatment model.
 
 **Statistics.** AUC: DeLong intervals on each held-out collection, never on merged collections. Paired DeLong on common
 patients, with the number lost. One Benjamini-Hochberg family per paper over all secondary tests; q is provisional while one

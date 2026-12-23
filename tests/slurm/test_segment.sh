@@ -89,7 +89,7 @@ assert_contains "$out" 'afterok:@items'
 [[ "$(nsub)" == "$start" && ! -e "$SEGR" ]] || die 'pooled dry run submitted or created directories'
 pass 'pooled stages: unknown/internal stages refused, inputs checked per stage, relaxed behind --dependency'
 
-mkdir -p "$POOL" "$MAMA/converted" "$MAMA/raw/segmentations/expert"
+mkdir -p "$POOL" "$MAMA/converted" "$MAMA/raw/segmentations/expert"; touch "$MAMA/raw/clinical_and_imaging_info.xlsx"
 echo 'patient_id' > "$POOL/phase_records.csv"; echo 'patient_id' > "$MAMA/converted/mask_manifest.csv"
 out=$(STAGE=train bash "$SEG" --config "$SEGCONF" --mri-foundation "$REPO" -- --steps 7)
 items=$(sed -n 's/^pooled-seg items: Slurm ID //p' <<< "$out") train=$(sed -n 's/^pooled-seg train: Slurm ID //p' <<< "$out")
@@ -111,6 +111,7 @@ call=$(last_py)
 assert_eq "$(sed -n 4p "$call")" pooled-seg-items 'items entry point'
 assert_eq "$(arg_value --out_dir "$call")" "$SEGR/items"
 assert_eq "$(arg_value --duke_masks_root "$call")" "$MAMA/raw/segmentations/expert"
+assert_eq "$(arg_value --mama_table "$call")" "$MAMA/raw/clinical_and_imaging_info.xlsx" 'the series uid of every Duke mask'
 assert_eq "$(arg_value --workers "$call")" 16
 mapfile -t job_args < <(awk 'found {print} /segment_mri_core\.slurm$/ {found = 1; print}' "$FAKE_SBATCH_LOG.job$train")
 expect_fail_msg 'segmentation items' env SLURM_ARRAY_TASK_ID=2 bash "${job_args[@]}"

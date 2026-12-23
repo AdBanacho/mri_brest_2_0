@@ -10,7 +10,7 @@ cp -r "$ROOT/configs/campaign" "$ROOT/configs/pooled" "$P/configs/"
 cp "$ROOT/src/mribreast/config/fields.tsv" "$P/src/mribreast/config/"
 cp "$ROOT/docs/article/analysis-plan-pooled.md" "$TMP/shipped-plan.md"
 sed -i "s#$HELIOS_SCRATCH#$SCR#g" "$P"/configs/campaign/* "$P"/configs/pooled/*
-unset POOLED_FINAL POOLED_ACCEPT_GS_INCOMPLETE POOLED_GATE_DECISION MEDICALNET_WEIGHTS EXTERNAL_ROOT MAMA_ROOT POOLED_ROOT \
+unset POOLED_LEDGER POOLED_HOURS_FILE POOLED_VIA_SUBMIT POOLED_FINAL POOLED_ACCEPT_GS_INCOMPLETE POOLED_GATE_DECISION MEDICALNET_WEIGHTS EXTERNAL_ROOT MAMA_ROOT POOLED_ROOT \
   POOLED_SEG_ROOT POOLED_FEATURES_ROOT MRI_FOUNDATION_REPO stage dry_run || true
 SUBMIT=$P/configs/pooled/submit.sh PLAN=$P/docs/article/analysis-plan-pooled.md DEC=$P/runs/pooled/gates/decision.json
 nsub() { local n; n=$(grep -c '^--parsable$' "$FAKE_SBATCH_LOG.all" 2>/dev/null) || true; echo "${n:-0}"; }
@@ -19,6 +19,20 @@ cat > "$TMP/bin/sbatch" <<'FAKE'
 echo --parsable >> "$FAKE_SBATCH_LOG.all"; printf '%s\n' "$@" > "$FAKE_SBATCH_LOG.last"
 echo $((100 + $(wc -l < "$FAKE_SBATCH_LOG.all")))
 FAKE
+# Slurm state: $TMP/live lists "id reason" of jobs in the queue, $TMP/ended lists "id|elapsed seconds|state"
+: > "$TMP/live"; : > "$TMP/ended"; export FAKE_LIVE=$TMP/live FAKE_ENDED=$TMP/ended FAKE_CANCEL=$TMP/cancelled
+cat > "$TMP/bin/squeue" <<'FAKE'
+#!/usr/bin/env bash
+while (($#)); do case $1 in -j) id=$2; shift;; -o) f=$2; shift;; esac; shift; done
+awk -v id="$id" -v f="$f" '$1 == id {print (f == "%r" ? $2 : "PENDING")}' "$FAKE_LIVE"
+FAKE
+cat > "$TMP/bin/sacct" <<'FAKE'
+#!/usr/bin/env bash
+while (($#)); do case $1 in -j) id=$2; shift;; -o) f=$2; shift;; esac; shift; done
+awk -F'|' -v id="$id" -v f="$f" '$1 == id {print (f == "State" ? $3 : f == "ElapsedRaw" ? $2 : $2 "|" $3)}' "$FAKE_ENDED"
+FAKE
+printf '#!/usr/bin/env bash\necho "$1" >> "$FAKE_CANCEL"\n' > "$TMP/bin/scancel"
+chmod +x "$TMP/bin/"*
 gs() { mkdir -p "$SCR/pooled/segmentation/evaluation"; printf '{\n  "status": "%s"\n}\n' "$1" > "$SCR/pooled/segmentation/evaluation/gate_g_s.json"; }
 decision() { mkdir -p "$(dirname "$DEC")"; printf '{\n  "r2_init": "%s",\n  "g_hr": "%s",\n  "g_r3": "%s"\n}\n' "$1" "$2" "$3" > "$DEC"; }
 fixed() { printf '# Analysis plan\n\n**Fixed on 2027-01-05, before any pooled result was seen.**\n' > "$PLAN"; }
@@ -58,37 +72,95 @@ out=$(submit P01); assert_eq "$(nsub)" 2 'train + validate'
 assert_contains "$out" 'train 101 -> validate 102'
 assert_contains "$(cat "$FAKE_SBATCH_LOG.last")" '--dependency=afterok:101'
 assert_contains "$(submit --skip=P01_R2__pcr P01)" 'queued'
+printf '101 None\n102 Dependency\n' > "$TMP/live"           # the ids come from the ledger, not from pipeline.sh
+assert_contains "$(submit P01)" 'queued (train 101, validate 102)'
+expect_fail_msg 'start it with bash configs/pooled/submit.sh' bash "$P/run_experiment.sh" --train --config "$P/configs/pooled/P02_R2__tn.conf"
 assert_contains "$(submit F01)" 'POOLED_FINAL=1'
 assert_contains "$(submit O23)" 'gate G-R3'
 assert_eq "$(nsub)" 2 'queued, final and R3 runs are not submitted'
 out=$(submit --dry-run)
-for name in S01_ F01_ O01_; do assert_not_contains "$out" "$name"; done
-assert_contains "$(submit --dry-run --tier=secondary)" 'S01_R2__hr'
+for name in S03_ F01_ O07_ O05_; do assert_not_contains "$out" "$name"; done
+assert_contains "$(submit --dry-run --tier=secondary)" 'S03_R2-2D__pcr'
 expect_fail_msg 'Unknown tier' submit --tier=all-of-it
 pass 'default tiers are gates + primary; TCGA only with POOLED_FINAL=1; R3 only after its pilot; queued runs reused'
 
-V=$P/runs/pooled/validation
-done_run() { mkdir -p "$V/$1/ev-x"; touch "$V/$1/ev-x/COMPLETE"; printf '{\n  "experiment_id": "%s",\n  "x": 1\n}\n' "$2" > "$V/$1/ev-x/validation_config.json"; }
+# a failed training: its validation waits for ever, and must not block the next submission
+printf '102 DependencyNeverSatisfied\n' > "$TMP/live"; printf '101|36000|FAILED\n' > "$TMP/ended"
+out=$(submit --dry-run P01); assert_contains "$out" 'validation job 102 can never start'; assert_contains "$out" 'would submit'
+[[ ! -e $TMP/cancelled ]] || die 'a dry run cancelled a job'
+out=$(submit P01); assert_contains "$out" 'ended as FAILED'; assert_contains "$out" 'train 103 -> validate 104'
+assert_eq "$(cat "$TMP/cancelled")" 102 'only the stuck validation is cancelled'
+assert_contains "$(cat "$P/runs/pooled/ledger.tsv")" $'\tFAILED\t10.00'                    # 10 h measured instead of 30 estimated
+assert_eq "$(nsub)" 4 'resubmitted once'
+# training finished, evaluation failed: only the evaluation is repeated
+: > "$TMP/live"; printf '101|36000|FAILED\n103|72000|COMPLETED\n104|60|FAILED\n' > "$TMP/ended"
+out=$(submit P01); assert_contains "$out" 'validate 105 (training finished earlier)'; assert_eq "$(nsub)" 5 'evaluation only'
+assert_not_contains "$(cat "$FAKE_SBATCH_LOG.last")" '--dependency'
+printf '105|60|COMPLETED\n' >> "$TMP/ended"
+pass 'stuck validations are reported and cancelled, failed trainings resubmitted, finished ones only evaluated again'
+
+V=$P/runs/pooled/validation CK=$SCR/pooled_v1/checkpoints MASKS=$SCR/pooled/segmentation/unified/mask_manifest.csv
+done_run() { # train id, experiment id, number of evaluations
+  local k
+  for ((k = 1; k <= ${3:-1}; k++)); do
+    mkdir -p "$V/$1/ev-$k"; touch "$V/$1/ev-$k/COMPLETE"; printf '{\n  "experiment_id": "%s",\n  "x": 1\n}\n' "$2" > "$V/$1/ev-$k/validation_config.json"
+  done
+  mkdir -p "$CK/$1"
+  printf '{\n  "config": {\n    "mask_manifest_file": "/x"\n  },\n  "input_fingerprints": {\n    "mask_manifest_file": "sha256:%s",\n    "z": "absent"\n  }\n}\n' \
+    "$(sha256sum < "$MASKS" | cut -d' ' -f1)" > "$CK/$1/train_manifest.json"
+}
 done_run tr-1 P01_R2__pcr; assert_contains "$(submit P01)" 'done'
-done_run tr-2 P03_R1__targets; assert_contains "$(submit --dry-run P03)" 'would submit'      # one of two rows
-done_run tr-3 P03_R1__targets; assert_contains "$(submit --dry-run P03)" 'done'
-assert_eq "$(nsub)" 2 'finished runs are skipped'
-pass 'a run is done when every training row has a complete evaluation'
+done_run tr-2 P02_R2__tn 5; assert_contains "$(submit --dry-run P02)" 'would submit'       # five of six heads evaluated
+done_run tr-2 P02_R2__tn 6; assert_contains "$(submit --dry-run P02)" 'done'
+done_run tr-3 P03_R1__targets; assert_contains "$(submit --dry-run P03)" 'would submit'     # one of two rows
+done_run tr-4 P03_R1__targets; assert_contains "$(submit --dry-run P03)" 'done'
+assert_eq "$(nsub)" 5 'finished runs are skipped'
+echo new >> "$MASKS"
+for call in '' --status; do assert_contains "$(submit $call P01)" 'CHANGED INPUTS: a finished training read another version of: mask_manifest_file'; done
+assert_eq "$(nsub)" 5 'changed inputs are reported, never retrained silently'
+assert_contains "$(submit --dry-run --force P01)" 'would submit train'
+: > "$MASKS"
+pass 'a run is done when every training row and head has a complete evaluation of the current inputs'
+
+# ---- budget
+mkdir -p "$SCR/weights/medicalnet"; touch "$SCR/weights/medicalnet/resnet_18_23dataset.pth"
+L=$P/runs/pooled/ledger.tsv; cp "$L" "$TMP/ledger"
+budget_line() { grep '^GPU budget: ' <<< "$1"; }
+assert_contains "$(budget_line "$(submit --status P01)")" 'GPU budget: 100.79 of 400'       # 70 + 10 h failed + 20 h trained + 0.79 evaluation
+out=$(submit --dry-run O25); assert_contains "$out" 'DEFERRED: GPU budget'
+assert_contains "$(submit --dry-run O07)" 'would submit'
+printf 'x\ttrain\tother\t900\t1\t290\topen\t0\n' >> "$L"
+before=$(nsub); assert_contains "$(submit O07)" 'BLOCKED: GPU budget'; assert_eq "$(nsub)" "$before" 'the limit holds'
+cp "$TMP/ledger" "$L"
+assert_contains "$(submit --set-hours-3d=1.0)" 'hours of one 3D training: 1.0'
+assert_contains "$(submit --dry-run O25)" 'would submit'                                     # cheaper than estimated: it fits now
+submit --set-hours-3d=3.0 > /dev/null; assert_contains "$(submit --dry-run O07)" '2 jobs in a row'
+expect_fail_msg 'needs hours' submit --set-hours-3d=0
+rm -- "$P/runs/pooled/hours_3d"
+decision scratch pass pass; before=$(nsub)
+printf 'x\ttrain\tP02_R2__tn\t901\t1\t0\tCOMPLETED\t0\n' >> "$L"
+out=$(submit O14); first=$((101 + before))
+assert_contains "$out" "training jobs in a row: $first $((first + 1))"                      # 50 h of training > 48 h
+assert_contains "$(cat "$FAKE_SBATCH_LOG.last")" "--dependency=afterok:$((first + 1))"
+assert_eq "$(($(nsub) - before))" 3 'two training jobs and one validation'
+cp "$TMP/ledger" "$L"
+pass 'budget: ledger with measured hours, hard limit, deferred runs refused, long runs split over jobs'
 
 if command -v git > /dev/null; then
-  git -C "$P" init -q; assert_contains "$(submit --dry-run P02)" 'not committed'
+  git -C "$P" init -q; assert_contains "$(submit --dry-run S03)" 'not committed'
   git -C "$P" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m x
-  assert_contains "$(submit --dry-run P02)" 'not committed'
+  assert_contains "$(submit --dry-run S03)" 'not committed'
   git -C "$P" add docs; git -C "$P" -c user.name=t -c user.email=t@example.invalid commit -q -m plan
-  assert_contains "$(submit --dry-run P02)" 'would submit'
-  echo change >> "$PLAN"; assert_contains "$(submit --dry-run P02)" 'not committed'
+  assert_contains "$(submit --dry-run S03)" 'would submit'
+  echo change >> "$PLAN"; assert_contains "$(submit --dry-run S03)" 'not committed'
   pass 'the fixed plan must be committed unchanged'
 fi
 
 out=$(submit --list)
 grep -Eq '^total gates +10 GPU trainings' <<< "$out" || die "gate count: $out"
 grep -Eq '^total primary +60 GPU trainings' <<< "$out" || die "primary count: $out"
-awk '/^total (gates|primary|secondary)/ {for (i = 1; i <= NF; i++) if ($i == "GPU-h") h += $(i-1)} END {exit !(h > 0 && h <= 200)}' <<< "$out" ||
-  die 'gates + primary + secondary exceed the approved 200 GPU-h'
-pass 'budget: gates + primary + secondary stay within the approved 200 GPU-h (estimates)'
+awk '/^total planned/ {n = 1; h = $3} /^total deferred/ {d = $(NF-1)} END {exit !(n && h > 0 && h <= 400 && h + d > 400)}' <<< "$out" ||
+  die "everything outside the deferred tier, with segmentation and the reserve, must fit 400 GPU-h: $out"
+grep -Eq '^primary +P06_RAD__receptors +5 +5 +13 ' <<< "$out" || die 'ER and PR have two folds, not three'
+pass 'budget: all runs outside the deferred tier + segmentation + rerun reserve stay within 400 GPU-h (estimates)'
 printf 'All %d pooled campaign checks passed\n' "$PASSED"

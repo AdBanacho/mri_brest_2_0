@@ -1265,6 +1265,7 @@ def study_main(argv: Sequence[str]) -> int:
                    help="image model id of a run whose experiment_id does not say it, e.g. R2=tr-abc or R2=experiment_id=P02")
     p.add_argument("--oncotype_root", help="receptor: validation root of campaign v2 (v1 is refused)")
     p.add_argument("--segmentation_dir", help="output of the segmentation evaluation (esm_s4_segmentation.csv)")
+    p.add_argument("--ispy2_clinical_file", help="pcr: TCIA I-SPY2 clinical table (treatment arm, side analysis in ESM S6 only)")
     p.add_argument("--acquisition_file", help="CSV with patient_id and e.g. slice_thickness_mm, field_strength")
     p.add_argument("--datasets_dir", default="configs/datasets")
     p.add_argument("--n_boot", type=int, default=2000)
@@ -1282,7 +1283,7 @@ def study_main(argv: Sequence[str]) -> int:
                          Path(a.validation_root), Path(a.out),
                          Options(path(a.checkpoint_root), parse_overrides(a.model), path(a.oncotype_root), path(a.segmentation_dir),
                                  path(a.acquisition_file), Path(a.datasets_dir), a.n_boot, a.seed, a.formats, a.tif_dpi,
-                                 a.render_images))
+                                 a.render_images, path(a.ispy2_clinical_file)))
     print(f"paper: {json.dumps(result, ensure_ascii=True)}")
     return 0
 

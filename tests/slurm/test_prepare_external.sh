@@ -62,7 +62,7 @@ assert_not_contains "$log" 'tok-SECRET'
 pass 'submit queues five chained jobs; $SYNAPSE is stripped from the sbatch environment'
 
 # fetch (login node)
-expect_fail_msg 'export SYNAPSE=<token>' env DATASET=mama_mia bash "$JOB" fetch
+expect_fail_msg 'read -rs SYNAPSE && export SYNAPSE' env DATASET=mama_mia bash "$JOB" fetch
 DATASET=tcga_breast bash "$JOB" fetch --dry-run > /dev/null
 call=$(last_py)
 assert_eq "$(sed -n '1,3p' "$call" | tr '\n' ' ')" '-m mribreast.prepare.external external-fetch ' 'fetch entry point'

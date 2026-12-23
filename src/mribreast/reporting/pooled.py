@@ -82,6 +82,7 @@ class Options:
     formats: Sequence[str] = ()                                      # default: the journal's
     tif_dpi: int | None = None                                       # default: the journal's
     render_images: bool = False
+    ispy2_clinical_file: Path | None = None                          # treatment arm: read by treatment_arm.py only
 
 
 def _source(cell: Cell | Mapping[str, Any]) -> dict[str, str]:
@@ -597,6 +598,9 @@ class Paper:
         if len(folds) != 1:
             raise Missing("saliency needs the one model that held this collection out")
         config = cell.run.config
+        if cell.run.trained_target != cell.run.target:
+            raise Missing(f"{cell.run.run_id} evaluates a further output head: saliency and probes need an evaluation of the "
+                          "target its training was selected on")
         cohort = cli.build_cohort(config)
         trainer = cli.build_trainers({**config, "branches": ["image"]}, cohort)["image"]
         fold = int(folds[0])
@@ -905,7 +909,7 @@ class Paper:
         if any(r["Difference or AUC (95% CI)"] != "pending" for r in rows):
             self.table(slot, "S6_sensitivity", rows, "Sensitivity analyses", [self.q_note()], self.TEST_HIDDEN)
         if self.study == "pcr":
-            slot.lack("I-SPY2 treatment arm added to the receptor baseline: no such predictor in the pooled cohort yet")
+            self.treatment_arm(slot)
         model = self.an.main_model
         seeds = sorted({v for r in self.book.runs for v in r.variant if v.startswith("seed:")})
         rows = []
@@ -947,6 +951,38 @@ class Paper:
         self.table(slot, "S6_members", rows, f"Spread over the training seeds inside the ensemble ({MODEL_NAMES[model]})",
                    ["Same inner splits for every member: initialisation, sampling and augmentation vary, the inner split "
                     "does not. Not the same as repeating the outer procedure with other seeds."])
+
+    def treatment_arm(self, slot: Slot) -> None:
+        """T0+arm against T0 inside I-SPY2 (:mod:`.treatment_arm`): a side analysis, no member of the q family."""
+        from mribreast.reporting import treatment_arm as ta
+
+        path = self.opt.ispy2_clinical_file
+        if path is None or not Path(path).is_file():
+            slot.lack("I-SPY2 treatment arm added to the receptor baseline: clinical table not given (--ispy2_clinical_file)")
+            return
+        try:
+            cell = self.an.cell("T0", self.target, "ISPY2")
+            r = ta.analyse(Path(path), dict(zip(cell.frame["patient_id"], cell.frame["y"].astype(int))))
+        except (Missing, ValueError) as error:
+            slot.lack(f"I-SPY2 treatment arm: {error}")
+            return
+        slot.cite(cell.source)
+        self.numbers["treatment_arm"] = r
+        rows = [{"Model": MODEL_NAMES[m], "Patients, n (events)": f"{r['n']} ({r['events']})",
+                 "AUC (95% CI)": stats.format_ci(r["models"][m]["auc"], r["models"][m]["lo"], r["models"][m]["hi"])}
+                for m in ("T0", "T0+arm")]
+        d = r["difference"]
+        rows[1].update({"ΔAUC (95% CI)": stats.format_ci(d["estimate"], d["lo"], d["hi"]), "P value": self.journal.p(d["p"])})
+        self.table(slot, "S6_treatment_arm", rows, "Treatment arm added to the receptor baseline, I-SPY2 only",
+                   [f"Patient-grouped {r['folds']}-fold cross-validation inside I-SPY2, so the receptor baseline is refitted here and differs "
+                    "from the one of the held-out analysis. The arm was assigned after the MRI and depends on the subtype: this is "
+                    "no pre-treatment prediction model. Paired DeLong, unadjusted P value, side analysis outside the q family.",
+                    f"Arms with fewer than {r['min_arm']} patients in the fit rows of a fold were pooled. Arm not recorded: "
+                    f"{r['missing_arm']} patients."])
+        self.table(slot, "S6_arms", [{"Arm": a["arm"], "Patients, n": a["patients"],
+                                      "pCR, n (%)": f"{a['pcr']} ({100 * a['pcr'] / a['patients']:.0f})",
+                                      "Folds with an own level": f"{a['folds_with_own_level']} of {r['folds']}"} for a in r["arms"]],
+                   "Patients and pCR per I-SPY2 treatment arm", ["Descriptive."])
 
     @staticmethod
     def member_aucs(cell: Any) -> dict[int, float]:
@@ -1036,10 +1072,28 @@ class Paper:
             return f"Repository {kind.lower()} {slot.id}"
         return slot.number if slot.id.startswith("table") == (kind == "Table") else f"{kind} for {slot.number}"
 
+    def head_note(self, slot: Slot) -> str:
+        """Which targets of the slot are heads of a network whose checkpoints were selected on another target."""
+        heads: dict[str, set[str]] = {}
+        for run in self.book.runs:
+            if run.run_id in slot.sources and run.trained_target != run.target:
+                heads.setdefault(run.trained_target, set()).add(run.target)
+
+        def name(key: str) -> str:
+            return TARGET_NAMES.get(key, key)
+        return " ".join(f"{', '.join(sorted(map(name, targets)))}: further output heads of the network trained with "
+                        f"{name(main)} as main target; its checkpoints were selected on {name(main)}, not on these targets."
+                        for main, targets in sorted(heads.items()))
+
     def _write(self, problems: list[str]) -> dict[str, Any]:
         for s in self.slots:
+            note = self.head_note(s)
+            if note:
+                s.caption = f"{s.caption} {note}".strip() if s.figures else s.caption
+                for t in s.tables:
+                    t["notes"].append(note)
             for k, t in enumerate(s.tables):
-                title = f"{self.label(s, 'Table')}{'abc'[k] if len(s.tables) > 1 else ''}. {t['title']}" + (f" [INCOMPLETE: {len(s.reasons)} item(s) pending]" if s.status == "incomplete"
+                title = f"{self.label(s, 'Table')}{'abcdefgh'[k] if len(s.tables) > 1 else ''}. {t['title']}" + (f" [INCOMPLETE: {len(s.reasons)} item(s) pending]" if s.status == "incomplete"
                                                        else "")
                 frame = t["frame"].astype(object).where(t["frame"].notna(), "")
                 write_text_atomic(self.out / "tables" / f"{t['name']}.csv", frame.to_csv(index=False, lineterminator="\n"))
@@ -1065,7 +1119,9 @@ class Paper:
                    "tests": [{"id": t.id, "role": t.role, "family": t.family, "status": t.status, "reason": t.reason, **t.result,
                               "sources": t.sources} for t in self.an.tests],
                    "q_provisional": bool(self.an.pending_tests), "metrics": list(self.an._metrics.values()), **self.numbers,
-                   "models_used": {k: sorted(v) for k, v in self.book.used.items()}}
+                   "models_used": {k: sorted(v) for k, v in self.book.used.items()},
+                   "evaluated_heads": {r.run_id: {"head": r.target, "selected_on": r.trained_target} for r in self.book.runs
+                                       if r.trained_target != r.target}}
         write_json_atomic(self.out / "numbers.json", _json_clean(numbers))
         write_text_atomic(self.out / "paper_report.md", text)
         return {"out_dir": str(self.out), "status": {s.id: s.status for s in self.slots}, "limits": problems, "warnings": self.warnings}

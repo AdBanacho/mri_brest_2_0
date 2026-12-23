@@ -274,3 +274,63 @@ def test_mricore_adapter_small_random_encoder(world, tmp_path):
 def test_mlp_heads():
     out = MultiTaskMLP(7, {"a": 2, "b": 3}, (5,))(torch.randn(4, 7))
     assert out["logits"]["b"].shape == (4, 3)
+
+
+# ------------------------------------------------------------------------------------------------- checkpoint ties
+def _select(checkpoint, epochs, monkeypatch, tmp_path):
+    """Feed ``(auc, loss)`` per epoch to a ModelCheckpoint; the epoch whose weights are on disk at the end."""
+    from types import SimpleNamespace
+
+    saved = []
+    trainer = SimpleNamespace(strategy=SimpleNamespace(reduce_boolean_decision=lambda v: v))
+    monkeypatch.setattr(checkpoint, "_save_checkpoint", lambda t, path: saved.append(epoch))
+    monkeypatch.setattr(checkpoint, "_get_metric_interpolated_filepath_name", lambda *a: str(tmp_path / "best.ckpt"))
+    monkeypatch.setattr(checkpoint, "_should_remove_checkpoint", lambda *a: False)
+    for epoch, (auc, loss) in enumerate(epochs):
+        checkpoint._save_monitor_checkpoint(trainer, {"val_auc_roc": torch.tensor(auc), "val_loss": torch.tensor(loss),
+                                                      "epoch": torch.tensor(epoch), "step": torch.tensor(epoch)})
+    return saved[-1]
+
+
+@pytest.mark.parametrize("epochs, earliest, by_loss", [
+    ([(0.7, 0.9), (0.7, 0.6), (0.7, 0.8)], 0, 1),                 # tie: lower loss, not the untrained first epoch
+    ([(0.7, 0.9), (0.8, 2.0), (0.7, 0.1)], 1, 1),                 # a higher AUC always wins, whatever the loss
+    ([(0.7, 0.5), (0.7, 0.5)], 0, 0),                             # equal in both: earliest
+    ([(float("nan"), 0.1), (0.6, 0.9), (0.6, 0.8)], 1, 2),
+    ([(0.7, float("nan")), (0.7, 3.0)], 0, 1),
+])
+def test_checkpoint_tie_rule(epochs, earliest, by_loss, monkeypatch, tmp_path):
+    from pytorch_lightning.callbacks import ModelCheckpoint
+
+    from mribreast.models.multitask import TieBreakCheckpoint
+    kw = dict(monitor="val_auc_roc", mode="max", save_top_k=1)
+    assert _select(ModelCheckpoint(**kw), epochs, monkeypatch, tmp_path) == earliest
+    tied = TieBreakCheckpoint(**kw)
+    assert _select(tied, epochs, monkeypatch, tmp_path) == by_loss == tied.best_epoch
+
+
+def test_tie_rule_in_a_real_fit(world, tmp_path):
+    """The recorded epoch is the lowest loss among the epochs with the best AUC, and the saved weights are its."""
+    def fit(**kw):
+        cfg = world_cfg(world, **{**feature_overrides(world, "feature_mlp"), "epoch": "6", "lr": "0.05",
+                                  "mlp_hidden_layers": "4", **kw})
+        frame = cli.build_cohort(cfg).frame
+        plan = splits.make_split_plan(frame, cfg)
+        out = tmp_path / kw.get("checkpoint_tie_break", "default")
+        data = FoldData(1, splits.role_frame(plan, frame, 1, ("fit",)), splits.role_frame(plan, frame, 1, ("calibration",)),
+                        3, out)
+        return cli.build_trainers(cfg, cli.build_cohort(cfg))["image"].fit(data), data, out
+
+    import json
+    predictor, data, out = fit(checkpoint_tie_break="val_loss")
+    history = pd.read_csv(out / "history.csv")
+    top = history[history["val_auc_roc"] == history["val_auc_roc"].max()]
+    chosen = json.loads((out / "image_branch.json").read_text())["selection"]
+    assert chosen["best_epoch"] == top.loc[top["val_loss"].idxmin(), "epoch"] and "val_loss" in chosen["tie_break"]
+    p = predictor.predict_proba(data.selection)
+    from sklearn.metrics import roc_auc_score
+    usable = ~np.isnan(p).any(axis=1)
+    assert roc_auc_score(data.selection[LABEL][usable], p[usable, 1]) == pytest.approx(top["val_auc_roc"].iloc[0], abs=1e-6)
+    _, _, plain = fit()
+    assert "val_loss" not in pd.read_csv(plain / "history.csv")
+    assert "tie_break" not in json.loads((plain / "image_branch.json").read_text())["selection"]

@@ -56,6 +56,10 @@ class EnsemblePredictor:
         self.last_member_probabilities = self.member_probabilities(frame)
         return self.last_member_probabilities.mean(axis=0)
 
+    def for_head(self, head: str) -> "EnsemblePredictor":
+        """Ensemble of one extra head: the mean of the members' probabilities for that head."""
+        return EnsemblePredictor([m.for_head(head) for m in self.members], self.seeds, self.branch, self.directory)
+
     def save(self, directory: Path) -> None:
         """Idempotent: the members were written by ``fit``; copies them when saving elsewhere."""
         directory = Path(directory)

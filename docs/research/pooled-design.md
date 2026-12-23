@@ -191,7 +191,7 @@ plane are **never** predictors.
 | P7 campaign, gates, guard, stage | implemented | `23526d3` (R1-juno dropped in `ba421c7`) |
 | P8 tests across tasks | in progress | – |
 | P9 documentation | this update | – |
-| P7b one R2 evaluated on all its heads; choice of the optional runs that fit in 400 GPU-h | approved 2026-12-23, **not built**; after P8 and P9, before P10 | – |
+| P7b one R2 evaluated on all its heads; 400 GPU-h budget with ledger; I-SPY2 treatment arm; TCGA `.les` masks; checkpoint ties | implemented 2026-12-23, tested on synthetic data and fake Slurm only | – |
 | P10 viewer | not started | – |
 
 **Where the code differs from this design**
@@ -204,15 +204,15 @@ plane are **never** predictors.
 | Late phase nearest 450–600 s (§2.3) | the same, but only among phases after the early one |
 | G-init, then G-HR (§8) | both read the runs G01 and G02. These use one head (`hr_pos`), one seed, and DUKE + UCSF-sagittal only |
 | G-R3: "trains stably" (§8) | five folds finished, loss finite and falling, mean AUC > 0.5 (a proposal) |
-| One multi-task R2 serves all targets (§4, §7) | today: one R2 training per main target, and the other heads are auxiliary and not evaluated. Task P7b will change this |
-| ≈ 145–260 GPU-h, up to 410 with R3 (§7) | at an estimated 2 h per 3D training, the tiers gates, primary and secondary need 166 GPU-h, plus 35–70 for segmentation and embeddings. The optional tier, which holds R3, needs about 1,196 more. The full plan does not fit the limit of 400 GPU-h (`configs/pooled/README.md`); P7b will choose |
+| One multi-task R2 serves all targets (§4, §7) | the TN run supplies the receptor, subtype and grade heads; pCR keeps its own training. Checkpoints are selected on the main target only (`docs/protocol.md` §1.8) |
+| ≈ 145–260 GPU-h, up to 410 with R3 (§7) | 374 GPU-h planned: 264 for the runs (at an estimated 2 h per 3D training), 70 for segmentation and embeddings, 40 in reserve. Index phases, the other initialisation, R2-seg, R3, internal pCR CV and four outer seeds (677 GPU-h) are deferred: `submit.sh` refuses them while they do not fit (`configs/pooled/README.md`) |
 | Peak scratch ≈ 250 GB (§7) | the Duke DICOM alone is ≈ 350 GB (estimate) until it is deleted, and nothing deletes it automatically. Accepted by the user on 2026-12-23; free space is checked on Helios first (`docs/pooled-runbook.md`, step 0) |
 
 **Not implemented**
 
-* the I-SPY2 treatment arm, as covariate or added to T0 (§6b ESM S6, §9);
-* the conversion of the TCGA lesion files into masks, which the TCGA test needs;
-* the evaluation of all heads of one R2 network (planned: P7b);
+* the I-SPY2 treatment arm as a covariate of the pooled models (§9). Built instead: `T0+arm` against `T0` inside I-SPY2, a
+  side analysis (§6b ESM S6);
+* the choice of the `.les` coordinate convention for the TCGA masks: the commands exist, the check needs the real images;
 * slice thickness outside Duke in Table 1;
 * running the MAMA-MIA nnU-Net itself: only its published predictions are compared.
 
@@ -396,4 +396,4 @@ per stratum and true/false class, so cases are not cherry-picked).
 5. ~~One paper or two?~~ **Decided 2026-12-22 (user): two papers** (A pCR, B virtual biopsy) on one infrastructure; each
    has its own primary hypothesis at α = 0.05 (no Holm across papers).
 6. **One model, all targets. Decided 2026-12-23 (user): yes.** One trained multi-task R2 is evaluated on all of its heads,
-   instead of one training per target. Planned as task P7b; not built yet.
+   instead of one training per target. Built as task P7b; pCR keeps its own training.

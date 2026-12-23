@@ -169,6 +169,11 @@ class PooledRun:
         return str(self.config["target"])
 
     @property
+    def trained_target(self) -> str:
+        """Main target of the training: checkpoints were selected on it. Differs from ``target`` for ``eval_head``."""
+        return str(self.config.get("trained_target") or self.target)
+
+    @property
     def inner_alpha(self) -> bool:
         return str(self.config.get("fusion_alpha_selection", "fixed")) == "inner"
 
@@ -187,7 +192,8 @@ class Cell:
     def source(self) -> dict[str, str]:
         return {"run_id": self.run.run_id, "train_id": self.run.train_id, "eval_id": self.run.path.name,
                 "branch": self.branch, "model": self.model, "target": self.target, "held_out": self.held_out,
-                "scheme": self.run.scheme}
+                "scheme": self.run.scheme,
+                **({"head_of": self.run.trained_target} if self.run.trained_target != self.target else {})}
 
 
 class Missing(LookupError):
@@ -256,6 +262,10 @@ class Book:
         def quality(run: PooledRun) -> tuple[bool, bool]:
             return run.recalibrated, run.inner_alpha and run.models.get("fusion") in rank
         best = [h for h in hits if quality(h[0]) == quality(hits[0][0])]
+        # a dedicated run and a head of another training (or heads of two trainings) never rank against each other
+        origins = {r.trained_target for r, _ in hits}
+        if len(origins) > 1:
+            best = hits
         distinct = {}
         for run, branch in best:
             rows = run.table[run.table["branch"] == branch].sort_values("patient_id")
@@ -263,8 +273,9 @@ class Book:
             frame = pd.DataFrame({"patient_id": rows["patient_id"], "study_id": "", "prob": rows[column]})
             distinct.setdefault(content_key(branch, frame), run.run_id)
         if len(distinct) > 1:
-            raise Missing(f"{what} is ambiguous: {sorted(distinct.values())} hold different predictions; keep one or "
-                          "name the runs apart (experiment_id)")
+            raise Missing(f"{what} is ambiguous: {sorted(distinct.values())} hold different predictions"
+                          + (f" (trainings selected on {', '.join(sorted(origins))})" if len(origins) > 1 else "")
+                          + "; keep one or name the runs apart (experiment_id)")
         self.used.setdefault(best[0][0].run_id, set()).add(model)
         return best[0]
 

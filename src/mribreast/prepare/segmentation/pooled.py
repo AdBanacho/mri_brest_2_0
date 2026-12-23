@@ -200,11 +200,28 @@ def _save_mask_atomic(mask: np.ndarray, affine: np.ndarray, path: Path) -> None:
     _save_nifti_atomic(mask, affine, path)
 
 
+def duke_case_series(table: str | os.PathLike) -> dict[str, str]:
+    """``DUKE_<nnn>`` -> ``tcia_series_uid`` from the MAMA-MIA table (``clinical_and_imaging_info.xlsx`` or CSV)."""
+    from mribreast.prepare import mama_mia
+
+    frame = mama_mia.read_mama_mia_table(table)
+    if "patient_id" not in frame.columns:
+        raise SegDataError(f"{table}: no patient_id column (MAMA-MIA case ids)")
+    cases = frame["patient_id"].astype(str).str.strip()
+    return {c: u for c, u in zip(cases, frame["series_uid"]) if c.upper().startswith("DUKE")}
+
+
 def map_duke_masks(records: pd.DataFrame, masks_root: str | os.PathLike, out_dir: str | os.PathLike, *,
                    model_id: str = DUKE_MASK_MODEL_ID, known_overlap: str = DUKE_MASK_KNOWN_OVERLAP,
-                   limit: int = 0, log: Callable[[str], None] = print) -> tuple[pd.DataFrame, pd.DataFrame]:
+                   limit: int = 0, log: Callable[[str], None] = print,
+                   case_series: Mapping[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """MAMA-MIA DUKE masks (``<masks_root>/DUKE_<nnn>.nii.gz``) -> ``<out_dir>/masks/Breast_MRI_<nnn>.nii.gz`` on
     the grid of the patient's pre-contrast series in the phase records (our Duke NIfTI) + mask manifest rows.
+
+    ``case_series`` (:func:`duke_case_series`: case -> ``tcia_series_uid``) names the series each mask was drawn on.
+    The mask goes to the study that holds this series; a case without a known series, or whose series is in no phase
+    record, is left out with an audit row. Without the table a patient with one study is accepted (audit detail
+    ``series uid not checked``) and a patient with several studies is left out.
 
     Resumable (an existing mapped file is reused). Returns ``(manifest rows, audit)``."""
     import nibabel as nib
@@ -213,7 +230,9 @@ def map_duke_masks(records: pd.DataFrame, masks_root: str | os.PathLike, out_dir
     from mribreast.prepare import mama_mia
 
     duke = records[records["source"].astype(str) == "duke"]
-    by_patient = {r["patient_id"]: r for r in duke.astype(str).to_dict("records")}
+    by_patient: dict[str, list[dict[str, Any]]] = {}
+    for r in duke.astype(str).to_dict("records"):
+        by_patient.setdefault(r["patient_id"], []).append(r)
     files = sorted(Path(masks_root).glob("DUKE_*.nii.gz")) if Path(masks_root).is_dir() else []
     if limit:
         files = files[:limit]
@@ -226,11 +245,24 @@ def map_duke_masks(records: pd.DataFrame, masks_root: str | os.PathLike, out_dir
         except ValueError:
             audit.append({"case_id": case, "patient_id": "", "status": "bad_case_id", "residual": "", "detail": ""})
             continue
-        record = by_patient.get(patient)
-        if record is None:
+        studies = by_patient.get(patient)
+        if studies is None:
             audit.append({"case_id": case, "patient_id": patient, "status": "no_duke_phase_record", "residual": "",
                           "detail": "patient not in phase_records.csv (source duke)"})
             continue
+        checked = ""
+        if case_series is not None:
+            uid = case_series.get(case, "")
+            hits = [r for r in studies if uid and uid in r["series_uids"].split("|")]
+            problem = ("no_series_uid", "MAMA-MIA table has no tcia_series_uid for this case") if not uid else (
+                "series_not_in_phase_records", f"mask drawn on {uid}, which is in none of the {len(studies)} studies")
+        else:
+            hits, checked = studies, "series uid not checked"
+            problem = ("several_studies", f"{len(studies)} studies and no MAMA-MIA table to tell which one the mask belongs to")
+        if len(hits) != 1:
+            audit.append({"case_id": case, "patient_id": patient, "status": problem[0], "residual": "", "detail": problem[1]})
+            continue
+        record = hits[0]
         target = out_dir / "masks" / f"{patient}.nii.gz"
         residual: Any = ""
         try:
@@ -249,7 +281,7 @@ def map_duke_masks(records: pd.DataFrame, masks_root: str | os.PathLike, out_dir
                           "detail": f"{type(error).__name__}: {error}"})
             log(f"[error] {case}: {error}")
             continue
-        audit.append({"case_id": case, "patient_id": patient, "status": "ok", "residual": residual, "detail": ""})
+        audit.append({"case_id": case, "patient_id": patient, "status": "ok", "residual": residual, "detail": checked})
         rows.append({"patient_id": patient, "study_id": record["study_id"], "series_id": record["pre_series"],
                      "slice_id": "", "path": str(target.resolve()), "class_codes": CLASS_CODES_JSON,
                      "source": "manual", "model_id": model_id, "model_version": mama_mia.PROJECT_ID,
@@ -472,7 +504,8 @@ def build(args) -> dict[str, Any]:
         inputs["mama_mask_manifest"] = str(args.mama_mask_manifest)
     duke_audit = pd.DataFrame()
     if args.duke_masks_root:
-        rows, duke_audit = map_duke_masks(records, args.duke_masks_root, out / "duke_expert", limit=args.limit)
+        rows, duke_audit = map_duke_masks(records, args.duke_masks_root, out / "duke_expert", limit=args.limit,
+                                          case_series=duke_case_series(args.mama_table) if args.mama_table else None)
         from mribreast.imaging.masks.local import mask_manifest_frame
 
         frame = mask_manifest_frame(rows.to_dict("records")) if len(rows) else expert_manifest(pd.DataFrame(
@@ -481,6 +514,7 @@ def build(args) -> dict[str, Any]:
         write_text_atomic(out / "duke_expert" / "mapping_audit.csv", duke_audit.to_csv(index=False, lineterminator="\n"))
         manifests.append((frame, "duke_expert_mapped"))
         inputs["duke_masks_root"] = str(args.duke_masks_root)
+        inputs["mama_table"] = str(args.mama_table or "")
     if not manifests:
         raise SegDataError("pooled-seg-items needs --mama_mask_manifest and/or --duke_masks_root")
     items, audit = build_items(records, manifests, collections=tuple(args.collections))
@@ -545,6 +579,8 @@ def add_parser(sub) -> None:
     p.add_argument("--mama_mask_manifest", default=None, help="mama-mia-convert mask_manifest.csv (ISPY1/ISPY2/NACT)")
     p.add_argument("--duke_masks_root", default=None,
                    help="MAMA-MIA expert masks <DUKE_nnn>.nii.gz (segmentations/expert); mapped onto our Duke grid")
+    p.add_argument("--mama_table", default=None,
+                   help="clinical_and_imaging_info.xlsx (or CSV): its tcia_series_uid says which study a Duke mask belongs to")
     p.add_argument("--out_dir", required=True)
     p.add_argument("--collections", nargs="+", type=str.upper, default=list(SEG_COLLECTIONS))
     p.add_argument("--workers", type=int, default=1, help="processes for the slice cache")

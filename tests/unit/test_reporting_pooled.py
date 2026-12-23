@@ -36,7 +36,8 @@ def full(request, tmp_path_factory):
     root = tmp_path_factory.mktemp(request.param)
     world = World(root).campaign(request.param)
     out = root / "out"
-    assert study_main(argv(world, request.param, out, *DRAFT)) == 0
+    arm = ["--ispy2_clinical_file", str(world.clinical_table())] if request.param == "pcr" else []
+    assert study_main(argv(world, request.param, out, *DRAFT, *arm)) == 0
     return request.param, world, out
 
 
@@ -68,13 +69,13 @@ def test_every_slot_is_produced_with_source_data(full):
     wanted = ["fig1", "fig2", "fig3", "fig4", "fig5", "fig6", "table1", "table2", "table3", "table4", "table5",
               *(f"S{k}" for k in range(1, 9))] + (["S9"] if study == "receptor" else [])
     assert list(slots.index) == wanted
-    done = {"fig1", "fig2", "fig3", "fig4", "fig5", "table1", "table2", "table3", "table4", "S1", "S2", "S3", "S4", "S7"}
-    assert set(slots.index[slots["status"] == "done"]) == done | ({"S6"} if study == "receptor" else set()), slots["reasons"].to_dict()
+    done = {"fig1", "fig2", "fig3", "fig4", "fig5", "table1", "table2", "table3", "table4", "S1", "S2", "S3", "S4", "S6", "S7"}
+    assert set(slots.index[slots["status"] == "done"]) == done, slots["reasons"].to_dict()
     # what cannot exist yet says why
     assert "hardware" in slots.loc["S8", "reasons"]
     assert "--render_images" in slots.loc["fig6", "reasons"] and slots.loc["table5", "status"] == "manual"
     if study == "pcr":
-        assert "treatment arm" in slots.loc["S6", "reasons"]
+        assert "S6_treatment_arm" in slots.loc["S6", "files"] and "S6_arms" in slots.loc["S6", "files"]
         details = pd.read_csv(out / "tables" / "S8_model_details.csv", keep_default_na=False).set_index("Setting")
         assert details.loc["epoch", "R1-mt"] == "40" and "channel_set" in details.index
         assert (details["R1-mt"].reindex(["mri_model", "image_dim", "channel_set", "target_size"]).fillna("") == "").all()
@@ -86,6 +87,42 @@ def test_every_slot_is_produced_with_source_data(full):
     assert {"fig1_flow.csv", "fig3_roc.csv", "fig4_forest.csv", "fig5a_calibration_bins.csv", "fig5a_recalibration.csv",
             "fig6_candidates.csv", "S2_pooling.csv"} <= names
     assert ("fig5b_decision_curve.csv" if study == "pcr" else "fig5b_confusion.csv") in names
+
+
+def test_heads_of_another_training_are_named(full):
+    study, _, out = full
+    heads = _numbers(out)["evaluated_heads"]
+    table = (out / "tables" / "table2_performance.md").read_text(encoding="utf-8")
+    note = "its checkpoints were selected on Triple-negative, not on these targets"
+    if study == "pcr":
+        assert not heads and note not in table
+        return
+    assert {h["head"] for h in heads.values()} == {"hr_pos", "her2_pos", "er_pos", "pr_pos", "subtype4_hr", "grade3"}
+    assert {h["selected_on"] for h in heads.values()} == {"tn_hr"}
+    assert note in table and "HR+" in table.split(note)[0].rsplit("\n", 1)[1]
+    assert note not in (out / "tables" / "S2_pooling.md").read_text(encoding="utf-8")      # no head evaluated there
+
+
+def test_the_treatment_arm_is_a_side_analysis(full):
+    study, _, out = full
+    if study != "pcr":
+        pytest.skip("paper A")
+    numbers = _numbers(out)
+    arm = numbers["treatment_arm"]
+    assert arm["missing_arm"] == 1 and arm["folds"] == 5 and arm["n"] == sum(a["patients"] for a in arm["arms"])
+    assert {a["arm"]: a["folds_with_own_level"] for a in arm["arms"]}["Paclitaxel + rare"] == 0      # pooled in every fold
+    assert not any("arm" in t["id"] for t in numbers["tests"])                                       # not in the q family
+    assert "outside the q family" in (out / "tables" / "S6_treatment_arm.md").read_text(encoding="utf-8")
+
+
+def test_a_dedicated_run_and_a_head_are_never_mixed(small):
+    head = small.run("hr_pos", "R2", "AGE", name="P02_R2__tn", platt=True, head_of="tn_hr")
+    run, _ = load_book(small.val).find("R2", "hr_pos")
+    assert run.trained_target == "tn_hr" and run.path == head
+    # the dedicated run is not recalibrated and has no fusion, so a quality ranking alone would silently prefer the head
+    small.run("hr_pos", "R2", name="S01_R2__hr")
+    with pytest.raises(Missing, match="ambiguous.*trainings selected on hr_pos, tn_hr"):
+        load_book(small.val).find("R2", "hr_pos")
 
 
 def test_no_patient_id_in_public_outputs(full):

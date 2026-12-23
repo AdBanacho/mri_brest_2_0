@@ -643,6 +643,33 @@ Open limits:
 * Real `train_id`s depend on absolute data paths, through `phase_records.csv` and the mask manifest. Moving the data on
   Helios would change them.
 
+## 4z. One model for all targets, budget limit and gap fixes, P7b (executed 2026-12-23, local PC, synthetic data only)
+
+* `eval_head` evaluates every head of one multi-task training. The TN run (P02) also supplies HR, HER2, ER, PR and
+  subtype, so 19 separate run files were deleted.
+* `configs/pooled/budget.sh` keeps a ledger of GPU hours and refuses to pass 400. The planned runs, segmentation,
+  embeddings and a 40 h reserve come to 374.4 GPU-h (estimates). Another 677 GPU-h of runs are deferred.
+* The I-SPY2 treatment-arm side analysis (`paper --ispy2_clinical_file`), and `tcga-les-check` and `tcga-les-convert`
+  for the TCGA lesion masks.
+* Changed inputs and stuck validation jobs are reported, long trainings are chained over the 48 h limit, smoke
+  segmentation folds do not count as finished, and Duke expert masks are matched by series uid.
+* `checkpoint_tie_break=val_loss` for the pooled runs. The default is unchanged.
+
+Verified:
+
+* The targeted unit, review and Bash suites and the pooled end-to-end tests pass, in batches. Afterwards, 133 identity,
+  target, head, config and external tests and the 45 legacy parity tests were run separately and pass.
+* Flipping every held-out label of a head changes no probability or calibration prediction in all three split schemes.
+* Ids outside the pooled study are unchanged. The pooled image ids changed because of the tie rule; no pooled run exists
+  yet.
+
+Open limits:
+
+* Not verified: Helios, real images, real `.les` files (their coordinate convention is still unknown), the real I-SPY2
+  clinical table, and measured GPU time. The full suite was not run in one go.
+* Heads other than the main target use checkpoints selected on the main target, which may cost them performance.
+* Until the deferred runs exist or leave the plan, their rows stay pending and the q values provisional.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

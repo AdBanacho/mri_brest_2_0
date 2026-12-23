@@ -385,3 +385,38 @@ def test_unified_manifest_prefers_expert_over_predicted():
     assert counts["predicted_dropped_for_expert"] == 1
     with pytest.raises(ValueError):
         predict.unified_manifest([(pred, "made_up")])
+
+
+def test_duke_masks_go_to_the_study_their_series_belongs_to(tmp_path):
+    """Patients with two Duke studies: the MAMA-MIA table decides, never the order of the records."""
+    paths = build_dataset(tmp_path)
+    records = pd.read_csv(paths["records"], dtype=str, keep_default_na=False)
+    patient = sorted(EXPERT_DUKE)[0]
+    case = f"DUKE_{int(patient[-3:]):03d}"
+    right = records[records["patient_id"] == patient].iloc[0].to_dict()
+    # a second study of the same patient, listed last, on readable images of another series
+    other = {**right, "study_id": "2.25.second", "pre_series": "other.0", "early_series": "other.1", "series_uids": "other.0|other.1"}
+    for k in (0, 1):
+        source = paths["duke_root"] / f"{right['series_uids'].split('|')[k]}.nii.gz"
+        (paths["duke_root"] / f"other.{k}.nii.gz").write_bytes(source.read_bytes())
+    both = pd.concat([records, pd.DataFrame([other])], ignore_index=True)
+    others = {f"DUKE_{int(p[-3:]):03d}" for p in EXPERT_DUKE} - {case}
+
+    def run(name, table):
+        rows, audit = pooled.map_duke_masks(both, paths["duke_masks"], tmp_path / name, case_series=table)
+        return {r["patient_id"]: r["study_id"] for r in rows.to_dict("records")}, audit.set_index("case_id")["status"].to_dict(), audit
+    known = {f"DUKE_{int(p[-3:]):03d}": records.loc[records["patient_id"] == p, "pre_series"].iloc[0] for p in EXPERT_DUKE}
+    assert run("a", known)[0][patient] == right["study_id"]
+    assert run("b", {**known, case: "other.0"})[0][patient] == "2.25.second"
+    for name, table, status in (("c", {**known, case: "9.9"}, "series_not_in_phase_records"),
+                                ("d", {k: v for k, v in known.items() if k != case}, "no_series_uid"), ("e", None, "several_studies")):
+        studies, statuses, audit = run(name, table)
+        assert patient not in studies and statuses[case] == status, name
+        assert all(statuses[c] == "ok" for c in others)
+    assert (audit.loc[audit["status"] == "ok", "detail"] == "series uid not checked").all()
+
+
+def test_duke_case_series_reads_the_mama_mia_table(tmp_path):
+    path = tmp_path / "table.csv"
+    pd.DataFrame({"patient_id": ["DUKE_001", "ISPY1_1001", "DUKE_002"], "tcia_series_uid": [" 1.2 ", "1.3", ""]}).to_csv(path, index=False)
+    assert pooled.duke_case_series(path) == {"DUKE_001": "1.2"}

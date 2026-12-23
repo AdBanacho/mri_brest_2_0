@@ -57,7 +57,7 @@ def cells(cfg: dict) -> set[tuple]:
     models = [image_model(cfg)]
     if "tabular" in cfg["branches"]:
         models += [tabular_model(cfg), fused_model(models[0], tabular_model(cfg))]
-    return {(m, cfg["target"], scheme_of(cfg), variant_of(cfg)) for m in models}
+    return {(m, schema.eval_target(cfg), scheme_of(cfg), variant_of(cfg)) for m in models}
 
 
 @pytest.mark.parametrize("run", RUNS)
@@ -70,7 +70,10 @@ def test_argv_model_id_and_fixed_settings(resolved, run):
             assert image_model(cfg) == expected and cfg["experiment_id"] == run.replace("R2-other", expected)
             assert cfg["cohort_profile"] == "pooled" and cfg["report_unit"] == "patient"
             assert cfg["selection_split"] == "separate" and cfg["phase_records_file"]
-            assert cfg["recalibration"] == ("none" if cfg["target"] == "subtype4_hr" else "platt")
+            assert cfg["recalibration"] == "platt"         # a four-class head turns it off itself (schema.recalibrates)
+            assert schema.recalibrates(cfg) == (schema.eval_target(cfg) != "subtype4_hr")
+            # equal inner AUC keeps the lower inner loss; frozen features + LR select no checkpoint
+            assert cfg["checkpoint_tie_break"] == ("earliest" if cfg["image_arch"] == "feature_lr" else "val_loss")
             assert cfg["ensemble_seeds"] == (1 if run[0] == "G" or cfg["image_arch"] == "feature_lr" else 5)
             assert bool(cfg["tcga_cohort_file"]) == run.startswith("F") == (cfg["split_scheme"] == "final")
             gates = "gates" in Path(cfg["validation_root"]).parts
@@ -91,6 +94,22 @@ def test_train_and_validate_argv_agree_on_the_training(resolved):
     for run in ("P01_R2__pcr", "P04_R1__single", "O23_R3__pcr"):
         train, val = resolved(run, "scratch", "train"), resolved(run, "scratch")
         assert [schema.train_identity(c) for c in train] == [schema.train_identity(c) for c in val]
+
+
+def test_heads_are_evaluated_from_the_tn_run_and_pcr_keeps_its_own(resolved):
+    trainings = {}
+    for run in RUNS:
+        for cfg in resolved(run, "scratch"):
+            head = schema.eval_target(cfg)
+            if head != cfg["target"]:
+                assert cfg["target"] == "tn_hr" and head in cfg["multitask_targets"] and head not in ("pcr_pooled", "tn_hr")
+                trainings.setdefault(run, set()).add(head)
+    receptors = {"hr_pos", "her2_pos", "er_pos", "pr_pos"}
+    assert trainings == {"P02_R2__tn": receptors | {"subtype4_hr"}, "F01_R2__tcga_tn": receptors | {"subtype4_hr"},
+                         "S04_R2-2D__tn": receptors, "O14_R2__duke_tn": receptors | {"grade3"}}
+    # one training, one evaluation directory per head
+    ids = [(schema.train_id(c, FPS), schema.eval_id(c)) for c in resolved("P02_R2__tn", "scratch")]
+    assert len({t for t, _ in ids}) == 1 and len({e for _, e in ids}) == 6
 
 
 def test_gate_runs_differ_only_in_the_initialisation_and_never_see_ispy2(resolved):

@@ -10,7 +10,7 @@
 #   DATASET=tcga_breast STAGE=download bash prepare_external.slurm run   # one stage here (resumable)
 # MAMA-MIA images need the Synapse token, which never goes into a job: run the download on the login node,
 # then queue the rest:
-#   export SYNAPSE=<token>   # interactive shell only
+#   read -rs SYNAPSE && export SYNAPSE   # interactive shell only; paste the token at the silent prompt
 #   DATASET=mama_mia bash prepare_external.slurm fetch
 #   for s in select check download; do DATASET=mama_mia STAGE=$s bash prepare_external.slurm run; done
 #   DATASET=mama_mia FROM_STAGE=convert bash prepare_external.slurm submit
@@ -117,7 +117,7 @@ py() { "$ENV_DIR/bin/python" -m "$@"; }
 fetch() {
   local dry=$1
   [[ "$DATASET" != mama_mia || "$dry" == true || -n "${SYNAPSE:-}" ]] ||
-    fail "mama_mia lists auth=synapse files: export SYNAPSE=<token> in this shell first (never in a file)"
+    fail "mama_mia lists auth=synapse files: run  read -rs SYNAPSE && export SYNAPSE  in this shell first and paste the token (never on a command line or in a file)"
   cd "$PROJECT_ROOT"
   python_env
   local -a extra=()

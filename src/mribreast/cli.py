@@ -195,6 +195,20 @@ def build_trainers(cfg: Mapping[str, Any], cohort) -> dict[str, Any]:
     return trainers
 
 
+def build_head(cfg: Mapping[str, Any]):
+    """Inputs of ``eval_head`` (``protocol/heads.py``) or ``None``: the head's labelled cohort, the labels the training
+    used, and the tabular partner configured for the head's target."""
+    if not schema.evaluates_head(cfg):
+        return None
+    from mribreast.protocol.heads import HeadInputs
+
+    head_cfg = schema.head_config(cfg)
+    cohort = build_cohort(head_cfg)
+    tabular = (build_trainers({**head_cfg, "branches": ("tabular",)}, cohort)["tabular"]
+               if "tabular" in cfg["branches"] else None)
+    return HeadInputs(target=schema.eval_target(cfg), cohort=cohort, auxiliary=build_auxiliary(cfg), tabular=tabular)
+
+
 def _image_audits(trainers: Mapping[str, Any], cohort) -> dict[str, Any]:
     image = trainers.get("image")
     if image is None or not hasattr(image, "audit"):
@@ -310,7 +324,7 @@ def cmd_validate(argv: Sequence[str]) -> int:
     trainers = build_trainers(cfg, cohort)
     out = run_validation(cfg, cohort, trainers, checkpoint_root=Path(cfg["checkpoint_root"]),
                          validation_root=Path(cfg["validation_root"]),
-                         input_fingerprints=run_fingerprints(cfg, cohort))
+                         input_fingerprints=run_fingerprints(cfg, cohort), head=build_head(cfg))
     print(f"validate: complete -> {out}")
     return 0
 

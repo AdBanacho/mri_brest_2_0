@@ -91,8 +91,9 @@ class World:
         return 1 / (1 + np.exp(-(signal * (y - 0.5) + gen.normal(size=len(y)) - 0.6)))
 
     def run(self, target: str, image: str | None = None, tabular: str | None = None, scheme: str = "loco", name: str | None = None,
-            platt: bool = False, train_groups: Sequence[str] = (), drop: int = 0, **config: Any) -> Path:
-        """One evaluation. ``drop``: number of patients per collection the image branch could not read."""
+            platt: bool = False, train_groups: Sequence[str] = (), drop: int = 0, head_of: str = "", **config: Any) -> Path:
+        """One evaluation. ``drop``: number of patients per collection the image branch could not read. ``head_of``: the
+        evaluation is an output head of a training with that main target."""
         self.n_runs += 1
         train_id, eval_id = f"tr-{self.n_runs:012d}", "ev-ainner-0000abcd" if image and tabular else "ev-a0.5-0000abcd"
         data = self.cohort[self.cohort[target].notna()]
@@ -150,6 +151,7 @@ class World:
                "split_scheme": {"loco": "leave_collection_out", "final": "final"}.get(scheme, "per_run"),
                "collection_filter": [scheme.split(":")[1]] if inside else [], "fusion_alpha_selection": "inner" if image and tabular else "fixed",
                "loco_train_groups": list(train_groups), "phase_selection": "time", "checkpoint_root": str(self.ckpt), **self.inputs,
+               **({"trained_target": head_of, "eval_head": target} if head_of else {}),
                **(IMAGE[image] if image else {}), "lr": 0.0001, "epoch": 40, "batch_size": 8, "recalibration": "platt" if platt else "none"}
         if scheme != "final":         # as configs/pooled/base.conf: only the final models name the TCGA cohort
             cfg["tcga_cohort_file"] = ""
@@ -192,6 +194,18 @@ class World:
                              "held_out_group": {v: k for k, v in FOLDS.items()}.get(fold, "")})
         pd.DataFrame(plan).to_csv(folder / "split_manifest.csv", index=False)
 
+    def clinical_table(self) -> Path:
+        """I-SPY2 clinical table as TCIA spells it, with small arms and one missing arm."""
+        c = self.cohort[self.cohort["collection"] == "ISPY2"].reset_index(drop=True)
+        arms = np.array(["Paclitaxel", "Paclitaxel + A", "Paclitaxel + B", "Paclitaxel + rare"])[[0, 0, 1, 1, 2, 2, 0, 1, 2, 0]]
+        arm = pd.Series(arms[np.arange(len(c)) % 10])
+        arm[np.arange(len(c)) % 40 == 7] = "Paclitaxel + rare"
+        arm[3] = None
+        path = self.root / "ispy2_clinical.csv"
+        pd.DataFrame({"Patient_ID": c["patient_id"].str.replace("ISPY2_", ""), "Arm": arm, "HR": c["hr"], "HER2": c["her2"],
+                      "pCR": c["pcr_pooled"].astype(int), "Age_at_Screening": c["age"]}).to_csv(path, index=False)
+        return path
+
     def campaign(self, study: str, full: bool = True) -> "World":
         """``full``: every pre-specified run that can exist today; else the main runs only."""
         main = {"pcr": "pcr_pooled", "receptor": "tn_hr"}[study]
@@ -199,21 +213,21 @@ class World:
         self.run(main, "R2", tab, platt=True, drop=3, name="P01_R2__main")
         targets = [] if study == "pcr" else ["hr_pos", "her2_pos", "er_pos", "pr_pos"]
         for t in targets:
-            self.run(t, "R2", tab, platt=True)
+            self.run(t, "R2", tab, platt=True, head_of=main)          # P02 evaluated on its heads
         if study == "receptor":
-            self.run("subtype4_hr", "R2")
+            self.run("subtype4_hr", "R2", head_of=main)
             for t in (main, *targets, "subtype4_hr"):
-                self.run(t, "R2", scheme="final", platt=t != "subtype4_hr")
+                self.run(t, "R2", scheme="final", platt=t != "subtype4_hr", head_of="" if t == main else main)
             for t in (main, "her2_pos", "er_pos", "pr_pos", "grade3"):
-                self.run(t, "R2", scheme="internal:DUKE", platt=True)
+                self.run(t, "R2", scheme="internal:DUKE", platt=True, head_of="" if t == main else main)
         if not full:
             return self
         for m in ("R1", "R1-mt", "R2-scratch", "R2-seg", "R2-2D", "R3"):
             self.run(main, m, platt=True)
         self.run(main, "RAD", "T0" if study == "pcr" else None, platt=True, drop=5)
         for t in targets:
-            for m in ("R2-2D", "RAD"):
-                self.run(t, m, platt=True)
+            self.run(t, "R2-2D", platt=True, head_of=main)
+            self.run(t, "RAD", platt=True)
         for g in ("ISPY2", "DUKE"):
             self.run(main, "R1", train_groups=[g], platt=True)
         self.run(main, "R2", phase_selection="index", platt=True)

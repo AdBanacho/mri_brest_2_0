@@ -349,7 +349,9 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
             bad("primary_branch=fusion needs both branches")
         if cfg["primary_branch"] in ("image", "tabular") and cfg["primary_branch"] not in branches:
             bad(f"primary_branch={cfg['primary_branch']} was not trained")
-        if multiclass and cfg["threshold_strategy"] != "fixed_0.5":
+        if evaluates_head(cfg):
+            _validate_eval_head(cfg, bad)
+        elif multiclass and cfg["threshold_strategy"] != "fixed_0.5":
             # multiclass predictions use argmax; a binary threshold is meaningless
             raise ConfigError(f"threshold_strategy=balanced_accuracy is binary-only; use fixed_0.5 (argmax) for "
                               f"{n_classes} classes")
@@ -364,7 +366,7 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
         elif cfg["fusion_alpha_grid"] != FIELDS["fusion_alpha_grid"].default:
             bad("fusion_alpha_grid needs fusion_alpha_selection=inner")
         if recalibrates(cfg):
-            if multiclass:
+            if eval_num_classes(cfg) > 2:
                 bad(f"recalibration=platt is a binary logistic recalibration; target={target} has {n_classes} classes "
                     "(leave recalibration=none)")
             if cfg["selection_split"] == "outer":
@@ -383,6 +385,24 @@ def validate_combinations(cfg: Mapping[str, Any], stage: str) -> None:
             if cfg["box_mode"] != "none":
                 bad("box_mode models need a Duke annotation box at inference and external cohorts have none; apply a "
                     "box_mode=none model (mask_mode models use the cohort's masks_manifest.csv)")
+
+
+def _validate_eval_head(cfg: Mapping[str, Any], bad) -> None:
+    """eval_head != main (docs/protocol.md section 1.8)."""
+    head = cfg["eval_head"]
+    if not uses_multitask(cfg) or head not in cfg["multitask_targets"]:
+        bad(f"eval_head={head} is not an extra head of this training (multitask_targets="
+            f"{','.join(cfg['multitask_targets']) or 'none'}); eval_head=main evaluates target={cfg['target']}")
+    if cfg["selection_split"] == "outer":
+        bad("eval_head needs inner rows for its thresholds; selection_split=outer has none")
+    if cfg["positive_class"] != 1:
+        bad("eval_head evaluates class 1 of the head; positive_class must be 1")
+    if cfg["external_cohort_file"]:
+        bad("the external check evaluates the main target only: leave eval_head=main")
+    spec = target_registry.get_target(head)
+    if "tabular" in cfg["branches"] and cfg["prediction_time"] == "post_biopsy" and spec.profile != "post_biopsy":
+        bad(f"eval_head={head}: the tabular partner of this training uses receptors (prediction_time=post_biopsy), which "
+            "are the source of the head's label; evaluate the head from a training with prediction_time=mri")
 
 
 def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec", bad) -> None:
@@ -511,6 +531,7 @@ def _validate_image_arch(cfg: Mapping[str, Any], spec: "target_registry.TargetSp
                 "seg_loss_weight": seg != 0, "image_feature_groups": bool(cfg["image_feature_groups"]),
                 "augmentation": cfg["augmentation"] != "none", "crop_spacing": cfg["crop_spacing"] != 1.0,
                 "batch_sampling": cfg["batch_sampling"] != "legacy",
+                "checkpoint_tie_break": cfg["checkpoint_tie_break"] != "earliest",
                 "duke_lesion_source": boxes_for_duke(cfg),
                 "pretrained_weights_file": bool(cfg.get("pretrained_weights_file")),
                 "sam_checkpoint_file": bool(cfg.get("sam_checkpoint_file")),
@@ -550,8 +571,9 @@ def _validate_image_arch(cfg: Mapping[str, Any], spec: "target_registry.TargetSp
         if overlap:
             bad(f"feature group(s) {sorted(overlap)} would feed both the image and the tabular branch")
         if arch == "feature_lr":
-            if aux or cfg["batch_sampling"] != "legacy":
-                bad("image_arch=feature_lr is a single-task logistic regression: no multitask_targets / batch_sampling")
+            if aux or cfg["batch_sampling"] != "legacy" or settings["checkpoint_tie_break"]:
+                bad("image_arch=feature_lr is a single-task logistic regression: no multitask_targets / batch_sampling / "
+                    "checkpoint_tie_break")
             return
     else:
         if cfg["image_feature_groups"]:
@@ -647,6 +669,29 @@ def label_scheme_name(cfg: Mapping[str, Any]) -> str:
     return cfg["label_scheme"] if target == target_registry.DEFAULT_TARGET else target
 
 
+MAIN_HEAD = "main"
+
+
+def evaluates_head(cfg: Mapping[str, Any]) -> bool:
+    """``validate`` evaluates an extra head of a multi-task training instead of its main target."""
+    return cfg.get("eval_head", MAIN_HEAD) != MAIN_HEAD
+
+
+def eval_target(cfg: Mapping[str, Any]) -> str:
+    """Target whose labels the evaluation uses: the evaluated head, else the training target."""
+    return cfg["eval_head"] if evaluates_head(cfg) else cfg.get("target", target_registry.DEFAULT_TARGET)
+
+
+def eval_num_classes(cfg: Mapping[str, Any]) -> int:
+    return target_registry.get_target(cfg["eval_head"]).num_classes if evaluates_head(cfg) else num_classes(cfg)
+
+
+def head_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """The configuration as if the evaluated head were the target: labels, eligibility and predictor policy of its
+    cohort and of its tabular partner. Never used for ``train_id`` or for the image model."""
+    return {**cfg, "target": eval_target(cfg), "multitask_targets": (), "eval_head": MAIN_HEAD}
+
+
 def primary_branch(cfg: Mapping[str, Any]) -> str:
     if cfg.get("primary_branch", "auto") != "auto":
         return cfg["primary_branch"]
@@ -672,7 +717,9 @@ DEFAULT_OMITTED_IDENTITY_FIELDS = ("target", "split_scheme", "cohort_profile", "
                                    "mask_qc_filter", "image_arch", "image_feature_groups", "multitask_targets",
                                    "seg_loss_weight", "batch_sampling", "augmentation",
                                    # task P5c
-                                   "loco_train_groups", "duke_lesion_source")
+                                   "loco_train_groups", "duke_lesion_source",
+                                   # task P7b
+                                   "checkpoint_tie_break")
 #: split scheme that holds out whole collection groups (protocol/splits.py, docs/protocol.md section 1.2)
 LEAVE_COLLECTION_OUT = "leave_collection_out"
 #: split scheme of the final model: every development collection trains, external_test (TCGA) is evaluated once
@@ -764,16 +811,19 @@ def selects_alpha(cfg: Mapping[str, Any]) -> bool:
 
 
 def recalibrates(cfg: Mapping[str, Any]) -> bool:
+    """Platt recalibration is binary: a multiclass head next to binary ones (one validate grid) is evaluated without."""
+    if evaluates_head(cfg) and eval_num_classes(cfg) > 2:
+        return False
     return cfg.get("recalibration", "none") != "none"
 
 
 def eval_identity(cfg: Mapping[str, Any]) -> dict[str, Any]:
     """Validate fields of ``eval_id``. The alpha-selection fields enter only with ``fusion_alpha_selection=inner``
-    (then instead of the unused ``fusion_alpha``) and ``recalibration`` only when it is not ``none``, so every earlier
-    ``eval_id`` is unchanged."""
+    (then instead of the unused ``fusion_alpha``) ``recalibration`` only when it is not ``none`` and ``eval_head`` only when a
+    head other than the main target is evaluated, so every earlier ``eval_id`` is unchanged."""
     inner = selects_alpha(cfg)
     skip = (*EXTERNAL_IDENTITY_FIELDS, *(("fusion_alpha",) if inner else ALPHA_SELECTION_FIELDS),
-            *(() if recalibrates(cfg) else ("recalibration",)))
+            *(() if recalibrates(cfg) else ("recalibration",)), *(() if evaluates_head(cfg) else ("eval_head",)))
     ident = {
         f.key: format_value(f, cfg[f.key])
         for f in FIELDS.values()

@@ -279,7 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--overwrite", action="store_true", help="replace outputs made with different settings")
     p.set_defaults(func=_segment)
 
-    from mribreast.prepare import external, ispy2, mricore_embed, phases, radiomics, tcga_breast
+    from mribreast.prepare import external, ispy2, mricore_embed, phases, radiomics, tcga_breast, tcga_lesions
 
     mricore_embed.add_parser(sub)
     radiomics.add_parser(sub)      # pooled radiomics (PyRadiomics is imported only when it runs)
@@ -287,6 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     mama_mia.add_parser(sub)       # mama-mia-fetch | -convert | -box-check | -summary
     ispy2.add_parser(sub)          # ispy2-select | -download | -convert | -tables
     tcga_breast.add_parser(sub)    # tcga-breast-manifest | -download | -convert | -tables
+    tcga_lesions.add_parser(sub)   # tcga-les-check | tcga-les-convert (TCIA .les lesion masks)
     external.add_parser(sub)       # external-fetch | -select | -check | -download | -cohort (all datasets)
     phases.add_parser(sub)         # pooled-phases (time-based DCE phase selection, pooled cohort)
     from mribreast.prepare.segmentation import evaluate as seg_evaluate

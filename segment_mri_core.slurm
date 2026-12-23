@@ -125,6 +125,7 @@ else   # pooled study: inputs from the environment (pipeline.sh passes absolute 
   out_dir=${out_dir:+$(resolve "$out_dir" "$PWD")}
   out_dir=${out_dir:-$SEG_ROOT}
   RECORDS=$POOLED_ROOT/phase_records.csv MAMA_MASKS=$MAMA_ROOT/converted/mask_manifest.csv
+  MAMA_TABLE=$MAMA_ROOT/raw/clinical_and_imaging_info.xlsx   # tcia_series_uid: the study each Duke mask was drawn on
   DUKE_MASKS=$MAMA_ROOT/raw/segmentations/expert ITEMS=$out_dir/items TRAIN_DIR=$out_dir/train
 fi
 
@@ -146,6 +147,7 @@ preflight() {
           [[ -f "$RECORDS" ]] || missing+=("phase records: $RECORDS (pipeline.sh stage pooled_data)")
           [[ -f "$MAMA_MASKS" ]] || missing+=("MAMA-MIA mask manifest: $MAMA_MASKS (prepare_mama_mia.slurm STAGE=convert)")
           [[ -d "$DUKE_MASKS" ]] || missing+=("MAMA-MIA expert masks (DUKE_*.nii.gz): $DUKE_MASKS (STAGE=fetch)")
+          [[ -f "$MAMA_TABLE" ]] || missing+=("MAMA-MIA table (series uid of every Duke mask): $MAMA_TABLE (STAGE=fetch)")
           [[ "$stage" != train || ! "$job_mode" == true || -f "$ITEMS/COMPLETE" ]] || missing+=("segmentation items: $ITEMS/COMPLETE");;
         eval) [[ -f "$ITEMS/COMPLETE" ]] || missing+=("segmentation items: $ITEMS/COMPLETE (STAGE=train)");;
         predict)
@@ -176,7 +178,7 @@ case "$stage" in
       --output_dir "$out_dir" --previews 50 "${extra[@]}");;
   items)
     COMMAND=(-m mribreast prepare-data pooled-seg-items --phase_records "$RECORDS" --mama_mask_manifest "$MAMA_MASKS"
-      --duke_masks_root "$DUKE_MASKS" --out_dir "$ITEMS" --workers "${SLURM_CPUS_PER_TASK:-8}");;
+      --duke_masks_root "$DUKE_MASKS" --mama_table "$MAMA_TABLE" --out_dir "$ITEMS" --workers "${SLURM_CPUS_PER_TASK:-8}");;
   train)
     task=${SLURM_ARRAY_TASK_ID:-'<array task id>'}
     COMMAND=(-m mribreast prepare-data pooled-seg-train --items_dir "$ITEMS" --out_dir "$TRAIN_DIR" --fold "$task"
@@ -186,7 +188,7 @@ case "$stage" in
       --out_dir "$out_dir/evaluation" --mri_foundation_repo "$repo" --annotation_boxes_file "$BOXES"
       --device cuda --batch_size 16)
     for key in ${NNUNET[@]+"${NNUNET[@]}"}; do COMMAND+=(--nnunet_mask_manifest "$key"); done
-    [[ -z "${NNUNET_DUKE_MASKS:-}" ]] || COMMAND+=(--nnunet_duke_masks_root "$NNUNET_DUKE_MASKS" --phase_records "$RECORDS")
+    [[ -z "${NNUNET_DUKE_MASKS:-}" ]] || COMMAND+=(--nnunet_duke_masks_root "$NNUNET_DUKE_MASKS" --phase_records "$RECORDS" --mama_table "$MAMA_TABLE")
     COMMAND+=("${extra[@]}");;
   predict)
     COMMAND=(-m mribreast prepare-data pooled-seg-predict --phase_records "$RECORDS"

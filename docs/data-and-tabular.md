@@ -432,6 +432,9 @@ survival) say why they are not implemented and are rejected by `validate_combina
   so they can be late-fused with a tabular baseline. One group cannot be in both.
 * **Baselines**: T0 = `branches=tabular, feature_model=logreg, feature_groups=clinical,pathology,
   prediction_time=post_biopsy` (age, HR, HER2; pCR targets); AGE = `feature_groups=clinical` (age only).
+* **I-SPY2 treatment arm**: never a predictor. No cohort table carries it and no policy profile allows it. Only the side
+  analysis `reporting/treatment_arm.py` reads it from the TCIA clinical table (`python -m mribreast.reporting.treatment_arm
+  --clinical_file <xlsx> --out <json>`, or `paper --study pcr --ispy2_clinical_file <xlsx>`).
 * **Extra heads**: `load_auxiliary(cfg)` builds the label table of `multitask_targets` (development rows only; one column
   `target__<key>` per target). Who may use which row: docs/protocol.md §1.4.
 * Tests: `tests/unit/test_data_pooled.py`, `tests/review/test_review_pooled_leakage.py` (synthetic tables only).

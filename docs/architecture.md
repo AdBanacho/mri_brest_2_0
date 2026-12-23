@@ -23,7 +23,7 @@ coordinator (owner of `config/`, `contracts.py`, `artifacts/`, `reporting/metric
 | `mribreast.cli` | Composition root: builds sources, providers, branch trainers from the resolved config and calls protocol functions. `python -m mribreast {prepare,train,validate,summarize,paper,import-legacy,make-synthetic,prepare-data,archive,fields}` | everything |
 | `run_experiment.sh/.slurm` | Bash-only controller: reads `experiment.conf` + `fields.tsv`, expands grid, submits arrays, frozen snapshots, compute-node env | `fields.tsv` |
 | `pipeline.sh` | Login-node entry point: runs or submits every pending stage, records job ids (docs/slurm.md) | the root `*.slurm` scripts, `configs/*/submit.sh` |
-| `configs/pooled/` | Pooled study: run files, `guard.sh` (gates and fixed plan, also checked by the controller), `gates.py` (`decision.json`; standard library only) (`configs/pooled/README.md`, `docs/pooled-runbook.md`) | controller, finished gate evaluations |
+| `configs/pooled/` | Pooled study: run files, `guard.sh` (gates and fixed plan, also checked by the controller), `budget.sh` (400 GPU-h limit and job ledger), `gates.py` (`decision.json`; standard library only) (`configs/pooled/README.md`, `docs/pooled-runbook.md`) | controller, finished gate evaluations |
 
 No module performs network access or reads data at import time. Infrastructure
 (paths, providers, models) is constructed only in `cli.py`.
@@ -139,10 +139,16 @@ collection assignment is part of `split_hash`; other plans are byte-identical. `
 | `logreg_cs, logreg_cv_folds` | only when a logistic regression is fitted (`feature_model=logreg`, `image_arch=feature_lr`) |
 | `fusion_alpha_selection, fusion_alpha_grid` | `eval_id`, only with `inner`; then instead of `fusion_alpha` (`ev-ainner-<hash8>`) |
 | `mri_foundation_repo` | never (location of the model code) |
+| `checkpoint_tie_break` | `train_id`, only when not `earliest` (P7b, `docs/protocol.md` §1.9) |
+| `eval_head` | `eval_id`, only when not `main` (P7b, `docs/protocol.md` §1.8); the training is the same |
 
 `mask_kind=mixed`, `feature_model=logreg`, feature group `radiomics_pooled` and `split_scheme=final` are new choices of
 existing fields. Runs with `channel_set=dce4` record `input_fingerprints.study_images`: one hash over name and size of
 every image file they use (several image roots; not part of `train_id`).
+
+Evaluating a head (P7b): `cli.build_head` builds `protocol.heads.HeadInputs` (cohort of the head's target, the auxiliary
+label table, the tabular partner) and hands it to `run_validation(head=…)`. Image predictors of multi-task networks offer
+`for_head(target)`. The I-SPY2 treatment arm is read by `reporting/treatment_arm.py` only and is in no cohort table.
 
 Contract changes: `FoldData.auxiliary` (rows and labels of the extra heads a fit may use; `None` for single-task
 models) and `FoldData.resume_dir` (persistent directory for resumable parts of a fit); `contracts.AuxiliaryTable` (labels of

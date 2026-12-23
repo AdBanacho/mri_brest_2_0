@@ -11,6 +11,7 @@ from mribreast import cli
 from mribreast.contracts import COHORT_ROLE, COLLECTION_GROUP, LABEL, PATIENT_ID, STUDY_ID, FoldData, target_column
 from mribreast.models import multitask
 from mribreast.protocol.train import run_training
+from mribreast.protocol.validate import run_validation
 from tests.pooled_world import world_cfg, write_world
 
 
@@ -98,11 +99,32 @@ def test_changing_every_non_fit_label_changes_nothing_a_trainer_gets(world, tmp_
     pd.testing.assert_frame_equal(first.fit, b.seen[0].fit)
 
 
-def test_validate_stage_never_loads_auxiliary_labels():
-    import inspect
+def test_validating_the_main_target_never_loads_auxiliary_labels(tmp_path, monkeypatch):
+    """Only ``eval_head`` (task P7b) may read the extra labels in the validate stage; there they define the head's rows and
+    tests/review/test_review_pooled_heads.py checks what they may influence."""
+    from tests.pooled_world import feature_overrides, world_cfg, write_world
 
-    assert "auxiliary" not in inspect.getsource(cli.cmd_validate)
-    assert "auxiliary" not in inspect.getsource(__import__("mribreast.protocol.validate", fromlist=["x"]))
+    world = write_world(tmp_path, images=False)
+
+    def config(stage, **extra):
+        return world_cfg(world, stage, **feature_overrides(world, "feature_mlp"), target="tn_hr", multitask_targets="hr_pos",
+                         mlp_hidden_layers="4", epoch="1", **extra)
+    train = config("train")
+    cohort = cli.build_cohort(train)
+    run_training(train, cohort, cli.build_trainers(train, cohort), checkpoint_root=tmp_path / "ckpt",
+                 input_fingerprints={}, auxiliary=cli.build_auxiliary(train))
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("auxiliary labels were read")
+    monkeypatch.setattr(cli, "build_auxiliary", forbidden)
+    monkeypatch.setattr("mribreast.protocol.validate.head_fold", forbidden)
+    cfg = config("validate")
+    head = cli.build_head(cfg)
+    assert head is None
+    run_validation(cfg, cohort, cli.build_trainers(cfg, cohort), checkpoint_root=tmp_path / "ckpt",
+                   validation_root=tmp_path / "val", input_fingerprints={}, head=head)
+    with pytest.raises(AssertionError, match="were read"):
+        cli.build_head(config("validate", eval_head="hr_pos"))
 
 
 def test_train_and_validate_code_does_not_import_prepare():

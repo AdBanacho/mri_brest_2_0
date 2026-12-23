@@ -208,7 +208,7 @@ Box extent in voxels, median (IQR):
 The header is six little-endian uint16 values `(y0, x0, z0, y1, x1, z1)`, inclusive. The mask is int8 in MATLAB
 column-major order. The coordinate base (0 or 1) and which DCE series the coordinates refer to (the annotated
 sequence; `S2` = second DCE sequence) are **not documented**. They must be checked on the images
-(TC-D-TCGA-07).
+(TC-D-TCGA-07; commands in §5.3).
 
 ## 5. Design: adding TCGA to the workflow
 
@@ -291,6 +291,20 @@ Three sources, in order of preference:
 The box must be transferred from the annotated series to the selected phase. When both come from the same
 multiphase series this is the identity. Otherwise it goes through world (LPS) coordinates using the NIfTI
 affines.
+
+**Commands (2026-12-23, tested on synthetic files only, never on the real ones):**
+
+* `python -m mribreast prepare-data tcga-les-check --lesions_zip <zip> --phase_records <csv> --out_dir <dir>` tries eight
+  conventions, named `base<0|1>-<yx|xy>-<up|down>` (first index, order of the in-plane axes, slice order). For each it
+  compares the contrast enhancement inside the mask with that in a shell around it. It writes `les_check.csv` (case by
+  convention), `report.json`, `check_audit.csv` and overlay PNGs. A convention counts as supported only when it beats every
+  other one in at least 70 % of at least 10 cases; otherwise the report says `unresolved`. Mirrored in-plane axes are not
+  tried, so look at the overlays before choosing.
+* `python -m mribreast prepare-data tcga-les-convert ... --check_report <report.json> --convention <name> --out_dir <dir>`
+  writes the masks and `mask_manifest.csv` for `TCGA_MASK_MANIFEST`. The convention has no default. One that the report does
+  not support needs `--accept_unsupported "<reason>"`, which is stored in `conversion.json`.
+* Only lesion 1 drawn on the first DCE sequence is converted. `S2` files and second lesions are left out and listed in the
+  audit.
 
 ### 5.4 Label mapping and leakage notes
 
@@ -485,4 +499,5 @@ Run with `prepare_external.slurm` (`docs/slurm.md` "External cohorts"; contract
   `subtype` from receptors; `rs_research` = `GHI_RS Score` (research RNA score, **not** Oncotype, §4.3); `pcr` and
   `grade` empty (not available); `phase_count`/`series_uids` from `tcga_study_table.csv`; studies with
   `study_status != ok` are excluded with that reason in `cohort_audit.csv`. **No `masks_manifest.csv` yet:** the
-  `.les` coordinate base and series are unverified (TC-D-TCGA-07), so `mask_available = 0`.
+  `.les` coordinate base and series are unverified (TC-D-TCGA-07), so `mask_available = 0`. The pooled study takes its TCGA
+  masks from `tcga-les-convert` (§5.3) instead.

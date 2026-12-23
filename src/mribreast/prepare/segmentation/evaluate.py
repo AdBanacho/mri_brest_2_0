@@ -300,7 +300,8 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         records = pd.read_csv(args.phase_records, dtype=str, keep_default_na=False)
         rows, audit = pooled.map_duke_masks(records, args.nnunet_duke_masks_root, out / "nnunet_duke",
                                             model_id="mama-mia-automatic",
-                                            known_overlap="MAMA-MIA automatic (nnU-Net) masks mapped onto our Duke grid")
+                                            known_overlap="MAMA-MIA automatic (nnU-Net) masks mapped onto our Duke grid",
+                                            case_series=pooled.duke_case_series(args.mama_table) if args.mama_table else None)
         if len(rows):
             from mribreast.imaging.masks.local import mask_manifest_frame
 
@@ -355,6 +356,7 @@ def add_parser(sub) -> None:
     p.add_argument("--nnunet_duke_masks_root", default=None,
                    help="MAMA-MIA automatic (nnU-Net) DUKE masks <DUKE_nnn>.nii.gz, mapped onto our Duke grid")
     p.add_argument("--phase_records", default=None, help="needed with --nnunet_duke_masks_root")
+    p.add_argument("--mama_table", default=None, help="MAMA-MIA table: assigns the --nnunet_duke_masks_root masks by series uid")
     p.add_argument("--collections", nargs="+", type=str.upper, default=list(pooled.SEG_COLLECTIONS))
     p.add_argument("--group", action="append", default=[], metavar="NAME=C1,C2")
     p.add_argument("--device", default="auto")

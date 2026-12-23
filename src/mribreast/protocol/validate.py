@@ -20,6 +20,8 @@ scale -> one evaluation of the outer fold.
 from __future__ import annotations
 
 import logging
+import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -31,9 +33,11 @@ from mribreast import CONFIG_SCHEMA_VERSION, MANIFEST_SCHEMA_VERSION
 from mribreast.artifacts import (ArtifactMismatch, atomic_dir, code_version, environment_versions, file_fingerprint,
                                  is_complete, mark_complete, read_json, write_json_atomic, write_text_atomic)
 from mribreast.config import schema
-from mribreast.contracts import (LABEL, PATIENT_ID, STUDY_ID, BranchTrainer, CohortTable, predictions_frame)
+from mribreast.contracts import (LABEL, PATIENT_ID, STUDY_ID, BranchTrainer, CohortTable, FoldData, predictions_frame)
 from mribreast.protocol import splits
+from mribreast.protocol.auxiliary import auxiliary_fingerprint
 from mribreast.protocol.fusion import branch_frame, choose_alpha, fuse_aligned, fuse_probabilities
+from mribreast.protocol.heads import TRAINED_EVERY_FOLD, HeadInputs, head_fold, never_evaluated
 from mribreast.protocol.manifests import (EVALUATION_MANIFEST, SPLIT_MANIFEST, TRAIN_MANIFEST, check_schema,
                                           cohort_csv_text, prepared_frame, text_fingerprint, verify_fold,
                                           verify_train_manifest)
@@ -140,23 +144,72 @@ def _recalibration_report(params: pd.DataFrame, roles: tuple[str, ...]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _check_applied_once(out_dir: Path) -> None:
-    """split_scheme=final: the external test set is evaluated once per trained model, with one evaluation setting."""
-    others = sorted(p.name for p in out_dir.parent.glob("ev-*") if p != out_dir and is_complete(p)) \
+def _check_applied_once(out_dir: Path, head: str | None) -> None:
+    """split_scheme=final: the external test set is evaluated once per trained model and head, with one evaluation
+    setting. ``head``: the evaluated extra head, ``None`` = the main target."""
+    others = sorted(p.name for p in out_dir.parent.glob("ev-*") if p != out_dir and is_complete(p)
+                    and read_json(p / EVALUATION_MANIFEST).get("evaluated_head", {}).get("head") == head) \
         if out_dir.parent.is_dir() else []
     if others:
         raise ArtifactMismatch(f"split_scheme=final evaluates the external test set once; {out_dir.parent} already holds "
                                f"{others}. A second evaluation setting would be chosen on the test set")
 
 
+def _head_report(info: Mapping[str, Any]) -> str:
+    lines = ["", "## Evaluated head", "",
+             f"Head `{info['head']}` of a multi-task network trained with main target "
+             f"`{info['trained_with_main_target']}`. {info['note'][0].upper()}{info['note'][1:]}.", "",
+             "| fold | fit | threshold | evaluated | of these without a main label |", "| --- | --- | --- | --- | --- |"]
+    lines += [f"| {k} | {v['fit_studies']} | {v['threshold_studies']} | {v['outer_studies']} | "
+              f"{v['outer_studies_without_main_label']} |" for k, v in info["folds"].items()]
+    lines += ["", f"Never evaluated (no main label, so they trained every fold): {info['never_evaluated_studies']}."]
+    return "\n".join(lines) + "\n"
+
+
 def _csv(frame: pd.DataFrame) -> str:
     return frame.to_csv(index=False, lineterminator="\n")
 
 
+def _fit_partner(head: HeadInputs, rows: Any, fold: int, seed: int, directory: Path) -> Any:
+    """Tabular partner (T0 / AGE) of an evaluated head, fitted on the head's fit rows of this fold."""
+    out = directory / f"fold_{fold}" / "tabular"
+    out.mkdir(parents=True)
+    predictor = head.tabular.fit(FoldData(fold=fold, fit=rows.fit.copy(), selection=rows.selection.copy(), seed=seed,
+                                          output_dir=out))
+    predictor.save(out)
+    return predictor
+
+
+def _check_head_classes(name: str, fold: int, head: str, frame: pd.DataFrame, num_classes: int) -> None:
+    missing = sorted(set(range(num_classes)) - set(frame[LABEL].astype(int)))
+    if missing:
+        raise ValueError(f"fold {fold}: head {head} has no {name} patient of class(es) {missing}; its thresholds cannot "
+                         "be set without held-out labels")
+
+
+PARTNER_DIR = "head_models"
+
+
 def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[str, BranchTrainer], *,
-                   checkpoint_root: Path, validation_root: Path, input_fingerprints: Mapping[str, str]) -> Path:
-    """Evaluate a complete training run; return the published evaluation directory."""
-    num_classes = schema.num_classes(cfg)
+                   checkpoint_root: Path, validation_root: Path, input_fingerprints: Mapping[str, str],
+                   head: HeadInputs | None = None) -> Path:
+    """Evaluate a complete training run; return the published evaluation directory.
+
+    ``cohort`` is always the cohort of the main target: it identifies the training. ``head`` (required when
+    ``eval_head`` is not ``main``) supplies the labels of the evaluated head and its tabular partner."""
+    if schema.evaluates_head(cfg) != (head is not None) or (head and head.target != cfg["eval_head"]):
+        raise ValueError(f"eval_head={cfg.get('eval_head', 'main')} does not match the head inputs supplied")
+    if head is None:
+        return _run_validation(cfg, cohort, trainers, None, None, checkpoint_root, validation_root, input_fingerprints)
+    with tempfile.TemporaryDirectory(prefix="mribreast-head-") as work:
+        return _run_validation(cfg, cohort, trainers, head, Path(work), checkpoint_root, validation_root,
+                               input_fingerprints)
+
+
+def _run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mapping[str, BranchTrainer],
+                    head: HeadInputs | None, work: Path | None, checkpoint_root: Path, validation_root: Path,
+                    input_fingerprints: Mapping[str, str]) -> Path:
+    num_classes = schema.eval_num_classes(cfg)
     positive = int(cfg["positive_class"])
     tid = schema.train_id(cfg, input_fingerprints)
     eid = schema.eval_id(cfg)
@@ -164,7 +217,9 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
     train_dir = Path(checkpoint_root) / tid
     out_dir = Path(validation_root) / tid / eid
     branches = list(cfg["branches"])
-    missing = [b for b in branches if b not in trainers]
+    supplied = set(trainers) if head is None else {b for b, t in (("image", trainers.get("image")),
+                                                                  ("tabular", head.tabular)) if t is not None}
+    missing = [b for b in branches if b not in supplied]
     if missing:
         raise ValueError(f"no trainer supplied for branch(es) {missing}")
 
@@ -175,7 +230,7 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         raise FileNotFoundError(f"no training run for this configuration: {manifest_path} (train_id={tid})")
     if not is_complete(train_dir):
         raise FileNotFoundError(f"training run {train_dir} is not complete; rerun train to resume")
-    frame = prepared_frame(cohort, num_classes)
+    frame = prepared_frame(cohort, schema.num_classes(cfg))
     cohort_fp = text_fingerprint(cohort_csv_text(frame))
     s_hash = file_fingerprint(split_path)
     train_manifest = verify_train_manifest(manifest_path, train_id=tid, label_definition=cohort.label.to_json(),
@@ -186,6 +241,12 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
     splits.check_plan_classes(plan, frame)
     mode = cfg["selection_split"]
     folds = splits.fold_numbers(plan)
+    label = cohort.label
+    if head is not None:
+        recorded = (train_manifest.get("auxiliary_labels") or {}).get("fingerprint")
+        if recorded != auxiliary_fingerprint(head.auxiliary):
+            raise ArtifactMismatch(f"{manifest_path}: the labels of the extra heads changed since training")
+        head_frame, label = prepared_frame(head.cohort, num_classes), head.cohort.label
 
     if is_complete(out_dir):
         existing = read_json(out_dir / EVALUATION_MANIFEST)
@@ -196,7 +257,7 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         return out_dir
 
     if splits.is_final_plan(plan):
-        _check_applied_once(out_dir)
+        _check_applied_once(out_dir, head.target if head else None)
     strategy = cfg["threshold_strategy"] if num_classes == 2 else "argmax"
     alpha = float(cfg["fusion_alpha"])
     alpha_inner = schema.selects_alpha(cfg)
@@ -209,7 +270,8 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
     primary = schema.primary_branch(cfg)
     eval_branches = tables.ordered_branches(branches + (["fusion"] if set(branches) == {"image", "tabular"} else []))
     thr_roles = splits.threshold_roles(mode)
-    class_names = list(cohort.label.class_names)
+    class_names = list(label.class_names)
+    head_folds: dict[str, dict[str, Any]] = {}
 
     fold_rows: list[dict[str, Any]] = []
     threshold_tables: list[pd.DataFrame] = []
@@ -222,18 +284,37 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
     fold_curves: dict[str, list[tuple[str, np.ndarray, np.ndarray]]] = {b: [] for b in eval_branches}
     confusion: dict[str, dict[str, Any]] = {b: {"folds": {}} for b in eval_branches}
     exclusions: list[dict[str, Any]] = []
+    if head is not None:
+        exclusions.extend({"fold": "", "split": "outer_eval", STUDY_ID: sid, "reason": TRAINED_EVERY_FOLD}
+                          for sid in never_evaluated(head_frame, plan, frame)[STUDY_ID])
 
-    for fold in folds:
+    for fold in list(folds):
         fold_dir = train_dir / f"fold_{fold}"
         if not is_complete(fold_dir):
             raise FileNotFoundError(f"{fold_dir} is not complete")
         verify_fold(fold_dir, train_id=tid, split_hash=s_hash, fold=fold, check_files=True)
-        predictors = {b: trainers[b].load(fold_dir / b, fold) for b in branches}
-        thr_frame = splits.role_frame(plan, frame, fold, thr_roles)
-        eval_frame = splits.role_frame(plan, frame, fold, ("outer_eval",))
-        fit_rows = len(splits.role_rows(plan, fold, ("fit",)))
-        heldout_rows = len(splits.role_rows(plan, fold, splits.inner_heldout_roles()))
         meta = splits.fold_meta(plan, fold)
+        if head is None:
+            predictors = {b: trainers[b].load(fold_dir / b, fold) for b in branches}
+            thr_frame = splits.role_frame(plan, frame, fold, thr_roles)
+            eval_frame = splits.role_frame(plan, frame, fold, ("outer_eval",))
+            fit_rows = len(splits.role_rows(plan, fold, ("fit",)))
+            heldout_rows = len(splits.role_rows(plan, fold, splits.inner_heldout_roles()))
+        else:
+            rows = head_fold(head, head_frame, plan, frame, fold, mode)
+            head_folds[str(fold)] = {
+                "fit_studies": len(rows.fit), "threshold_studies": len(rows.threshold),
+                "outer_studies": len(rows.outer), "outer_studies_without_main_label": rows.without_main_label}
+            if rows.outer.empty:     # e.g. ER in I-SPY2: the collection has no label for this head
+                log.warning("fold %d: no held-out patient is labelled for %s; fold left out", fold, head.target)
+                folds.remove(fold)
+                continue
+            thr_frame, eval_frame = rows.threshold, rows.outer
+            _check_head_classes("threshold", fold, head.target, thr_frame, num_classes)
+            fit_rows, heldout_rows = len(rows.fit), len(rows.selection) + len(rows.threshold)
+            predictors = {"image": trainers["image"].load(fold_dir / "image", fold).for_head(head.target)}
+            if "tabular" in branches:
+                predictors["tabular"] = _fit_partner(head, rows, fold, int(cfg["seed"]), work)
 
         thr_kept, thr_pred, thr_excluded = _predict(trainers, predictors, thr_frame, num_classes, alpha)
         ev_kept, ev_pred, ev_excluded = _predict(trainers, predictors, eval_frame, num_classes, alpha)
@@ -306,7 +387,8 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
             confusion[b]["folds"][str(fold)] = tables.confusion_payload(ev_labels, ev_dec, num_classes)
         row.update({
             "requested_inner_folds": meta["requested_inner_folds"],
-            "selection_rows": len(splits.role_rows(plan, fold, splits.selection_roles(mode))),
+            "selection_rows": len(splits.role_rows(plan, fold, splits.selection_roles(mode)) if head is None
+                                  else rows.selection),
             "threshold_rows": len(thr_frame),
             "evaluation_units": len(ev_units),
             "report_unit": unit,
@@ -317,6 +399,9 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
             row["fusion_alpha_selected"] = alpha_folds[str(fold)]["alpha"]
         fold_rows.append(row)
         log.info("fold %d evaluated", fold)
+
+    if not fold_rows:
+        raise ValueError(f"no fold has a held-out patient labelled for head {head.target if head else 'main'}")
 
     # ---------------------------------------------------------------- pooled + tables
     metrics_df = pd.DataFrame(fold_rows)
@@ -345,7 +430,18 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         "train_code_version": train_manifest.get("code_version"),
         "split_hash": s_hash,
         "cohort_fingerprint": cohort_fp,
-        "label_definition": cohort.label.to_json(),
+        "label_definition": label.to_json(),
+        **({"evaluated_head": {
+            "head": head.target, "trained_with_main_target": cfg["target"], "was_checkpoint_selection_target": False,
+            "note": f"checkpoints were selected on {cfg['target']}, not on {head.target}; thresholds, recalibration, "
+                    "fusion weight and the tabular partner use the inner labels of this head only",
+            "cohort_fingerprint": text_fingerprint(cohort_csv_text(head_frame)),
+            "label_studies": int(len(head_frame)),
+            "never_evaluated_studies": int(len(never_evaluated(head_frame, plan, frame))),
+            "folds_without_labels": sorted(int(f) for f, v in head_folds.items() if not v["outer_studies"]),
+            "tabular_partner": (f"fitted for {head.target} at validation, saved in {PARTNER_DIR}/"
+                                if "tabular" in branches else None),
+            "folds": head_folds}} if head is not None else {}),
         "num_classes": num_classes,
         "num_folds": len(folds),
         **({"held_out_groups": {str(k): v for k, v in splits.held_out_groups(plan).items()}}
@@ -378,7 +474,10 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
     # folds actually evaluated: leave_collection_out and final do not use num_folds (read by summarize)
-    folds_view = {"num_folds": len(folds)} if splits.is_loco_plan(plan) else {}
+    folds_view: dict[str, Any] = {"num_folds": len(folds)} if splits.is_loco_plan(plan) else {}
+    if head is not None:    # readers of the evaluation see the target its labels belong to
+        folds_view.update(target=head.target, trained_target=cfg["target"], recalibration=cfg["recalibration"]
+                          if recalibrate else "none")
     if alpha_inner:
         folds_view["fusion_alpha"] = None
     validation_config = {**schema.to_jsonable(cfg), **folds_view, "train_id": tid, "eval_id": eid, "run_id": run_id,
@@ -403,6 +502,8 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         if recalibrate:
             write_text_atomic(staging / RECALIBRATION_FILE, _csv(recalibration_params))
         write_text_atomic(staging / "branch_comparison.csv", _csv(comparison))
+        if work is not None and any(work.iterdir()):
+            shutil.copytree(work, staging / PARTNER_DIR)
         write_text_atomic(staging / "excluded_studies.csv",
                           _csv(pd.DataFrame(exclusions, columns=["fold", "split", STUDY_ID, "reason"])))
         write_json_atomic(staging / "confusion_matrices.json", {"class_names": class_names, "labels": list(range(num_classes)),
@@ -418,6 +519,7 @@ def run_validation(cfg: Mapping[str, Any], cohort: CohortTable, trainers: Mappin
         write_text_atomic(staging / "validation_report.md", validation_report(
             manifest=eval_manifest, cfg=cfg, metrics=metrics_df, summary=summary, comparison=comparison,
             thresholds=thresholds_json, class_names=class_names)
+            + (_head_report(eval_manifest["evaluated_head"]) if head is not None else "")
             + (_recalibration_report(recalibration_params, thr_roles) if recalibrate else ""))
         mark_complete(staging, {"train_id": tid, "eval_id": eid, "folds": folds})
     return out_dir

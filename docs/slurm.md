@@ -503,9 +503,11 @@ Runs, fixed settings, naming, gates and budget: `configs/pooled/README.md`.
 bash configs/pooled/submit.sh --list                         # every run: tier, trainings, estimated GPU hours
 bash pipeline.sh plan --only pooled                          # what would start, and why the rest waits
 bash pipeline.sh submit --only pooled                        # tiers gates + primary
-POOLED_TIERS=secondary bash pipeline.sh submit --only pooled # explicit: another tier
+POOLED_TIERS=secondary bash pipeline.sh submit --only pooled # explicit: another tier (also optional, deferred)
 POOLED_RUNS=F01 POOLED_FINAL=1 bash pipeline.sh submit --only pooled   # last step: final model on TCGA
-bash pipeline.sh status                                      # gate decision, plan state, evaluations, unfinished jobs
+bash pipeline.sh status                                      # gate decision, plan state, unfinished runs, GPU budget
+bash configs/pooled/submit.sh --status                       # every run: done, changed inputs, queued, failed
+bash configs/pooled/submit.sh --set-hours-3d=1.4             # measured hours of one 3D training (after G01)
 ```
 
 Order on Helios: `pooled_seg` (gate G-S) -> submit (G01, G02) -> submit again: `gates.py` writes
@@ -520,12 +522,23 @@ pipeline stage runs it; see step 10 of `docs/pooled-runbook.md`.
 * Roots: `$SCRATCH/pooled_v1/...` and `runs/pooled/{validation,summary}`; gate runs `$SCRATCH/pooled_v1/gates/...` and
   `runs/pooled/gates/`.
 * Must be put on Helios by hand: the MedicalNet weights (README) at `MEDICALNET_WEIGHTS`.
-* Use `pipeline.sh submit`, not `configs/pooled/submit.sh`: only the pipeline records job ids in `jobs.tsv`, so only it
-  knows that a run is already queued.
-* Validation is chained with `afterok`. If its training fails, it can stay pending (`DependencyNeverSatisfied`) and the
-  run counts as queued. `scancel` the validation job, then submit again.
-* The `F*` runs need TCGA lesion masks in the unified manifest. Nothing in the repository makes them yet, and neither the
-  guard nor `submit.sh` checks for them.
+* **Ledger** (`runs/pooled/ledger.tsv`, `POOLED_LEDGER`; `configs/pooled/budget.sh`): `submit.sh` writes every job with its
+  Slurm id, estimated GPU-h and, from `sacct`, measured GPU-h; `pipeline.sh` adds the segmentation and embedding jobs. A run
+  with a live job in the ledger is `queued`, whoever submitted it. Starting a study run with `run_experiment.sh` by hand is
+  refused.
+* **Budget**: a job that would take the committed hours above 400 is refused. Segmentation and embeddings count with their
+  full 70 GPU-h allowance from the start. Tier `deferred` also has to leave room for all planned runs and a 40 GPU-h reserve.
+* **Changed inputs**: `submit.sh` compares the SHA-256 of the cohort, phase, mask, box, feature and weight files with
+  `input_fingerprints` in the `train_manifest.json` of every finished run and reports `CHANGED INPUTS` instead of `done`. It
+  needs the checkpoint directory; if scratch was purged, the run counts as done unchecked. Images are not compared here.
+* **Failed training**: its validation (`afterok`) can stay pending for ever. `submit.sh` reports this, cancels that job of its
+  own (`scancel`) and submits the run again. When the training finished and only the evaluation failed, only the evaluation
+  is submitted.
+* **Long runs**: when one array task is estimated above 38 h (48 h limit with a 25 % margin), the training is queued twice or
+  more in a row (`afterany`); finished ensemble members are kept, and the validation waits for the last job.
+* `pooled_seg`: a fold counts as complete only with at least `SEG_MIN_STEPS` (6000) steps in its `train_manifest.json`.
+* The `F*` runs need TCGA lesion masks in the unified manifest (`tcga-les-check`, `tcga-les-convert`;
+  `docs/datasets/tcga-breast-radiogenomics.md` §5.3). Neither the guard nor `submit.sh` checks for them.
 
 ## Differences from the reference controller
 

@@ -1,184 +1,176 @@
 {
  "scratch": {
   "F01_R2__tcga_tn#0": [
-   "tr-d4ed6a39f648",
+   "tr-fea040a6e333",
    "ev-a0.5-a4f2ced4"
   ],
-  "F02_R2__tcga_hr#0": [
-   "tr-661fe4e04616",
-   "ev-a0.5-a4f2ced4"
+  "F01_R2__tcga_tn#1": [
+   "tr-fea040a6e333",
+   "ev-a0.5-ab053623"
   ],
-  "F03_R2__tcga_her2#0": [
-   "tr-ab5dbbb04c73",
-   "ev-a0.5-a4f2ced4"
+  "F01_R2__tcga_tn#2": [
+   "tr-fea040a6e333",
+   "ev-a0.5-2e8ce361"
   ],
-  "F04_R2__tcga_er#0": [
-   "tr-f51a5863ec28",
-   "ev-a0.5-a4f2ced4"
+  "F01_R2__tcga_tn#3": [
+   "tr-fea040a6e333",
+   "ev-a0.5-267b2cde"
   ],
-  "F05_R2__tcga_pr#0": [
-   "tr-c2ffb59221e2",
-   "ev-a0.5-a4f2ced4"
+  "F01_R2__tcga_tn#4": [
+   "tr-fea040a6e333",
+   "ev-a0.5-f303b2f3"
   ],
-  "F06_R2__tcga_subtype#0": [
-   "tr-f566d08afbc3",
-   "ev-a0.5-93c04404"
+  "F01_R2__tcga_tn#5": [
+   "tr-fea040a6e333",
+   "ev-a0.5-5589c4df"
   ],
   "G01_R2-scratch__init#0": [
-   "tr-0321ee1ee24d",
+   "tr-9317dcd4b784",
    "ev-a0.5-a4f2ced4"
   ],
   "G02_R2-pre__init#0": [
-   "tr-b01c10a18245",
+   "tr-d384fe8d6993",
    "ev-a0.5-a4f2ced4"
   ],
   "G03_R3__pilot#0": [
-   "tr-bab745730101",
-   "ev-a0.5-a4f2ced4"
-  ],
-  "O01_R2__er#0": [
-   "tr-69acfadcdccd",
-   "ev-ainner-b22d3025"
-  ],
-  "O02_R2__pr#0": [
-   "tr-c6ff88418564",
-   "ev-ainner-b22d3025"
-  ],
-  "O03_R2__subtype#0": [
-   "tr-4c567e3cd017",
-   "ev-a0.5-93c04404"
-  ],
-  "O04_R2__grade3#0": [
-   "tr-6d88e1bcbfbd",
+   "tr-664fa309b8f5",
    "ev-a0.5-a4f2ced4"
   ],
   "O05_R2-other__pcr#0": [
-   "tr-0c591703b4e9",
+   "tr-46d93e51aed5",
    "ev-a0.5-a4f2ced4"
   ],
   "O06_R2-other__tn#0": [
-   "tr-dfcdd23a2dc8",
+   "tr-b977af6c53e2",
    "ev-a0.5-a4f2ced4"
   ],
   "O07_R2__strict#0": [
-   "tr-93c173241418",
+   "tr-4ce62c278ec2",
    "ev-ainner-b22d3025"
   ],
   "O08_R2__index_pcr#0": [
-   "tr-a3d9ad4f8029",
+   "tr-5a4a728fca5e",
    "ev-a0.5-a4f2ced4"
   ],
   "O09_R2__index_tn#0": [
-   "tr-52a4bb5b6ad6",
+   "tr-0875924ec403",
    "ev-a0.5-a4f2ced4"
   ],
   "O10_R2__box_pcr#0": [
-   "tr-6848ee4a9128",
+   "tr-da67a0cea954",
    "ev-a0.5-a4f2ced4"
   ],
   "O11_R2__box_tn#0": [
-   "tr-ed9bad24632f",
+   "tr-ab229daa5ebd",
    "ev-a0.5-a4f2ced4"
   ],
   "O12_R2-seg__pcr#0": [
-   "tr-244141f47baa",
+   "tr-db30889e0af3",
    "ev-a0.5-a4f2ced4"
   ],
   "O13_R2-seg__tn#0": [
-   "tr-e8da636341ee",
+   "tr-0be8c8bbedb8",
    "ev-a0.5-a4f2ced4"
   ],
   "O14_R2__duke_tn#0": [
-   "tr-fd47ebf2d65b",
+   "tr-44ba78c665b3",
    "ev-a0.5-a4f2ced4"
   ],
-  "O15_R2__duke_hr#0": [
-   "tr-5c422b4c0e68",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#1": [
+   "tr-44ba78c665b3",
+   "ev-a0.5-ab053623"
   ],
-  "O16_R2__duke_her2#0": [
-   "tr-e18fe635f806",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#2": [
+   "tr-44ba78c665b3",
+   "ev-a0.5-2e8ce361"
   ],
-  "O17_R2__duke_er#0": [
-   "tr-d733b03d12c8",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#3": [
+   "tr-44ba78c665b3",
+   "ev-a0.5-267b2cde"
   ],
-  "O18_R2__duke_pr#0": [
-   "tr-1c8ef7c1d212",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#4": [
+   "tr-44ba78c665b3",
+   "ev-a0.5-f303b2f3"
   ],
-  "O19_R2-2D__hr#0": [
-   "tr-8ef6fc9650aa",
-   "ev-a0.5-a4f2ced4"
-  ],
-  "O20_R2-2D__her2#0": [
-   "tr-36984dc50d9d",
-   "ev-a0.5-a4f2ced4"
-  ],
-  "O21_R2-2D__er#0": [
-   "tr-a57f170249f7",
-   "ev-a0.5-a4f2ced4"
-  ],
-  "O22_R2-2D__pr#0": [
-   "tr-4eddcf398a68",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#5": [
+   "tr-44ba78c665b3",
+   "ev-a0.5-90d4b38d"
   ],
   "O23_R3__pcr#0": [
-   "tr-42579397593a",
+   "tr-1735b98add60",
    "ev-a0.5-a4f2ced4"
   ],
   "O24_R3__tn#0": [
-   "tr-29d7ec966dd2",
+   "tr-693b8189a808",
    "ev-a0.5-a4f2ced4"
   ],
   "O25_R2__seeds_pcr#0": [
-   "tr-e4bc7d3542d6",
+   "tr-7c1138f0ed4b",
    "ev-ainner-b22d3025"
   ],
   "O25_R2__seeds_pcr#1": [
-   "tr-d2d782570346",
+   "tr-357766b20a29",
    "ev-ainner-b22d3025"
   ],
   "O25_R2__seeds_pcr#2": [
-   "tr-7e8458db4d00",
+   "tr-cfb63b9cf6af",
    "ev-ainner-b22d3025"
   ],
   "O25_R2__seeds_pcr#3": [
-   "tr-3bc513f212dc",
+   "tr-77631d3b5827",
    "ev-ainner-b22d3025"
   ],
   "O26_R2__seeds_tn#0": [
-   "tr-45bb563707cf",
+   "tr-27e3c735dc46",
    "ev-ainner-b22d3025"
   ],
   "O26_R2__seeds_tn#1": [
-   "tr-bd8ed9b5fcba",
+   "tr-c39663b40da6",
    "ev-ainner-b22d3025"
   ],
   "O26_R2__seeds_tn#2": [
-   "tr-79ace0ced1ad",
+   "tr-a6e8d239c817",
    "ev-ainner-b22d3025"
   ],
   "O26_R2__seeds_tn#3": [
-   "tr-26bbb41f40d5",
+   "tr-04b7450d2e41",
    "ev-ainner-b22d3025"
   ],
   "O27_R2__internal_pcr#0": [
-   "tr-27650092ea3f",
+   "tr-5ce60a593c06",
    "ev-ainner-b22d3025"
   ],
   "O27_R2__internal_pcr#1": [
-   "tr-927aac239b2c",
+   "tr-f9868d027f86",
    "ev-ainner-b22d3025"
   ],
   "P01_R2__pcr#0": [
-   "tr-4bd975a66cf0",
+   "tr-624b1e7f34bb",
    "ev-ainner-b22d3025"
   ],
   "P02_R2__tn#0": [
-   "tr-e0aa2d5d4837",
+   "tr-0d852329c5c2",
    "ev-ainner-b22d3025"
+  ],
+  "P02_R2__tn#1": [
+   "tr-0d852329c5c2",
+   "ev-ainner-55148bab"
+  ],
+  "P02_R2__tn#2": [
+   "tr-0d852329c5c2",
+   "ev-ainner-5a405efb"
+  ],
+  "P02_R2__tn#3": [
+   "tr-0d852329c5c2",
+   "ev-ainner-e11d7b9b"
+  ],
+  "P02_R2__tn#4": [
+   "tr-0d852329c5c2",
+   "ev-ainner-d5d1fc9a"
+  ],
+  "P02_R2__tn#5": [
+   "tr-0d852329c5c2",
+   "ev-ainner-4c383c88"
   ],
   "P03_R1__targets#0": [
    "tr-fce73b4becdf",
@@ -229,210 +221,210 @@
    "ev-a0.5-a4f2ced4"
   ],
   "P07_R1-mt__pcr#0": [
-   "tr-a204382f4290",
+   "tr-7fa191d23620",
    "ev-a0.5-a4f2ced4"
   ],
   "P08_R1-mt__tn#0": [
-   "tr-969c36b1ae6b",
+   "tr-dbce120824c3",
    "ev-a0.5-a4f2ced4"
   ],
-  "S01_R2__hr#0": [
-   "tr-57fbd7ef80f0",
-   "ev-ainner-b22d3025"
-  ],
-  "S02_R2__her2#0": [
-   "tr-14e83c5e4ce2",
-   "ev-ainner-b22d3025"
-  ],
   "S03_R2-2D__pcr#0": [
-   "tr-835c0ffcb406",
+   "tr-7b79f562b210",
    "ev-a0.5-a4f2ced4"
   ],
   "S04_R2-2D__tn#0": [
-   "tr-11248a6a5239",
+   "tr-8c2d0bffbf09",
    "ev-a0.5-a4f2ced4"
+  ],
+  "S04_R2-2D__tn#1": [
+   "tr-8c2d0bffbf09",
+   "ev-a0.5-ab053623"
+  ],
+  "S04_R2-2D__tn#2": [
+   "tr-8c2d0bffbf09",
+   "ev-a0.5-2e8ce361"
+  ],
+  "S04_R2-2D__tn#3": [
+   "tr-8c2d0bffbf09",
+   "ev-a0.5-267b2cde"
+  ],
+  "S04_R2-2D__tn#4": [
+   "tr-8c2d0bffbf09",
+   "ev-a0.5-f303b2f3"
   ]
  },
  "pretrained": {
   "F01_R2__tcga_tn#0": [
-   "tr-ca5fea0d8745",
+   "tr-247ee11b3be8",
    "ev-a0.5-a4f2ced4"
   ],
-  "F02_R2__tcga_hr#0": [
-   "tr-faef1c197527",
-   "ev-a0.5-a4f2ced4"
+  "F01_R2__tcga_tn#1": [
+   "tr-247ee11b3be8",
+   "ev-a0.5-ab053623"
   ],
-  "F03_R2__tcga_her2#0": [
-   "tr-2d8bc7547206",
-   "ev-a0.5-a4f2ced4"
+  "F01_R2__tcga_tn#2": [
+   "tr-247ee11b3be8",
+   "ev-a0.5-2e8ce361"
   ],
-  "F04_R2__tcga_er#0": [
-   "tr-cc52cb54786a",
-   "ev-a0.5-a4f2ced4"
+  "F01_R2__tcga_tn#3": [
+   "tr-247ee11b3be8",
+   "ev-a0.5-267b2cde"
   ],
-  "F05_R2__tcga_pr#0": [
-   "tr-2956e1199485",
-   "ev-a0.5-a4f2ced4"
+  "F01_R2__tcga_tn#4": [
+   "tr-247ee11b3be8",
+   "ev-a0.5-f303b2f3"
   ],
-  "F06_R2__tcga_subtype#0": [
-   "tr-7de8ac75329f",
-   "ev-a0.5-93c04404"
+  "F01_R2__tcga_tn#5": [
+   "tr-247ee11b3be8",
+   "ev-a0.5-5589c4df"
   ],
   "G01_R2-scratch__init#0": [
-   "tr-0321ee1ee24d",
+   "tr-9317dcd4b784",
    "ev-a0.5-a4f2ced4"
   ],
   "G02_R2-pre__init#0": [
-   "tr-b01c10a18245",
+   "tr-d384fe8d6993",
    "ev-a0.5-a4f2ced4"
   ],
   "G03_R3__pilot#0": [
-   "tr-bab745730101",
-   "ev-a0.5-a4f2ced4"
-  ],
-  "O01_R2__er#0": [
-   "tr-c981347dfb71",
-   "ev-ainner-b22d3025"
-  ],
-  "O02_R2__pr#0": [
-   "tr-9d0061e29149",
-   "ev-ainner-b22d3025"
-  ],
-  "O03_R2__subtype#0": [
-   "tr-9bfb5944734b",
-   "ev-a0.5-93c04404"
-  ],
-  "O04_R2__grade3#0": [
-   "tr-19513cc33daf",
+   "tr-664fa309b8f5",
    "ev-a0.5-a4f2ced4"
   ],
   "O05_R2-other__pcr#0": [
-   "tr-6b4ec1ea2005",
+   "tr-4ec1f32b4c30",
    "ev-a0.5-a4f2ced4"
   ],
   "O06_R2-other__tn#0": [
-   "tr-6c30047b814f",
+   "tr-4f73324db1a1",
    "ev-a0.5-a4f2ced4"
   ],
   "O07_R2__strict#0": [
-   "tr-baab819b838e",
+   "tr-174cd6bb1878",
    "ev-ainner-b22d3025"
   ],
   "O08_R2__index_pcr#0": [
-   "tr-954d90355180",
+   "tr-d2defd70e3be",
    "ev-a0.5-a4f2ced4"
   ],
   "O09_R2__index_tn#0": [
-   "tr-f211c8c3a871",
+   "tr-25c7d61456f9",
    "ev-a0.5-a4f2ced4"
   ],
   "O10_R2__box_pcr#0": [
-   "tr-b813cc7ed549",
+   "tr-8771b5f64d15",
    "ev-a0.5-a4f2ced4"
   ],
   "O11_R2__box_tn#0": [
-   "tr-6ee93b86f72c",
+   "tr-5ca2d19df4bc",
    "ev-a0.5-a4f2ced4"
   ],
   "O12_R2-seg__pcr#0": [
-   "tr-212889e315ce",
+   "tr-8d06353539c7",
    "ev-a0.5-a4f2ced4"
   ],
   "O13_R2-seg__tn#0": [
-   "tr-067eedfa07d0",
+   "tr-a6c1be362acb",
    "ev-a0.5-a4f2ced4"
   ],
   "O14_R2__duke_tn#0": [
-   "tr-9ee30f63f106",
+   "tr-4ba64161597b",
    "ev-a0.5-a4f2ced4"
   ],
-  "O15_R2__duke_hr#0": [
-   "tr-aa37cd21146a",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#1": [
+   "tr-4ba64161597b",
+   "ev-a0.5-ab053623"
   ],
-  "O16_R2__duke_her2#0": [
-   "tr-4df07ca97287",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#2": [
+   "tr-4ba64161597b",
+   "ev-a0.5-2e8ce361"
   ],
-  "O17_R2__duke_er#0": [
-   "tr-5f749bb5216c",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#3": [
+   "tr-4ba64161597b",
+   "ev-a0.5-267b2cde"
   ],
-  "O18_R2__duke_pr#0": [
-   "tr-50573e7afbe6",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#4": [
+   "tr-4ba64161597b",
+   "ev-a0.5-f303b2f3"
   ],
-  "O19_R2-2D__hr#0": [
-   "tr-6213825747de",
-   "ev-a0.5-a4f2ced4"
-  ],
-  "O20_R2-2D__her2#0": [
-   "tr-b234d18880dc",
-   "ev-a0.5-a4f2ced4"
-  ],
-  "O21_R2-2D__er#0": [
-   "tr-3d7898c2f87a",
-   "ev-a0.5-a4f2ced4"
-  ],
-  "O22_R2-2D__pr#0": [
-   "tr-d237c0a4b5cd",
-   "ev-a0.5-a4f2ced4"
+  "O14_R2__duke_tn#5": [
+   "tr-4ba64161597b",
+   "ev-a0.5-90d4b38d"
   ],
   "O23_R3__pcr#0": [
-   "tr-42579397593a",
+   "tr-1735b98add60",
    "ev-a0.5-a4f2ced4"
   ],
   "O24_R3__tn#0": [
-   "tr-29d7ec966dd2",
+   "tr-693b8189a808",
    "ev-a0.5-a4f2ced4"
   ],
   "O25_R2__seeds_pcr#0": [
-   "tr-3c1bbb3af325",
+   "tr-55d8be270661",
    "ev-ainner-b22d3025"
   ],
   "O25_R2__seeds_pcr#1": [
-   "tr-8431a0530ac3",
+   "tr-07b237145ab5",
    "ev-ainner-b22d3025"
   ],
   "O25_R2__seeds_pcr#2": [
-   "tr-18d6cf817d87",
+   "tr-acc45d54411b",
    "ev-ainner-b22d3025"
   ],
   "O25_R2__seeds_pcr#3": [
-   "tr-532610db2984",
+   "tr-3a0b8dfc4c2d",
    "ev-ainner-b22d3025"
   ],
   "O26_R2__seeds_tn#0": [
-   "tr-3b3e309fcc20",
+   "tr-d81d484e2e0a",
    "ev-ainner-b22d3025"
   ],
   "O26_R2__seeds_tn#1": [
-   "tr-a3563010a01e",
+   "tr-3b5cc9c0b020",
    "ev-ainner-b22d3025"
   ],
   "O26_R2__seeds_tn#2": [
-   "tr-1a8984ac9368",
+   "tr-9a011823db88",
    "ev-ainner-b22d3025"
   ],
   "O26_R2__seeds_tn#3": [
-   "tr-6a7ec15df921",
+   "tr-5ab90089f34f",
    "ev-ainner-b22d3025"
   ],
   "O27_R2__internal_pcr#0": [
-   "tr-f9550c1aa6ff",
+   "tr-d4dce009cfef",
    "ev-ainner-b22d3025"
   ],
   "O27_R2__internal_pcr#1": [
-   "tr-9958ea7af881",
+   "tr-1e4cb442fbe3",
    "ev-ainner-b22d3025"
   ],
   "P01_R2__pcr#0": [
-   "tr-6fad35c7b6fc",
+   "tr-39e9b729d113",
    "ev-ainner-b22d3025"
   ],
   "P02_R2__tn#0": [
-   "tr-109410ea5d7b",
+   "tr-3b2d01b81792",
    "ev-ainner-b22d3025"
+  ],
+  "P02_R2__tn#1": [
+   "tr-3b2d01b81792",
+   "ev-ainner-55148bab"
+  ],
+  "P02_R2__tn#2": [
+   "tr-3b2d01b81792",
+   "ev-ainner-5a405efb"
+  ],
+  "P02_R2__tn#3": [
+   "tr-3b2d01b81792",
+   "ev-ainner-e11d7b9b"
+  ],
+  "P02_R2__tn#4": [
+   "tr-3b2d01b81792",
+   "ev-ainner-d5d1fc9a"
+  ],
+  "P02_R2__tn#5": [
+   "tr-3b2d01b81792",
+   "ev-ainner-4c383c88"
   ],
   "P03_R1__targets#0": [
    "tr-fce73b4becdf",
@@ -483,28 +475,36 @@
    "ev-a0.5-a4f2ced4"
   ],
   "P07_R1-mt__pcr#0": [
-   "tr-a204382f4290",
+   "tr-7fa191d23620",
    "ev-a0.5-a4f2ced4"
   ],
   "P08_R1-mt__tn#0": [
-   "tr-969c36b1ae6b",
+   "tr-dbce120824c3",
    "ev-a0.5-a4f2ced4"
   ],
-  "S01_R2__hr#0": [
-   "tr-b36a47e4d566",
-   "ev-ainner-b22d3025"
-  ],
-  "S02_R2__her2#0": [
-   "tr-8d60ae882b22",
-   "ev-ainner-b22d3025"
-  ],
   "S03_R2-2D__pcr#0": [
-   "tr-13a78d33d385",
+   "tr-3c5fd37c38f8",
    "ev-a0.5-a4f2ced4"
   ],
   "S04_R2-2D__tn#0": [
-   "tr-6e2359b0b654",
+   "tr-058932492fc5",
    "ev-a0.5-a4f2ced4"
+  ],
+  "S04_R2-2D__tn#1": [
+   "tr-058932492fc5",
+   "ev-a0.5-ab053623"
+  ],
+  "S04_R2-2D__tn#2": [
+   "tr-058932492fc5",
+   "ev-a0.5-2e8ce361"
+  ],
+  "S04_R2-2D__tn#3": [
+   "tr-058932492fc5",
+   "ev-a0.5-267b2cde"
+  ],
+  "S04_R2-2D__tn#4": [
+   "tr-058932492fc5",
+   "ev-a0.5-f303b2f3"
   ]
  }
 }
