@@ -307,5 +307,67 @@ embedding cache reuse and invalidation).
 | `prompt_source` → `MaskRecord`, `mask_audit*.csv`, `describe()`, `image_branch.json` | `contracts.py`, `imaging/masks/{local,policies}.py`, `models/image_branch.py` | `test_segmentation.py`, `tests/e2e/test_segmentation_e2e.py` |
 | End to end: segment (fake) → train → validate → summarize, 3D `roi_crop` and 2D `mask_max_area` + `mask_channel` | | `tests/e2e/test_segmentation_e2e.py` |
 
-Not implemented: fine-tuning (§5) and importing MAMA-MIA masks as a reference mask manifest. The MAMA-MIA
-masks' grid must first be checked against our NIfTI conversion.
+Fine-tuning and the MAMA-MIA reference masks are implemented for the pooled study in section 9.
+
+## 9. Pooled study: segmentation S0-S3 (P3; added 2026-12-23; unit and fake-Slurm tested only)
+
+Task P3 of `docs/research/pooled-design.md` section 3: a lesion mask for every study of the pooled cohort. All
+commands are `python -m mribreast prepare-data <command>`; on Helios `segment_mri_core.slurm STAGE=train|eval|predict`
+runs them (pipeline.sh stage `pooled_seg`, `docs/slurm.md`). Nothing in this section has been run on real images.
+
+| Step | Command | Output (under `SEG_ROOT`, default `<POOLED_ROOT>/segmentation`) |
+| --- | --- | --- |
+| Expert masks + slice cache | `pooled-seg-items` | `items/`: `duke_expert/{masks/,mask_manifest.csv,mapping_audit.csv}` (MAMA-MIA `DUKE_nnn` expert masks mapped onto our Duke grid by world coordinates: signed axis permutation only, residual <= 0.1 voxel, otherwise `grid_error`), `items.csv` (one row per study with an expert mask: collections DUKE/ISPY1/ISPY2/NACT, plane, `slice_axis`, lesion size, `size_bin` `<=10mm|10-20mm|20-50mm|>50mm` by the longest bounding-box extent), `items_audit.csv`, `cache/*.npz` (lesion-centred crop of every slice through the lesion: early-post minus pre, percentile clip 0.5/99.5), `expert_mask_manifest.csv`, `COMPLETE` |
+| S1 fine-tuning | `pooled-seg-train --fold 0..4` | `train/<fold>/` for `loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final`: `segmenter_state_dict.pt` (`{"state_dict", "mribreast_segmenter": meta}`), `train_manifest.json` (`train_collections`, `test_collections`, `known_overlap`, settings, fingerprint), `train_patients.csv`, `loss.csv`, `COMPLETE`; resumable from `last.pt` |
+| S0 + S1 + S2 evaluation | `pooled-seg-eval` | `evaluation/`: `dice_per_case.csv`, `esm_s4_segmentation.csv` (ESM S4 source table), `gate_g_s.json`, `evaluation_manifest.json`, `runs/<method>[__fold]/<collection>/` (the `segment-mri-core` layout), `COMPLETE` |
+| S3 Duke predictions + QC | `pooled-seg-predict` | `predict/`: `segment-mri-core` layout (`masks/`, `mask_manifest.csv`), `qc_flags.csv`, `qc_sheet.csv` + `qc_sheet/*.png`, `qc_summary.json` |
+| Unified manifest | `pooled-seg-unify` | `unified/{mask_manifest.csv,unified_summary.json,COMPLETE}` |
+
+**S1 model.** MRI-CORE encoder (frozen) with the repo's `MLP/Space/Depth_Adapter` modules in blocks 0, 1, 10 and 11
+(random init, trainable), SAM prompt encoder and 3-output mask decoder (trainable); everything else frozen
+(`train.configure_trainable` refuses any other adapter placement). Training samples are 2D slices through the lesion:
+item uniformly, lesion slice uniformly, box prompt = the slice's mask bounding box with each edge jittered by up to
++-10 % of the box size plus a random margin of 0-20 %, the same context window as inference (`pipeline.run_nifti`).
+Loss: Dice + BCE on the best of the three outputs, plus MSE of the predicted IoU. AdamW, warm-up then cosine
+(defaults: 6000 steps, batch 8, lr 1e-4, bf16 autocast on CUDA, seed 20261223). Folds are leave-one-collection-out
+(train on three collections, test on the fourth) plus `final` (all four, used by S3). Patients are disjoint between
+the train and test collections (`split_items` refuses a shared patient key). `--weights state_dict --checkpoint
+train/<fold>/segmenter_state_dict.pt` loads a fold model in `segment-mri-core` too: our loader rebuilds the
+architecture and the adapters from the stored meta.
+
+**S0/S2 comparators.** Zero-shot MRI-CORE (`num_cls=3`, never `num_cls=1`) and plain SAM ViT-B with the same input and
+prompts. Duke is prompted with its annotation boxes (`tcia`), the MAMA-MIA collections with their expert-mask
+bounding box (no annotation boxes exist there). nnU-Net: prediction files only (`--nnunet_mask_manifest`, e.g. the
+MAMA-MIA automatic segmentations; `--nnunet_duke_masks_root` maps the DUKE ones onto our grid); no nnU-Net code or
+weights. The MAMA-MIA nnU-Net was trained on MAMA-MIA cases, so it is an in-sample (optimistic) comparator.
+
+**Gate G-S** (`gate_g_s.json`): `pass` when the fine-tuned model's median Dice on held-out Duke (fold `loco-DUKE`) is
+>= 0.75 and >= the nnU-Net median on the same Duke studies - 0.05; `fail` otherwise; `incomplete` when a part is
+missing (no nnU-Net predictions -> only the first criterion is reported). The final model is never evaluated (it saw
+every collection).
+
+**S3 masks.** The `final` model on every Duke study of the phase records whose patient has no expert mask (631 non-NAC
+on the full cohort), prompted by the Duke annotation boxes. `mask_manifest.csv`: `source=predicted`,
+`training_provenance=frozen_external`, `prompt_source=annotation_box`, `known_overlap` = the collections that trained
+the segmenter, `model_id state_dict:<sha>`. QC: `flag_empty`, `flag_outside_box` (> 10 % of the raw prediction
+clipped outside the box +-10 %), `flag_volume_outlier` (log10 volume outside 1.5 IQR Tukey fences); a 30-study sheet
+drawn with seed 20261223 for visual review.
+
+**Unified manifest** (`unified/mask_manifest.csv`, what P5 reads): `patient_id, study_id, series_id, slice_id, path,
+class_codes, source (manual|predicted), model_id, model_version, grid_source, training_provenance, known_overlap, fold,
+prompt_source, collection, mask_origin (expert_mama_mia|expert_duke_mapped|tcga_lesion|predicted_mri_core),
+image_root, qc_flag`. Expert masks win over predictions for the same study; duplicate keys fail.
+
+Open limits: (1) the manifest mixes `source=manual` and `predicted`, but `TRAIN[mask_kind]` accepts one value, so the
+classifier needs a `mixed` choice (P4/coordinator, `fields.tsv` + `imaging/masks/policies.py`); (2) TCGA lesion masks
+enter only through `--tcga_mask_manifest` (`.les` convention unverified, TC-D-TCGA-07); (3) the Duke world-coordinate
+mapping is tested on synthetic grids only; (4) gate G-S is not evaluated yet; (5) runtimes and memory of the Slurm
+stages are estimates.
+
+| Piece | Code | Tests |
+| --- | --- | --- |
+| Items, mapping, cache, LOCO folds, jitter, Dice, size bins | `prepare/segmentation/pooled.py` | `tests/unit/test_segmentation_pooled.py` |
+| Fine-tuning (adapters, sampler, loss, resume, state_dict round trip) | `prepare/segmentation/train.py`, `mri_core.build_architecture` | `tests/unit/test_segmentation_train.py` (tiny random-weight model from the repo classes; one real-weight test marked `slow`) |
+| Evaluation, ESM S4, gate | `prepare/segmentation/evaluate.py` | `test_segmentation_pooled.py` (fake segmenter) |
+| Prediction, QC, unified manifest | `prepare/segmentation/predict.py` | `test_segmentation_pooled.py` |
+| Slurm stages / pipeline stage | `segment_mri_core.slurm`, `pipeline.sh` | `tests/slurm/test_segment.sh`, `tests/slurm/test_pipeline.sh` |

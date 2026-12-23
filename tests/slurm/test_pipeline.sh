@@ -4,7 +4,8 @@
 # skipped without $SYNAPSE and the token never on a command line or in a job, and no login-node Python beyond the
 # allowed steps (external-fetch; select/check/download only when downloads run on the login node), and the pooled_data
 # stage (MAMA-MIA ISPY1/ISPY2/NACT fetch on the login node -> convert job; Duke full cohort with its own selection;
-# phase-records job after both conversions and the TCGA cohort; never DUKE images from MAMA-MIA).
+# phase-records job after both conversions and the TCGA cohort; never DUKE images from MAMA-MIA), and the pooled_seg
+# stage (segment_mri_core.slurm STAGE=train/eval/predict chained after the phase records; resume from outputs).
 #
 # The pipeline runs in a mirror of the project (scripts, configs, fields.tsv) whose Helios scratch path is replaced
 # by a temporary directory, so the real campaign configs, submit.sh, prepare_external.slurm, segment_mri_core.slurm
@@ -52,7 +53,7 @@ DUKE_BOOKS=(Clinical_and_Other_Features.xlsx Duke-Breast-Cancer-MRI_v2_20220609-
 
 # --------------------------------------------------------------------------------------------- plan: nothing changes
 out=$(bash "$PIPE" plan)
-assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data extcheck ' 'stage order'
+assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data pooled_seg extcheck ' 'stage order'
 assert_contains "$out" 'T01_tabular_clinical'
 assert_contains "$out" 'T03_image_reference: skipped (needs the full-cohort Duke images'
 assert_contains "$out" 'mama_mia: skipped: $SYNAPSE is not set'
@@ -75,7 +76,7 @@ assert_contains "$out" 'Nothing was changed.'
 [[ ! -e "$SCR" && ! -e "$P/data" && ! -e "$REPO" ]] || die 'plan wrote files'
 expect_fail_msg 'BLOCKED' bash "$PIPE" submit
 [[ "$(nsub)" == 0 && "$(py_calls)" == 0 && ! -e "$SCR" ]] || die 'a blocked submit started something'
-pass 'plan: 10 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
+pass 'plan: 11 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
 
 expect_fail_msg 'unknown command' bash "$PIPE" go
 expect_fail_msg '--from and --only cannot be combined' bash "$PIPE" plan --from duke --only env
@@ -83,7 +84,7 @@ expect_fail_msg "unknown stage 'train'" bash "$PIPE" plan --only train
 expect_fail_msg "unknown dataset 'ispy1'" bash "$PIPE" plan --datasets ispy1
 expect_fail_msg 'COMPUTE_INTERNET must be 0 or 1' env COMPUTE_INTERNET=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --from campaign)
-assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data extcheck ' '--from campaign'
+assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data pooled_seg extcheck ' '--from campaign'
 expect_fail_msg 'POOLED_DUKE_FULL must be 0 or 1' env POOLED_DUKE_FULL=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --only env,extcheck)
 assert_eq "$(stage_headers "$out")" 'env extcheck ' '--only'
@@ -287,5 +288,56 @@ out=$(bash "$PIPE" status)
 assert_contains "$out" 'phase_records.csv: 2 studies'
 assert_contains "$out" 'study_table.csv: 0 studies'
 pass 'pooled_data resume: queued jobs reused, finished outputs skipped, POOLED_DUKE_FULL=0, status rows'
+
+# --------------------------------------------------------------------------------------------- pooled_seg (P3)
+SEGR=$POOL/segmentation
+rm "$POOL/phase_records.csv"; : > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+out=$(bash "$PIPE" submit --only pooled_seg)
+assert_contains "$out" 'WAITING: no phase records'
+assert_eq "$(nsub)" "$before" 'pooled_seg waits for the phase records'
+printf 'patient_id,study_id\nP1,S1\n' > "$POOL/phase_records.csv"
+out=$(bash "$PIPE" submit --only pooled_seg)
+assert_contains "$out" 'WAITING: MAMA-MIA expert masks not prepared'
+assert_eq "$(nsub)" "$before" 'pooled_seg waits for the MAMA-MIA masks'
+mkdir -p "$MAMA/raw/segmentations/expert"; echo 'patient_id' > "$MAMA/converted/mask_manifest.csv"
+out=$(bash "$PIPE" plan --only pooled_seg)
+assert_contains "$out" '--job-name=pooled_seg_items'
+[[ "$(nsub)" == "$before" && ! -e "$SEGR" ]] || die 'pooled_seg plan changed something'
+out=$(bash "$PIPE" submit --only pooled_seg)
+assert_eq "$(($(nsub) - before))" 4 'jobs: items, fold array, evaluation, prediction'
+items=$(job_of pooled.seg.items) strain=$(job_of pooled.seg.train) seval=$(job_of pooled.seg.eval) spred=$(job_of pooled.seg.predict)
+assert_eq "$(dep_of "$strain")" "afterok:$items" 'folds after the items'
+assert_eq "$(dep_of "$seval")" "afterok:$strain" 'evaluation after the folds'
+assert_eq "$(dep_of "$spred")" "afterok:$strain,afterany:$seval" 'prediction after the folds and the evaluation'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$strain")" '--array=0-4'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$spred")" "SEG_ROOT=$SEGR"
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$spred")" "BOXES=$P/data/duke/Annotation_Boxes.xlsx"
+assert_eq "$(awk '$0 == "--stage" {getline; print; exit}' "$FAKE_SBATCH_LOG.job$seval")" eval 'evaluation job stage'
+pass 'pooled_seg: waits for phase records; items -> fold array -> evaluation -> prediction + unified manifest'
+
+cut -f3 "$JOBS" > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+out=$(bash "$PIPE" submit --only pooled_seg)
+assert_contains "$out" "queued: prediction job $spred"
+assert_eq "$(nsub)" "$before" 'queued pooled_seg jobs are reused'
+: > "$FAKE_SQUEUE_ACTIVE"
+mkdir -p "$SEGR/items" "$SEGR/evaluation"; touch "$SEGR/items/COMPLETE"; printf 'patient_id\nA\nB\n' > "$SEGR/items/items.csv"
+for f in loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final; do mkdir -p "$SEGR/train/$f"; touch "$SEGR/train/$f/COMPLETE"; done
+touch "$SEGR/train/final/segmenter_state_dict.pt"
+printf '{\n  "status": "pass",\n  "note": "x"\n}\n' > "$SEGR/evaluation/gate_g_s.json"; touch "$SEGR/evaluation/COMPLETE"
+out=$(bash "$PIPE" submit --only pooled_seg)
+assert_contains "$out" 'train: 5 folds complete'
+assert_contains "$out" 'eval: done (gate G-S: pass)'
+assert_eq "$(($(nsub) - before))" 1 'only the prediction job is left'
+assert_eq "$(dep_of "$(job_of pooled.seg.predict)")" '' 'nothing left to wait for'
+mkdir -p "$SEGR/unified"; printf 'patient_id\nA\nB\nC\n' > "$SEGR/unified/mask_manifest.csv"; touch "$SEGR/unified/COMPLETE"
+before=$(nsub)
+out=$(bash "$PIPE" submit --only pooled_seg)
+assert_contains "$out" "done: $SEGR/unified/mask_manifest.csv (gate G-S: pass)"
+assert_eq "$(nsub)" "$before" 'finished segmentation is skipped'
+out=$(bash "$PIPE" status)
+assert_contains "$out" '5/5 folds complete'
+assert_contains "$out" 'unified mask_manifest.csv: 3 masks'
+assert_contains "$out" 'items.csv: 2 expert masks'
+pass 'pooled_seg resume: queued jobs reused, complete folds/evaluation skipped, status rows'
 
 printf 'All %d pipeline checks passed\n' "$PASSED"

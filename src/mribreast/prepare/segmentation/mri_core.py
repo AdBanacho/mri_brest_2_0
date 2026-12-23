@@ -11,7 +11,9 @@ Weights (``--weights``):
   blocks) over the image encoder. ``pos_embed`` stays SAM's, which is what the authors' loader ends up
   doing (their interpolated MRI-CORE ``pos_embed`` is stored under a key that ``strict=False`` drops).
 * ``sam``: plain SAM ViT-B (baseline).
-* ``state_dict``: a full fine-tuned state dict. The decoder size and adapters are inferred from its keys.
+* ``state_dict``: a full fine-tuned state dict. The decoder size and adapters are inferred from its keys; a
+  checkpoint written by ``prepare/segmentation/train.py`` also carries its architecture (``SEGMENTER_META_KEY``),
+  so test-sized models load too (ViT-B at 1024 px otherwise).
 
 Needs the optional ``.[segment]`` dependencies (``einops``, ``torchvision``).
 """
@@ -38,6 +40,7 @@ IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 PREPROCESSING_VERSION = "window-minmax-uint8-bilinear1024-imagenet-v1"
 VIT_B = dict(encoder_embed_dim=768, encoder_depth=12, encoder_num_heads=12, encoder_global_attn_indexes=[2, 5, 8, 11])
+SEGMENTER_META_KEY = "mribreast_segmenter"   # architecture/provenance block next to "state_dict" in our checkpoints
 _PACKAGE = "_mribreast_mri_foundation_sam"
 
 
@@ -125,52 +128,88 @@ def dino_backbone_to_sam(state: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def architecture_of(meta: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Encoder size + input frame: ViT-B at 1024 px unless a checkpoint's metadata says otherwise."""
+    arch = dict(VIT_B, image_size=FRAME)
+    for key, value in dict((meta or {}).get("architecture") or {}).items():
+        if key in arch:
+            arch[key] = list(value) if isinstance(value, (list, tuple)) else int(value)
+    return arch
+
+
+def build_architecture(repo: str | Path, architecture: Mapping[str, Any] | None = None, *,
+                       encoder_adapter_depths: Sequence[int] = (), decoder_adapter: bool = False,
+                       num_classes: int = SAM_NUM_MASK_OUTPUTS):
+    """The repository's SAM model with random weights (adapters in ``encoder_adapter_depths``)."""
+    import_sam_package(repo)
+    build_sam = sys.modules[f"{_PACKAGE}.build_sam"]
+    arch = architecture_of({"architecture": dict(architecture or {})})
+    size = arch.pop("image_size")
+    return build_sam._build_sam(_model_args(encoder_adapter_depths, decoder_adapter), **arch, num_classes=num_classes,
+                                checkpoint=None, image_size=size)
+
+
 def build_model(repo: str | Path, weights: str, *, sam_checkpoint: str | Path | None = None,
-                mri_core_checkpoint: str | Path | None = None, checkpoint: str | Path | None = None):
-    """Return ``(model, info)``. ``info`` describes where every weight group came from."""
+                mri_core_checkpoint: str | Path | None = None, checkpoint: str | Path | None = None,
+                encoder_adapter_depths: Sequence[int] = ()):
+    """Return ``(model, info)``. ``info`` describes where every weight group came from.
+
+    ``encoder_adapter_depths`` (``mri_core``/``sam`` only; fine-tuning, ``prepare/segmentation/train.py``) adds
+    the repository's adapters to those encoder blocks. They are not in any published checkpoint, so they keep
+    their random initialisation (seed the RNG before calling); every other tensor is loaded as without them.
+    """
     import torch
 
     if weights not in WEIGHTS:
         raise ValueError(f"weights must be one of {WEIGHTS}")
-    package = import_sam_package(repo)
-    build_sam = sys.modules[f"{_PACKAGE}.build_sam"]
+    import_sam_package(repo)
     info: dict[str, Any] = {"weights": weights}
 
     if weights == "state_dict":
         if not checkpoint:
             raise ValueError("--weights state_dict needs --checkpoint")
-        state = torch.load(str(checkpoint), map_location="cpu", weights_only=True)
-        state = state.get("state_dict", state) if isinstance(state, dict) else state
+        loaded = torch.load(str(checkpoint), map_location="cpu", weights_only=True)
+        meta = loaded.get(SEGMENTER_META_KEY) if isinstance(loaded, dict) else None
+        state = loaded.get("state_dict", loaded) if isinstance(loaded, dict) else loaded
         depths = sorted({int(m.group(1)) for k in state
                          if (m := re.match(r"image_encoder\.blocks\.(\d+)\..*Adapter", k))})
         decoder_adapter = any("mask_decoder" in k and "Adapter" in k for k in state)
         num_outputs = int(state["mask_decoder.mask_tokens.weight"].shape[0]) - 1
-        model = build_sam._build_sam(_model_args(depths, decoder_adapter), **VIT_B, num_classes=num_outputs,
-                                     checkpoint=None, image_size=FRAME)
+        arch = architecture_of(meta)
+        model = build_architecture(repo, arch, encoder_adapter_depths=depths, decoder_adapter=decoder_adapter,
+                                   num_classes=num_outputs)
         model.load_state_dict(state, strict=True)
         info.update(checkpoint=str(checkpoint), checkpoint_sha256=sha256_file(checkpoint), num_mask_outputs=num_outputs,
-                    encoder_adapter_depths=depths, decoder_adapter=decoder_adapter, sources={"all": "checkpoint"})
+                    encoder_adapter_depths=depths, decoder_adapter=decoder_adapter, sources={"all": "checkpoint"},
+                    frame=int(arch["image_size"]))
+        if meta:
+            info["training"] = {k: meta[k] for k in ("fold", "train_collections", "known_overlap", "base_weights",
+                                                       "settings_fingerprint") if k in meta}
         return model.eval(), info
 
     if not sam_checkpoint:
         raise ValueError(f"--weights {weights} needs --sam_checkpoint (sam_vit_b_01ec64.pth)")
-    model = build_sam._build_sam(_model_args(), **VIT_B, num_classes=SAM_NUM_MASK_OUTPUTS, checkpoint=None,
-                                 image_size=FRAME)
+    depths = sorted({int(d) for d in encoder_adapter_depths})
+    model = build_architecture(repo, encoder_adapter_depths=depths)
     sam_state = torch.load(str(sam_checkpoint), map_location="cpu", weights_only=True)
     result = model.load_state_dict(sam_state, strict=False)
     unexpected = [k for k in result.unexpected_keys if "rel_pos" not in k]   # use_rel_pos=False in this repo
-    if result.missing_keys or unexpected:
-        raise ValueError(f"{sam_checkpoint} is not SAM ViT-B: missing {result.missing_keys[:5]}, "
+    missing = [k for k in result.missing_keys if "Adapter" not in k]          # new adapters: random init
+    if missing or unexpected:
+        raise ValueError(f"{sam_checkpoint} is not SAM ViT-B: missing {missing[:5]}, "
                          f"unexpected {unexpected[:5]}")
     info.update(sam_checkpoint=str(sam_checkpoint), sam_checkpoint_sha256=sha256_file(sam_checkpoint),
-                num_mask_outputs=SAM_NUM_MASK_OUTPUTS,
+                num_mask_outputs=SAM_NUM_MASK_OUTPUTS, frame=FRAME,
                 sources={"image_encoder": "sam", "prompt_encoder": "sam", "mask_decoder": "sam"})
+    if depths:
+        info.update(encoder_adapter_depths=depths, adapters="random init")
     if weights == "mri_core":
         if not mri_core_checkpoint:
             raise ValueError("--weights mri_core needs --mri_core_checkpoint (mri_foundation.pth)")
         core = dino_backbone_to_sam(torch.load(str(mri_core_checkpoint), map_location="cpu", weights_only=True))
         target = model.state_dict()
-        expected = [k for k in target if k.startswith(("image_encoder.blocks.", "image_encoder.patch_embed."))]
+        expected = [k for k in target if k.startswith(("image_encoder.blocks.", "image_encoder.patch_embed."))
+                    and "Adapter" not in k]
         missing = sorted(set(expected) - set(core))
         bad = [k for k in core if k not in target or tuple(core[k].shape) != tuple(target[k].shape)]
         if missing or bad:
@@ -183,6 +222,23 @@ def build_model(repo: str | Path, weights: str, *, sam_checkpoint: str | Path | 
                              "image_encoder.neck": "sam", "prompt_encoder": "sam", "mask_decoder": "sam"},
                     pos_embed_source="sam")
     return model.eval(), info
+
+
+def preprocess_windows(windows: Sequence[np.ndarray], frame: int, device, mean=None, std=None):
+    """Windows in [0, 1] -> normalised ``[B, 3, frame, frame]``: bilinear resize, uint8 quantisation (as the
+    repository's PIL path), ImageNet normalisation. Shared by inference and fine-tuning."""
+    import torch
+    import torch.nn.functional as F
+
+    mean = torch.tensor(IMAGENET_MEAN, device=device).view(1, 3, 1, 1) if mean is None else mean
+    std = torch.tensor(IMAGENET_STD, device=device).view(1, 3, 1, 1) if std is None else std
+    batch = []
+    for window in windows:
+        t = torch.as_tensor(np.asarray(window, dtype=np.float32), device=device)[None, None]
+        t = F.interpolate(t, (frame, frame), mode="bilinear", align_corners=False).clamp_(0, 1)
+        t = torch.round(t * 255.0) / 255.0                  # uint8 quantisation, as the repo's PIL path
+        batch.append(t.expand(1, 3, frame, frame))
+    return (torch.cat(batch) - mean) / std
 
 
 class MriCoreSegmenter:
@@ -202,6 +258,7 @@ class MriCoreSegmenter:
         self.model, self.info = build_model(repo, weights, sam_checkpoint=sam_checkpoint,
                                             mri_core_checkpoint=mri_core_checkpoint, checkpoint=checkpoint)
         self.model.to(self.device)
+        self.frame = int(self.info.get("frame", FRAME))
         n_out = self.info["num_mask_outputs"]
         if mask_output != "best_iou" and int(mask_output) >= n_out:
             raise ValueError(f"mask_output {mask_output} but the decoder has {n_out} outputs")
@@ -218,21 +275,12 @@ class MriCoreSegmenter:
         import torch
 
         return {"model_id": self.model_id, "model_version": self.model_version, "repo": str(self.repo),
-                "repo_revision": self.revision, "frame": FRAME, "mask_output": self.mask_output,
+                "repo_revision": self.revision, "frame": self.frame, "mask_output": self.mask_output,
                 "preprocessing": PREPROCESSING_VERSION, "device": str(self.device), "torch": torch.__version__,
-                **self.info}
+                **{k: v for k, v in self.info.items() if k != "frame"}}
 
     def _prepare(self, windows: Sequence[np.ndarray]):
-        import torch
-        import torch.nn.functional as F
-
-        batch = []
-        for window in windows:
-            t = torch.as_tensor(np.asarray(window, dtype=np.float32), device=self.device)[None, None]
-            t = F.interpolate(t, (FRAME, FRAME), mode="bilinear", align_corners=False).clamp_(0, 1)
-            t = torch.round(t * 255.0) / 255.0                  # uint8 quantisation, as the repo's PIL path
-            batch.append(t.expand(1, 3, FRAME, FRAME))
-        return (torch.cat(batch) - self._mean) / self._std
+        return preprocess_windows(windows, self.frame, self.device, self._mean, self._std)
 
     def segment(self, windows: Sequence[np.ndarray], boxes: Sequence[tuple[float, float, float, float]]
                 ) -> list[SliceResult]:
@@ -247,7 +295,7 @@ class MriCoreSegmenter:
             for start in range(0, len(windows), self.batch_size):
                 chunk = list(windows[start:start + self.batch_size])
                 sides = [int(w.shape[0]) for w in chunk]
-                prompt = torch.tensor([[c * FRAME / side for c in box] for box, side in
+                prompt = torch.tensor([[c * self.frame / side for c in box] for box, side in
                                        zip(boxes[start:start + self.batch_size], sides)],
                                       dtype=torch.float32, device=self.device)
                 embeddings = model.image_encoder(self._prepare(chunk))
@@ -267,5 +315,6 @@ class MriCoreSegmenter:
         return results
 
 
-__all__ = ["FRAME", "MASK_OUTPUTS", "MriCoreSegmenter", "PREPROCESSING_VERSION", "SliceResult", "SliceSegmenter",
-           "WEIGHTS", "build_model", "dino_backbone_to_sam", "import_sam_package", "repo_revision", "sha256_file"]
+__all__ = ["FRAME", "MASK_OUTPUTS", "MriCoreSegmenter", "PREPROCESSING_VERSION", "SEGMENTER_META_KEY", "SliceResult",
+           "SliceSegmenter", "VIT_B", "WEIGHTS", "architecture_of", "build_architecture", "build_model",
+           "dino_backbone_to_sam", "import_sam_package", "preprocess_windows", "repo_revision", "sha256_file"]

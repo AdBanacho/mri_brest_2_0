@@ -22,6 +22,9 @@
 #   pooled_data  pooled cohort images (docs/research/pooled-design.md P2): MAMA-MIA ISPY1/ISPY2/NACT fetch (login
 #             node, $SYNAPSE) -> convert (CPU job); Duke full cohort (W0.2, configs/datasets/duke_full.selection.csv);
 #             TCGA from the external stage; then one CPU job writes the per-study phase records (time-based phases)
+#   pooled_seg  lesion segmentation S0-S3 (P3, GPU jobs via segment_mri_core.slurm, after pooled_data): STAGE=train
+#             (items job + fold array: 4 leave-collection-out + final) -> STAGE=eval (Dice, gate G-S) -> STAGE=predict
+#             (Duke patients without expert masks + QC sheet, then the unified mask manifest of all collections)
 #   extcheck  validate --external_cohort_file for the --runs trainings, then a final summarize (external table)
 # A stage is skipped when its outputs exist; a job recorded in $STATE_DIR/jobs.tsv that is still in squeue is
 # reused as the dependency instead of being submitted again. --force ignores the outputs (never a queued job).
@@ -35,6 +38,8 @@
 #   EXTCHECK_ALPHA (fusion_alpha of the external check, default 0.5; image branch only, so it labels the eval only)
 #   POOLED_ROOT (default <SCRATCH>/pooled: phase records)  MAMA_ROOT (default <SCRATCH>/mama_mia: prepare_mama_mia.slurm)
 #   POOLED_DUKE_FULL=0|1 (default 1: download + convert every Duke DCE phase of all 922 patients, ~350 GB DICOM)
+#   POOLED_SEG_ROOT (default <POOLED_ROOT>/segmentation)  NNUNET_MANIFESTS NNUNET_DUKE_MASKS TCGA_MASK_MANIFEST (optional
+#             pooled_seg inputs, passed to segment_mri_core.slurm)
 # Everything else (paths, accounts, GPU resources) comes from configs/campaign/base.conf and the existing scripts.
 set -euo pipefail
 set +x   # never trace: the environment may hold $SYNAPSE
@@ -48,13 +53,13 @@ cd -- "$ROOT"
 SYNAPSE_TOKEN=${SYNAPSE:-}
 unset SYNAPSE STAGE FROM_STAGE DATASET
 
-STAGES=(env fetch duke mricore warmup campaign targets external pooled_data extcheck)
+STAGES=(env fetch duke mricore warmup campaign targets external pooled_data pooled_seg extcheck)
 KNOWN_DATASETS=(duke ispy2 tcga_breast mama_mia)
 MRI_FOUNDATION_GIT=https://github.com/mazurowski-lab/mri_foundation.git                  # docs/slurm.md
 SAM_URL=https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth             # mri_foundation README
 MRICORE_DRIVE='https://drive.google.com/file/d/1nPkTI3H0vsujlzwY8jxjKwAbOCTJv4yW/view'  # mri_foundation README
 
-usage() { sed -n '2,38p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,43p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------------ arguments
 command=${1:-}
@@ -153,6 +158,8 @@ MAMA_ROOT=${MAMA_ROOT:-$C_SCRATCH/mama_mia}
 POOLED_DUKE_FULL=${POOLED_DUKE_FULL:-1}
 [[ "$POOLED_DUKE_FULL" == 0 || "$POOLED_DUKE_FULL" == 1 ]] || fail 'POOLED_DUKE_FULL must be 0 or 1'
 DUKE_FULL_SELECTION=$ROOT/configs/datasets/duke_full.selection.csv
+POOLED_SEG_ROOT=${POOLED_SEG_ROOT:-$POOLED_ROOT/segmentation}
+SEG_FOLDS=(loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final)   # segment_mri_core.slurm SEG_ARRAY 0-4, in this order
 DUKE_DIGEST_NAME=$(basename -- "${CV[3]}")
 MRI_FOUNDATION_REPO=$(realpath -m -- "${MRI_FOUNDATION_REPO:-$ROOT/../mri_foundation}")
 DUKE_NIFTI=$EXTERNAL_ROOT/duke/nifti
@@ -302,7 +309,7 @@ preflight() {
 }
 
 # ------------------------------------------------------------------------------------------------ stages
-DEP_DUKE= E_DEP= S_DEP= DEP_WARM= CAMPAIGN_SUMMARY=
+DEP_DUKE= E_DEP= S_DEP= DEP_WARM= CAMPAIGN_SUMMARY= P_DEP=
 declare -A CAMPAIGN_VALIDATE=() TARGETS_VALIDATE=() EXT_COHORT=()
 
 stage_env() {
@@ -565,7 +572,7 @@ stage_pooled_data() {
   local records=$POOLED_ROOT/phase_records.csv id from s
   local -a deps=()
   if [[ -f "$records" && $FORCE == false ]]; then say "done: $records"; return 0; fi
-  id=$(queued pooled.phases); if [[ -n "$id" ]]; then say "queued: phase-records job $id"; return 0; fi
+  id=$(queued pooled.phases); if [[ -n "$id" ]]; then say "queued: phase-records job $id"; P_DEP=afterok:$id; return 0; fi
   # Prerequisites first, so that nothing starts when the stage cannot finish.
   if [[ -f "$EXTERNAL_ROOT/tcga_breast/cohort.csv" ]]; then say "tcga_breast: cohort.csv present"
   elif [[ -n "${EXT_COHORT[tcga_breast]:-}" ]]; then
@@ -613,6 +620,57 @@ stage_pooled_data() {
   pooled_job pooled.phases "$(join_dep "${deps[@]+"${deps[@]}"}")" STAGE=phases "OUT_ROOT=$MAMA_ROOT" \
     "POOLED_ROOT=$POOLED_ROOT" "TCGA_ROOT=$EXTERNAL_ROOT/tcga_breast" "METADATA=$EXTERNAL_ROOT/duke/meta/$DUKE_DIGEST_NAME" \
     "IMAGE_ROOT=$DUKE_NIFTI" 'PHASE_SOURCES=mama_mia tcga_breast duke'
+  P_DEP=afterok:$JOB_ID
+}
+
+# ------------------------------------------------------------------------------------------------ pooled segmentation (P3)
+seg_folds_done() { local f; for f in "${SEG_FOLDS[@]}"; do [[ -f "$POOLED_SEG_ROOT/train/$f/COMPLETE" ]] || return 1; done; }
+seg_gate() { local f=$POOLED_SEG_ROOT/evaluation/gate_g_s.json; [[ -f "$f" ]] && sed -n 's/^  "status": "\(.*\)",*$/\1/p' "$f" | head -n 1; }
+seg_job() { # stage unit dependency -> submit segment_mri_core.slurm STAGE=<stage>; ids recorded; JOB_ID = last id
+  local stage=$1 unit=$2 dep=$3 id
+  local -a cmd=(env "STAGE=$stage" "POOLED_ROOT=$POOLED_ROOT" "MAMA_ROOT=$MAMA_ROOT" "SEG_ROOT=$POOLED_SEG_ROOT"
+                "BOXES=${DUKE_INPUT[annotation_boxes_file]}" "MRI_FOUNDATION_REPO=$MRI_FOUNDATION_REPO"
+                "NNUNET_MANIFESTS=${NNUNET_MANIFESTS:-}" "NNUNET_DUKE_MASKS=${NNUNET_DUKE_MASKS:-}"
+                "TCGA_MASK_MANIFEST=${TCGA_MASK_MANIFEST:-}" bash "$ROOT/segment_mri_core.slurm")
+  [[ -z "$dep" ]] || cmd+=(--dependency "$dep")
+  is_dry && cmd+=(--dry-run)
+  capture "${cmd[@]}"
+  if [[ $stage == train ]]; then
+    id=$(slurm_id 'pooled-seg items: '); [[ -z "$id" ]] || record pooled.seg.items "$id"
+  fi
+  id=$(slurm_id "pooled-seg $stage: ")
+  if [[ -n "$id" ]]; then record "$unit" "$id"; JOB_ID=$id
+  elif is_dry; then JOB_ID=$(placeholder "$unit")
+  else fail "no Slurm ID for $unit in the segment_mri_core.slurm output"; fi
+}
+stage_pooled_seg() {
+  header "pooled_seg: lesion segmentation S0-S3 (MRI-CORE fine-tuning, LOCO Dice + gate G-S, Duke predictions) -> unified masks"
+  local unified=$POOLED_SEG_ROOT/unified/mask_manifest.csv id dep= t_dep= e_dep= repo=$MRI_FOUNDATION_REPO
+  if [[ -f "$POOLED_SEG_ROOT/unified/COMPLETE" && $FORCE == false ]]; then
+    say "done: $unified (gate G-S: $(seg_gate || true))"; return 0
+  fi
+  id=$(queued pooled.seg.predict); if [[ -n "$id" ]]; then say "queued: prediction job $id"; return 0; fi
+  if [[ -f "$POOLED_ROOT/phase_records.csv" ]]; then say "phase records present: $POOLED_ROOT/phase_records.csv"
+  elif [[ -n "$P_DEP" ]]; then say "after the phase-records job ${P_DEP#afterok:}"; dep=$P_DEP
+  else say 'WAITING: no phase records and no phase-records job (stage pooled_data first); nothing started'; return 0; fi
+  if [[ -z "$dep" && ! ( -f "$MAMA_ROOT/converted/mask_manifest.csv" && -d "$MAMA_ROOT/raw/segmentations/expert" ) ]]; then
+    say "WAITING: MAMA-MIA expert masks not prepared ($MAMA_ROOT/converted/mask_manifest.csv, raw/segmentations/expert; stage pooled_data with \$SYNAPSE); nothing started"
+    return 0
+  fi
+  if [[ -z "$(mricore_checkpoint)" ]]; then
+    say "BLOCKED: MRI-CORE checkpoint missing ($repo/pretrained_weights/mri_foundation.pth; see the mricore stage); nothing started"
+    return 0
+  fi
+  if [[ ! -f "$repo/models/sam/__init__.py" ]]; then act clone_mri_foundation "$repo"; fi
+  if [[ ! -f "$repo/pretrained_weights/sam_vit_b_01ec64.pth" ]]; then act fetch_sam "$repo/pretrained_weights/sam_vit_b_01ec64.pth"; fi
+  if [[ ! -f "$repo/pretrained_weights/mri_foundation.pth" ]]; then act ln -s MRI_CORE_vitb.pth "$repo/pretrained_weights/mri_foundation.pth"; fi
+  if seg_folds_done && [[ $FORCE == false ]]; then say "train: ${#SEG_FOLDS[@]} folds complete"
+  elif id=$(queued pooled.seg.train); [[ -n "$id" ]]; then say "train: queued: fold array job $id"; t_dep=afterok:$id
+  else seg_job train pooled.seg.train "$dep"; t_dep=afterok:$JOB_ID; fi
+  if [[ -f "$POOLED_SEG_ROOT/evaluation/COMPLETE" && $FORCE == false ]]; then say "eval: done (gate G-S: $(seg_gate || true))"
+  elif id=$(queued pooled.seg.eval); [[ -n "$id" ]]; then say "eval: queued: job $id"; e_dep=afterany:$id
+  else seg_job eval pooled.seg.eval "$t_dep"; e_dep=afterany:$JOB_ID; fi
+  seg_job predict pooled.seg.predict "$(join_dep "$t_dep" "$e_dep")"
 }
 
 run_file() { # prefix -> the one run file it names (Oncotype campaign A-D, or the target campaign T)
@@ -716,6 +774,7 @@ adopt_queued() { # dependencies of stages that are not selected this time: jobs 
     id=$(queued "$unit"); [[ -z "$id" ]] || TARGETS_VALIDATE[${unit#targets.validate.}]=$id
   done < <(units_like targets.validate.)
   selected external || for ds in "${EXT[@]+"${EXT[@]}"}"; do id=$(queued "ext.$ds.cohort"); [[ -z "$id" ]] || EXT_COHORT[$ds]=$id; done
+  selected pooled_data || { id=$(queued pooled.phases); [[ -z "$id" ]] || P_DEP=afterok:$id; }
   return 0
 }
 
@@ -768,6 +827,13 @@ do_status() {
   show pooled_data duke_full "$(duke_full_done && echo 'all selected series converted' || echo 'not (fully) converted')" "$(jobline pooled.duke.convert)"
   f=$POOLED_ROOT/phase_records.csv
   show pooled_data records "$([[ -f "$f" ]] && echo "phase_records.csv: $(rows "$f") studies" || echo missing)" "$(jobline pooled.phases)"
+  f=$POOLED_SEG_ROOT/items/items.csv
+  show pooled_seg items "$([[ -f "$f" ]] && echo "items.csv: $(rows "$f") expert masks" || echo missing)" "$(jobline pooled.seg.items)"
+  n=0; for f in "${SEG_FOLDS[@]}"; do [[ -f "$POOLED_SEG_ROOT/train/$f/COMPLETE" ]] && n=$((n + 1)); done
+  show pooled_seg train "$n/${#SEG_FOLDS[@]} folds complete" "$(jobline pooled.seg.train)"
+  show pooled_seg evaluation "$([[ -f "$POOLED_SEG_ROOT/evaluation/gate_g_s.json" ]] && echo "gate G-S: $(seg_gate)" || echo missing)" "$(jobline pooled.seg.eval)"
+  f=$POOLED_SEG_ROOT/unified/mask_manifest.csv
+  show pooled_seg masks "$([[ -f "$f" ]] && echo "unified mask_manifest.csv: $(rows "$f") masks" || echo missing)" "$(jobline pooled.seg.predict)"
   while IFS= read -r unit; do show extcheck "${unit#extcheck.}" '' "$(jobline "$unit")"; done < <(units_like extcheck.)
   show summary external "$([[ -f "$C_SUMMARY/external_evaluations.csv" ]] && echo 'external_evaluations.csv present' || echo 'no external table yet')" "$(jobline final.summarize)"
 }

@@ -28,6 +28,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 | `targets` | `configs/targets/submit.sh`: multi-target campaign W1 (train -> validate per run file -> one summarize; roots `targets_v1`); the image run T03 only with `FULL_COHORT_IMAGES=1` (`configs/targets/README.md`) | GPU partition (T01/T02/T04/T05 are CPU work) | warmup (`afterok`) | `runs/targets_v1/summary/targets/target_summary.csv` exists, or no `configs/targets` |
 | `external` | `prepare_external.slurm` per dataset -> `cohort.csv` | download as `duke`; MAMA-MIA download always on the login node | fetch | `<EXTERNAL_ROOT>/<ds>/cohort.csv` exists |
 | `pooled_data` | pooled cohort images (P2, section "Pooled cohort images" below): MAMA-MIA ISPY1/ISPY2/NACT fetch -> `prepare_mama_mia.slurm STAGE=convert`; Duke full cohort (`SELECTION=configs/datasets/duke_full.selection.csv` through `prepare_external.slurm`); then `prepare_mama_mia.slurm STAGE=phases` -> `<POOLED_ROOT>/phase_records.csv` | MAMA-MIA fetch: login node (`$SYNAPSE`); Duke download as `duke`; convert + phases: CPU jobs | TCGA cohort job, Oncotype Duke convert (`afterany`) | `<POOLED_ROOT>/phase_records.csv` exists. Waits (starts nothing) without a TCGA cohort, or without `$SYNAPSE` while MAMA-MIA is not converted |
+| `pooled_seg` | pooled lesion segmentation S0-S3 (P3, section "Pooled lesion segmentation" below): `segment_mri_core.slurm STAGE=train` (items job + 5-task fold array) -> `STAGE=eval` -> `STAGE=predict` (+ unified manifest) | GPU jobs (items: 16 CPUs) | phase-records job (`afterok`); eval after train (`afterok`); predict after train (`afterok`) and eval (`afterany`) | `<POOLED_SEG_ROOT>/unified/COMPLETE` exists. Waits without phase records or their queued job, or (no queued job) without the MAMA-MIA mask manifest + expert masks; blocked without the MRI-CORE checkpoint |
 | `extcheck` | `validate --external_cohort_file` for `--runs` (default: `EXTCHECK_RUNS` in the campaign `base.conf`, the paper's B1 + B11; without it `B01_models:mri_model=densenet121`), then a final summarize with the external table | GPU jobs | that run's Duke validation + cohort jobs (`afterany`) | a `COMPLETE` `ext-<ds>-*` evaluation of that run exists |
 
 * **Resume.** Every stage is skipped from its outputs. Job ids are recorded in `$STATE_DIR/jobs.tsv` (default
@@ -429,6 +430,31 @@ POOLED_DUKE_FULL=0 bash pipeline.sh submit --only pooled_data   # Duke: only the
   otherwise). The rule itself: `docs/imaging.md` section 9b.
 * Overridable in `prepare_mama_mia.slurm`: `IMAGE_COLLECTIONS POOLED_ROOT TCGA_ROOT PHASE_SOURCES` (besides the
   existing settings); `pipeline.sh` passes absolute paths derived from `base.conf` `SCRATCH` and `EXTERNAL_ROOT`.
+
+## Pooled lesion segmentation (`pipeline.sh` stage `pooled_seg`, P3; added 2026-12-23; fake-Slurm and unit tested only, not run on Helios)
+
+`segment_mri_core.slurm` with `STAGE=train|eval|predict` (or `--stage`; unset = the Duke zero-shot job above, unchanged)
+runs the pooled segmentation commands of `docs/segmentation-mri-core.md` section 9 in the same segmentation venv.
+Inputs come from the environment and are passed to the jobs with `--export=ALL,...`: `POOLED_ROOT`
+(`phase_records.csv`), `MAMA_ROOT` (`converted/mask_manifest.csv`, `raw/segmentations/expert`), `SEG_ROOT` (default
+`$POOLED_ROOT/segmentation`), `BOXES` (default the config's `PATHS[annotation_boxes_file]`), optional `SEG_ARRAY`
+(default `0-4`), `NNUNET_MANIFESTS` (space-separated), `NNUNET_DUKE_MASKS`, `TCGA_MASK_MANIFEST`.
+
+| Stage | Jobs | Output |
+|---|---|---|
+| `train` | `pooled_seg_items` (16 CPUs, 48 GB, 6 h; skipped when `items/COMPLETE` exists), then the array `pooled_seg_train` (`--array=0-4`, 64 GB, 24 h per task; task id = `--fold`) | `items/`, `train/<fold>/` |
+| `eval` | one GPU job: zero-shot MRI-CORE/SAM, the four LOCO models, nnU-Net files | `evaluation/{dice_per_case.csv,esm_s4_segmentation.csv,gate_g_s.json}` |
+| `predict` | one GPU job: `pooled-seg-predict` then `pooled-seg-unify` (unify also runs after exit 1 = some studies failed) | `predict/`, `unified/mask_manifest.csv` |
+
+```bash
+bash pipeline.sh submit --only pooled_seg                         # all three, chained by dependencies
+STAGE=train bash segment_mri_core.slurm --dry-run                 # by hand: prints the sbatch lines
+STAGE=train SEG_ARRAY=4 bash segment_mri_core.slurm -- --steps 200   # smoke: only the final fold, short
+```
+
+`pipeline.sh` skips complete folds/evaluation, reuses queued jobs (`pooled.seg.{items,train,eval,predict}` in
+`jobs.tsv`) and shows items, folds, the gate status and the unified manifest in `status`. Resource numbers are
+estimates, not measurements. Logs: `<SEG_ROOT>/pooled_seg_<stage>-<jobid>.out` (`-%A_%a` for the array).
 
 ## Differences from the reference controller
 

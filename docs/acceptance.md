@@ -438,6 +438,39 @@ Open limits:
   (P6/P7).
 * `per_run` combined with `collection_filter` stratifies its outer folds by label only.
 
+## 4r. Pooled lesion segmentation S0–S3, P3 (executed 2026-12-23, local PC, synthetic data and fake Slurm only)
+
+New `prepare-data` commands in `prepare/segmentation/`:
+
+* `pooled-seg-items` collects the expert masks, maps the MAMA-MIA Duke masks onto our grid and builds a slice cache.
+* `pooled-seg-train` fine-tunes MRI-CORE. Adapters in blocks 0, 1, 10 and 11, the SAM prompt encoder and the decoder
+  are trained. It runs 4 leave-one-collection-out folds plus a `final` model.
+* `pooled-seg-eval` compares zero-shot MRI-CORE, plain SAM, the fine-tuned models and nnU-Net files, and writes
+  ESM S4 and gate G-S.
+* `pooled-seg-predict` runs the final model on Duke studies without an expert mask, with QC flags and a 30-case sheet.
+* `pooled-seg-unify` writes one mask manifest over all collections.
+
+`segment_mri_core.slurm` gets `STAGE=train|eval|predict`; without it, the default job is unchanged. `pipeline.sh`
+gets a `pooled_seg` stage between `pooled_data` and `extcheck`.
+
+Verified:
+
+* Segmentation unit tests: 39 passed.
+* One real-weight adapter-loading test passed. It found and fixed a bug in the MRI-CORE coverage check, which
+  rejected adapter tensors.
+* `test_segmentation_mri_core` and `test_mricore_memory` pass.
+* `test_segment.sh` 9/9 and `test_pipeline.sh` 14/14.
+* The `test_controller_bash` LF and cluster-path checks pass.
+
+Open limits:
+
+* Nothing has run on Helios or on any real image.
+* Not verified: the Duke world-coordinate mapping on real data, the TCGA `.les` lesion convention, training
+  convergence, runtimes and memory (the Slurm resources are estimates).
+* Gate G-S has not been evaluated. Without nnU-Net predictions it reports `incomplete`.
+* The MAMA-MIA nnU-Net was trained on MAMA-MIA cases, so as a comparator it is in-sample and optimistic.
+* P5 still needs a `mask_kind` choice that accepts mixed expert and predicted masks in one manifest.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

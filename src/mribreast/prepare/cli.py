@@ -15,6 +15,9 @@ Commands (each reads inputs read-only and writes only below its output path):
   selection-derived image download list, contract cohort table (docs/datasets/external-contract.md)
 * ``pooled-phases``  - per-study DCE phase records of the pooled cohort (MAMA-MIA ISPY1/ISPY2/NACT, TCGA, Duke full
   cohort): time-based pre/early/late selection with the index-based fallback (``prepare/phases.py``)
+* ``pooled-seg-items|train|eval|predict|unify`` - pooled lesion segmentation S0-S3 (``prepare/segmentation/{pooled,
+  train,evaluate,predict}.py``; docs/segmentation-mri-core.md section 9): expert-mask items + slice cache, MRI-CORE
+  adapter fine-tuning (leave-collection-out + final), Dice/gate G-S, Duke predictions + QC, unified mask manifest
 """
 
 from __future__ import annotations
@@ -282,6 +285,15 @@ def build_parser() -> argparse.ArgumentParser:
     tcga_breast.add_parser(sub)    # tcga-breast-manifest | -download | -convert | -tables
     external.add_parser(sub)       # external-fetch | -select | -check | -download | -cohort (all datasets)
     phases.add_parser(sub)         # pooled-phases (time-based DCE phase selection, pooled cohort)
+    from mribreast.prepare.segmentation import evaluate as seg_evaluate
+    from mribreast.prepare.segmentation import pooled as seg_pooled
+    from mribreast.prepare.segmentation import predict as seg_predict
+    from mribreast.prepare.segmentation import train as seg_train
+
+    seg_pooled.add_parser(sub)     # pooled-seg-items (expert masks of the pooled collections + slice cache)
+    seg_train.add_parser(sub)      # pooled-seg-train (S1, needs .[segment]: torch is imported only when it runs)
+    seg_evaluate.add_parser(sub)   # pooled-seg-eval (S0/S1/S2 Dice, gate G-S, ESM S4)
+    seg_predict.add_parser(sub)    # pooled-seg-predict (S3) and pooled-seg-unify (unified mask manifest)
     return parser
 
 
