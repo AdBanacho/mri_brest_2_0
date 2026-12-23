@@ -40,7 +40,7 @@ earlier, separate analysis.
   fitted on inner patients with that head's label. A patient who contributed any label to a fold's network is never
   evaluated in that fold. The pCR output of the paper B network is not reported.
 * **Checkpoint ties.** Among epochs with equal inner validation AUC, the epoch with the lowest inner validation loss is
-  kept. Set before any real result was seen; still needs the user's confirmation.
+  kept. Set before any real result was seen; confirmed by the user on 2026-12-23.
 * **Receptor baseline (A): T0**, logistic regression on HR, HER2 and age.
 * **Fused model (A): F** = `α·p_R2 + (1−α)·p_T0`, α from {0.25, 0.5, 0.75}, chosen on one inner
   holdout (the threshold patients of the fold, who train no model).

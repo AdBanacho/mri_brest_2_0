@@ -58,7 +58,7 @@ not: they are the best ones for TN, which can cost the other heads some performa
 | Batches | 8, `balanced_group` | no collection dominates; 8 is a memory estimate for 96^3 |
 | Optimiser | AdamW, lr 1e-4, weight decay 0.01, cosine | values of the Oncotype campaign (lr, epochs) and library default (weight decay), not tuned here |
 | Epochs | 30, early stopping on inner validation AUC, patience 10 | campaign value; patience 10 lets the cosine schedule act |
-| Checkpoint ties | `checkpoint_tie_break=val_loss`: at equal inner AUC the lower inner loss | small inner sets often tie, and the earliest epoch of a tie can be the untrained epoch 0. **To be confirmed by the user before the plan is fixed.** Frozen features + LR select no checkpoint |
+| Checkpoint ties | `checkpoint_tie_break=val_loss`: at equal inner AUC the lower inner loss | small inner sets often tie, and the earliest epoch of a tie can be the untrained epoch 0. Confirmed by the user, 2026-12-23. Frozen features + LR select no checkpoint |
 | Ensemble | mean of 5 seeds | design: less dependence on one initialisation |
 | Inner split | `selection_split=separate`, 4 inner folds | checkpoint choice and threshold/recalibration/alpha use different patients |
 | Recalibration | `platt` on inner rows | calibration is reported; ranking is unchanged |
