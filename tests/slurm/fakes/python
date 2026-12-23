@@ -4,8 +4,14 @@
 set -euo pipefail
 dir=${FAKE_PY_LOG:?}
 mkdir -p "$dir"
+# Concurrent calls count the same files: claim the number by creating <seq>.argv exclusively (noclobber).
 seq=$(( $(find "$dir" -name '*.argv' | wc -l) + 1 ))
 base=$dir/$(printf '%05d' "$seq")
+until (set -o noclobber; : > "$base.argv") 2>/dev/null; do
+  [[ -e "$base.argv" ]] || { echo "fake python: cannot write $base.argv" >&2; exit 97; }
+  seq=$((seq + 1))
+  base=$dir/$(printf '%05d' "$seq")
+done
 printf '%s\0' "$@" > "$base.argv"
 printf '%s\n' "$@" > "$base.lines"
 {
