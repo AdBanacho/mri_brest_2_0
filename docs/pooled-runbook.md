@@ -57,6 +57,8 @@ The token then appears neither on the screen nor in the shell history. Never put
 command line. The scripts use it for the login-node download only and never pass it to a job. When the download is
 finished: `unset SYNAPSE`.
 
+The Synapse client keeps its cache in `$S/mama_mia/.synapseCache`, not in home. You can delete it after the download.
+
 ## 3. Steps
 
 ### Step 0. Check the free space on Helios (before any download)

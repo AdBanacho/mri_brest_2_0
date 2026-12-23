@@ -688,7 +688,11 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
 * Duke in batches: `test_prepare_duke_batches.py` 13 passed (DICOM kept for reversed, changed, truncated or unmarked
   series; links never followed; storage limits), `test_pipeline.sh` 21/21, `test_prepare_external.sh` 9/9. The storage
   check read the real `hpc-fs` quota.
-* `test_runtime.sh` fails on Helios in most runs (`both tasks ran: 1 != 2`), also before these changes; cause not confirmed.
+* `test_runtime.sh` failed on Helios in most runs (`both tasks ran: 1 != 2`): a race in the fake Python's call counter, not
+  in the runtime. Fixed; 12 consecutive runs passed.
+* Segmentation memory: job 27552666 (257 studies) peaked at MaxRSS 17,275,840K, so `segment` and `predict` ask for 32G.
+  The cause of the peak is not identified and `predict` has not run on Helios. This replaces the 16G estimate in §4f.
+* The Synapse client's cache lies beside the download destination on scratch, not in home. No real download was run.
 * Completeness (`prepare/completeness.py`, `configs/pooled/guard.sh`, `pipeline.sh approve`): every selected study is
   included, listed with a reason, or missing. Synthetic data and fake Slurm only: `test_prepare_completeness.py`,
   `test_pipeline.sh`, `test_pooled_campaign.sh`. The real Duke digest holds 922 patients, 20 without usable phases.
