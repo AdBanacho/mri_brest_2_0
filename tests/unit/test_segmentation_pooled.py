@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 
 from mribreast.artifacts.core import is_complete, mark_complete, write_json_atomic
+from mribreast.imaging.annotations import load_annotation_boxes
 from mribreast.imaging.masks.local import LocalFileMaskProvider, read_mask_manifest
 from mribreast.prepare.segmentation import evaluate, pooled, predict
 from mribreast.prepare.phases import RECORD_COLUMNS
@@ -111,7 +112,7 @@ def dataset(tmp_path_factory):
     items_dir = root / "seg" / "items"
     assert main(["pooled-seg-items", "--phase_records", str(paths["records"]), "--mama_mask_manifest",
                  str(paths["mama_manifest"]), "--duke_masks_root", str(paths["duke_masks"]),
-                 "--out_dir", str(items_dir)]) == 0
+                 "--annotation_boxes_file", str(paths["boxes"]), "--out_dir", str(items_dir)]) == 0
     return {**paths, "items_dir": items_dir, "root": root}
 
 
@@ -389,6 +390,51 @@ def test_unified_manifest_prefers_expert_over_predicted():
         predict.unified_manifest([(pred, "made_up")])
 
 
+def test_duke_masks_upside_down_in_the_release_are_turned_over(tmp_path):
+    """A release mirrored along the slices has a valid affine: only the annotation box shows it. Unclear = left out."""
+    paths = build_dataset(tmp_path)
+    records = pd.read_csv(paths["records"], dtype=str, keep_default_na=False)
+    boxes = load_annotation_boxes(paths["boxes"])
+    run = lambda name, b=boxes: pooled.map_duke_masks(records, paths["duke_masks"], tmp_path / name, boxes=b)   # noqa: E731
+    rows, audit = run("good")
+    assert set(audit["status"]) == {"ok"} and set(audit["slices"]) == {"as_placed"}
+    good = {r["patient_id"]: np.asarray(nib.load(r["path"]).dataobj) for r in rows.to_dict("records")}
+    for path in paths["duke_masks"].glob("DUKE_*.nii.gz"):         # release axis 1 = our slice axis
+        image = nib.load(str(path))
+        array = np.asarray(image.dataobj)[:, ::-1].copy()
+        nib.save(nib.Nifti1Image(array, image.affine), str(path))
+    rows, audit = run("good")                                       # a rerun over older files corrects them too
+    assert set(audit["slices"]) == {"mirrored"} and (audit["iou_mirrored"] > audit["iou_as_placed"]).all()
+    for r in rows.to_dict("records"):
+        assert np.array_equal(np.asarray(nib.load(r["path"]).dataobj), good[r["patient_id"]])
+    first = sorted(EXPERT_DUKE)[0]
+    without = type(boxes)({p: b for p, b in boxes.items() if p != first}, convention=boxes.convention)
+    rows, audit = run("nobox", without)
+    assert first not in set(rows["patient_id"]) and audit.set_index("patient_id").loc[first, "status"] == "no_box"
+
+
+def test_orient_by_box_refuses_unclear_masks():
+    mask = np.zeros((20, 20, 11), np.uint8)
+    mask[4:8, 4:8, 4:7] = 1                                         # centred: both directions fit
+    assert pooled.orient_by_box(mask, ((4, 4, 4), (8, 8, 7)))[:2] == (None, "unclear")
+    mask[:] = 0
+    mask[4:8, 4:8, 1:4] = 1
+    assert pooled.orient_by_box(mask, ((14, 14, 1), (18, 18, 4)))[:2] == (None, "unclear")     # fits neither
+    assert pooled.orient_by_box(mask, ((4, 4, 1), (8, 8, 4)))[1] == "as_placed"
+    turned, direction, placed, mirrored = pooled.orient_by_box(mask, ((4, 4, 7), (8, 8, 10)))
+    assert direction == "mirrored" and (placed, mirrored) == (0.0, 1.0) and turned[4:8, 4:8, 7:10].all()
+
+
+def test_mask_grid_accepts_rounded_spacing_but_not_half_a_voxel():
+    mask = np.zeros((20, 20, 11), np.uint8)
+    mask[4:8, 4:8, 1:4] = 1
+    near, far = np.diag([1 + 0.4 / 20, 1, 1, 1.0]), np.diag([1 + 0.6 / 20, 1, 1, 1.0])
+    mapped, residual = pooled.map_mask_to_grid(mask, near, np.eye(4), mask.shape)
+    assert np.array_equal(mapped, mask) and 0.35 < residual < 0.45
+    with pytest.raises(pooled.SegDataError):
+        pooled.map_mask_to_grid(mask, far, np.eye(4), mask.shape)
+
+
 def test_duke_masks_go_to_the_study_their_series_belongs_to(tmp_path):
     """Patients with two Duke studies: the MAMA-MIA table decides, never the order of the records."""
     paths = build_dataset(tmp_path)
@@ -401,11 +447,14 @@ def test_duke_masks_go_to_the_study_their_series_belongs_to(tmp_path):
     for k in (0, 1):
         source = paths["duke_root"] / f"{right['series_uids'].split('|')[k]}.nii.gz"
         (paths["duke_root"] / f"other.{k}.nii.gz").write_bytes(source.read_bytes())
+        side = paths["duke_root"] / "_conversion"                 # slice order of the copied images
+        (side / f"other.{k}.json").write_bytes((side / f"{right['series_uids'].split('|')[k]}.json").read_bytes())
     both = pd.concat([records, pd.DataFrame([other])], ignore_index=True)
     others = {f"DUKE_{int(p[-3:]):03d}" for p in EXPERT_DUKE} - {case}
 
     def run(name, table):
-        rows, audit = pooled.map_duke_masks(both, paths["duke_masks"], tmp_path / name, case_series=table)
+        rows, audit = pooled.map_duke_masks(both, paths["duke_masks"], tmp_path / name, case_series=table,
+                                            boxes=load_annotation_boxes(paths["boxes"]))
         return {r["patient_id"]: r["study_id"] for r in rows.to_dict("records")}, audit.set_index("case_id")["status"].to_dict(), audit
     known = {f"DUKE_{int(p[-3:]):03d}": records.loc[records["patient_id"] == p, "pre_series"].iloc[0] for p in EXPERT_DUKE}
     assert run("a", known)[0][patient] == right["study_id"]

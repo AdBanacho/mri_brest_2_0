@@ -156,7 +156,8 @@ bash pipeline.sh submit --only pooled_seg
 Then read, under `$S/pooled/segmentation/`:
 
 * `evaluation/gate_g_s.json`: the gate (§4);
-* `items/duke_expert/mapping_audit.csv`: expert masks left out, because they did not fit our Duke grid or because the
+* `items/duke_expert/mapping_audit.csv`: expert masks left out, because they did not fit our Duke grid, because
+  neither slice direction clearly matched the tumour box (`orientation_unclear`, expect about 8 %) or because the
   series they were drawn on is in no study we use (`series_not_in_phase_records`);
 * `predict/qc_sheet.csv` and `predict/qc_sheet/*.png`: 30 predicted Duke masks for you to review. The code does not read
   your verdict, so stop here yourself if the masks look wrong;

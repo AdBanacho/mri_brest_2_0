@@ -179,7 +179,11 @@ map to array axes `(0, 1, 2)`; stored half-open as `((c0,r0,s0),(c1+1,r1+1,s1+1)
   affine was compared with `ImagePositionPatient` and the pixels of the first and last slice on six series and is right.
   The "28/291 reversed" above therefore counts the mirrored grid and must not be used as the share of reversed series.
   Whether the original Synapse masks and images are mirrored too, or only the Lite copy, has not been checked.
-  `map_duke_masks` (pooled segmentation) trusts that affine and would put such masks on the wrong slices.
+  `map_duke_masks` (pooled segmentation) therefore compares every Duke mask with the patient's box in both slice
+  directions and keeps the better one: 3D IoU ≥ 0.2 and ≥ 0.1 above the other, met by 268 of the 291 cases. The rest
+  are left out as `orientation_unclear` in `mapping_audit.csv` (their study gets a predicted mask instead). Masks and
+  boxes are therefore no longer independent evidence of the slice direction. The grid tolerance is 0.45 voxel: with the
+  earlier 0.1 the rounded spacing of the release rejected 12 of the 22 masks.
 
   **Identity:** `box_convention` enters `train_id` only for runs that use boxes (`use_annotation_boxes` or
   `box_mode != none`) and only when it is not `legacy`. Runs without boxes keep their ids; every box run

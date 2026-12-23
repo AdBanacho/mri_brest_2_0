@@ -715,6 +715,8 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
   `annotation_coverage` on the login node; 40 random patients checked from single DICOM headers (`docs/imaging.md` §4).
   Agreement with the Duke expert masks in 22 patients, after mirroring the masks' slice axis. Open: the full cohort after
   the new conversion, and whether the Synapse copy of the expert masks is mirrored as the Lite copy is.
+* Slice direction of Duke expert masks from the annotation box (`orient_by_box`): synthetic masks, plus the lesion boxes of
+  22 real masks on our NIfTI. No real mask file has been mapped yet.
 * Limits: starting `segment_mri_core.slurm` or `pooled_features.slurm` by hand skips the completeness check; study runs
   never do. The full Python suite (unit, parity, review, e2e)
   ran on the login node in chunks (2 CPUs, 6 GB per user), CPU only: 1,321 passed, 69 skipped, 10 not passing (8 from

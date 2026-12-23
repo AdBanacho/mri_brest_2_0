@@ -178,7 +178,7 @@ case "$stage" in
       --output_dir "$out_dir" --previews 50 "${extra[@]}");;
   items)
     COMMAND=(-m mribreast prepare-data pooled-seg-items --phase_records "$RECORDS" --mama_mask_manifest "$MAMA_MASKS"
-      --duke_masks_root "$DUKE_MASKS" --mama_table "$MAMA_TABLE" --out_dir "$ITEMS" --workers "${SLURM_CPUS_PER_TASK:-8}");;
+      --duke_masks_root "$DUKE_MASKS" --annotation_boxes_file "$BOXES" --mama_table "$MAMA_TABLE" --out_dir "$ITEMS" --workers "${SLURM_CPUS_PER_TASK:-8}");;
   train)
     task=${SLURM_ARRAY_TASK_ID:-'<array task id>'}
     COMMAND=(-m mribreast prepare-data pooled-seg-train --items_dir "$ITEMS" --out_dir "$TRAIN_DIR" --fold "$task"

@@ -112,6 +112,7 @@ call=$(last_py)
 assert_eq "$(sed -n 4p "$call")" pooled-seg-items 'items entry point'
 assert_eq "$(arg_value --out_dir "$call")" "$SEGR/items"
 assert_eq "$(arg_value --duke_masks_root "$call")" "$MAMA/raw/segmentations/expert"
+assert_eq "$(arg_value --annotation_boxes_file "$call")" "$DATA/boxes.xlsx" 'the boxes decide the slice direction of the Duke masks'
 assert_eq "$(arg_value --mama_table "$call")" "$MAMA/raw/clinical_and_imaging_info.xlsx" 'the series uid of every Duke mask'
 assert_eq "$(arg_value --workers "$call")" 16
 mapfile -t job_args < <(awk 'found {print} /segment_mri_core\.slurm$/ {found = 1; print}' "$FAKE_SBATCH_LOG.job$train")

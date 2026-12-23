@@ -58,7 +58,8 @@ def items_dir(tmp_path_factory):
     paths = build_dataset(root)
     out = root / "items"
     assert main(["pooled-seg-items", "--phase_records", str(paths["records"]), "--mama_mask_manifest",
-                 str(paths["mama_manifest"]), "--duke_masks_root", str(paths["duke_masks"]), "--out_dir", str(out)]) == 0
+                 str(paths["mama_manifest"]), "--duke_masks_root", str(paths["duke_masks"]),
+                 "--annotation_boxes_file", str(paths["boxes"]), "--out_dir", str(out)]) == 0
     return out
 
 

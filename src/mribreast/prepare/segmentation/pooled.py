@@ -10,7 +10,8 @@ prediction (:mod:`.predict`) steps share.
   - MAMA-MIA ISPY1/ISPY2/NACT: ``<MAMA_ROOT>/converted/mask_manifest.csv`` (already on the phase-0 grid), and
   - MAMA-MIA DUKE (291 NAC patients): the expert masks of the MAMA-MIA release mapped onto **our** Duke NIfTI grid
     through world coordinates (:func:`map_mask_to_grid`, lossless: only an axis permutation/flip is accepted; the
-    MAMA-MIA Duke images are never used).
+    MAMA-MIA Duke images are never used). The release can be mirrored along the slices, which its affine does not
+    show, so the patient's annotation box decides the slice direction (:func:`orient_by_box`).
 
   TCGA lesion segmentations are never items: TCGA is the untouched external test set (design section 2.1).
 * **Segmentation input** = early post-contrast minus pre-contrast (``post_minus_pre`` with series ``pre|early``),
@@ -54,6 +55,10 @@ ITEM_COLUMNS = ("patient_id", "study_id", "collection", "source", "plane", "slic
 DUKE_MASK_MODEL_ID = "mama-mia-expert"
 DUKE_MASK_KNOWN_OVERLAP = ("MAMA-MIA expert-corrected masks (Duke NAC cases), mapped onto our Duke NIfTI grid "
                            "through world coordinates (axis permutation/flip only)")
+# Duke masks against the annotation box (docs/imaging.md section 4): 268 of 291 real cases are clear with these values
+ORIENT_MIN_IOU = 0.2       # 3D IoU of the mask's bounding box with the annotation box, better slice direction
+ORIENT_MIN_GAP = 0.1       # ... and its lead over the other direction
+MASK_AUDIT_COLUMNS = ("case_id", "patient_id", "status", "residual", "detail", "slices", "iou_as_placed", "iou_mirrored")
 CLASS_CODES_JSON = json.dumps({"0": "background", "1": "lesion"})
 
 
@@ -163,11 +168,12 @@ def mask_bbox_boxes(items: pd.DataFrame):
 
 # =========================================================================== mask mapping
 def map_mask_to_grid(array: np.ndarray, affine: np.ndarray, ref_affine: np.ndarray, ref_shape: Sequence[int], *,
-                     tol: float = 0.1) -> tuple[np.ndarray, float]:
+                     tol: float = 0.45) -> tuple[np.ndarray, float]:
     """Binary mask (``> 0``) on another grid of the same physical volume -> uint8 mask on the reference grid.
 
     Lossless: the voxel-to-voxel transform must be a signed axis permutation with an integer offset (largest
-    deviation over the volume <= ``tol`` voxels), otherwise :class:`SegDataError`. Voxels mapped outside the
+    deviation over the volume <= ``tol`` voxels, so the nearest voxel is unique; the release rounds the spacing, which
+    adds up to 0.42 voxels at the far edge of real Duke volumes), otherwise :class:`SegDataError`. Voxels mapped outside the
     reference volume are an error too. Returns the mask and the worst residual (voxels)."""
     array = np.asarray(array)
     while array.ndim > 3 and array.shape[-1] == 1:
@@ -194,6 +200,27 @@ def map_mask_to_grid(array: np.ndarray, affine: np.ndarray, ref_affine: np.ndarr
     return out, residual
 
 
+def orient_by_box(mask: np.ndarray, box: tuple[Sequence[int], Sequence[int]]
+                  ) -> tuple[np.ndarray | None, str, float, float]:
+    """Slice direction (axis 2) in which a mask matches the patient's annotation box (half-open array indices).
+
+    Returns ``(mask, direction, IoU as placed, IoU mirrored)`` with direction ``as_placed`` or ``mirrored``; the mask is
+    ``None`` and the direction ``unclear`` when neither fits (:data:`ORIENT_MIN_IOU`) or both fit about equally
+    (:data:`ORIENT_MIN_GAP`), e.g. a lesion in the middle of the volume."""
+    from mribreast.prepare.mama_mia import box_metrics
+
+    hits = np.argwhere(mask)
+    lo, hi, last = hits.min(axis=0), hits.max(axis=0), mask.shape[2] - 1
+    box_lo, box_hi = np.asarray(box[0]), np.asarray(box[1]) - 1
+    placed = box_metrics(lo, hi, box_lo, box_hi)["iou3d"]
+    mirrored = box_metrics((lo[0], lo[1], last - hi[2]), (hi[0], hi[1], last - lo[2]), box_lo, box_hi)["iou3d"]
+    if max(placed, mirrored) < ORIENT_MIN_IOU or abs(placed - mirrored) < ORIENT_MIN_GAP:
+        return None, "unclear", placed, mirrored
+    if placed > mirrored:
+        return mask, "as_placed", placed, mirrored
+    return mask[:, :, ::-1], "mirrored", placed, mirrored
+
+
 def _save_mask_atomic(mask: np.ndarray, affine: np.ndarray, path: Path) -> None:
     from mribreast.prepare.segmentation.pipeline import _save_nifti_atomic
 
@@ -212,7 +239,7 @@ def duke_case_series(table: str | os.PathLike) -> dict[str, str]:
 
 
 def map_duke_masks(records: pd.DataFrame, masks_root: str | os.PathLike, out_dir: str | os.PathLike, *,
-                   model_id: str = DUKE_MASK_MODEL_ID, known_overlap: str = DUKE_MASK_KNOWN_OVERLAP,
+                   boxes: Mapping[str, Any], model_id: str = DUKE_MASK_MODEL_ID, known_overlap: str = DUKE_MASK_KNOWN_OVERLAP,
                    limit: int = 0, log: Callable[[str], None] = print,
                    case_series: Mapping[str, str] | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """MAMA-MIA DUKE masks (``<masks_root>/DUKE_<nnn>.nii.gz``) -> ``<out_dir>/masks/Breast_MRI_<nnn>.nii.gz`` on
@@ -223,9 +250,14 @@ def map_duke_masks(records: pd.DataFrame, masks_root: str | os.PathLike, out_dir
     record, is left out with an audit row. Without the table a patient with one study is accepted (audit detail
     ``series uid not checked``) and a patient with several studies is left out.
 
-    Resumable (an existing mapped file is reused). Returns ``(manifest rows, audit)``."""
+    ``boxes`` (``load_annotation_boxes``) decide the slice direction of every mask (:func:`orient_by_box`). A mask is left
+    out when the patient has no usable box (``no_box``) or the direction is not clear (``orientation_unclear``).
+
+    Every mask is mapped again on a rerun; a file that already holds the result is not rewritten. Returns ``(manifest rows, audit)``."""
     import nibabel as nib
 
+    from mribreast.contracts import PATIENT_ID, SERIES_UIDS, STUDY_ID
+    from mribreast.imaging.annotations import annotation_coverage
     from mribreast.imaging.geometry import read_header_geometry, series_path
     from mribreast.prepare import mama_mia
 
@@ -265,29 +297,44 @@ def map_duke_masks(records: pd.DataFrame, masks_root: str | os.PathLike, out_dir
         record = hits[0]
         target = out_dir / "masks" / f"{patient}.nii.gz"
         residual: Any = ""
+        seen: dict[str, Any] = {}
+        study = pd.DataFrame({PATIENT_ID: [patient], STUDY_ID: [record["study_id"]], SERIES_UIDS: [record["pre_series"]]})
+        own = {patient: boxes[patient]} if patient in boxes else {}
+        matched, coverage = annotation_coverage(study, own, record["image_root"], getattr(boxes, "convention", None))
+        if record["study_id"] not in matched:
+            audit.append({"case_id": case, "patient_id": patient, "status": "no_box", "residual": "",
+                          "detail": f"{coverage.loc[0, 'status']} {coverage.loc[0, 'detail']}".strip()})
+            continue
         try:
             reference = read_header_geometry(series_path(record["image_root"], record["pre_series"]))
-            if not target.is_file():
-                image = nib.load(str(path))
-                mapped, residual = map_mask_to_grid(np.asanyarray(image.dataobj), image.affine, reference.affine,
-                                                    reference.shape)
-                if not mapped.any():
-                    audit.append({"case_id": case, "patient_id": patient, "status": "empty_mask",
-                                  "residual": residual, "detail": ""})
-                    continue
-                _save_mask_atomic(mapped, np.asarray(reference.affine), target)
+            image = nib.load(str(path))
+            mapped, residual = map_mask_to_grid(np.asanyarray(image.dataobj), image.affine, reference.affine,
+                                                reference.shape)
+            if not mapped.any():
+                audit.append({"case_id": case, "patient_id": patient, "status": "empty_mask",
+                              "residual": residual, "detail": ""})
+                continue
+            oriented, direction, placed, mirrored = orient_by_box(mapped, matched[record["study_id"]][0])
+            seen = {"slices": direction, "iou_as_placed": round(placed, 3), "iou_mirrored": round(mirrored, 3)}
+            if oriented is None:
+                audit.append({"case_id": case, "patient_id": patient, "status": "orientation_unclear",
+                              "residual": residual, "detail": "review against the annotation box", **seen})
+                continue
+            if not (target.is_file() and np.array_equal(np.asanyarray(nib.load(str(target)).dataobj), oriented)):
+                _save_mask_atomic(oriented, np.asarray(reference.affine), target)
         except (OSError, ValueError) as error:
             audit.append({"case_id": case, "patient_id": patient, "status": "grid_error", "residual": residual,
                           "detail": f"{type(error).__name__}: {error}"})
             log(f"[error] {case}: {error}")
             continue
-        audit.append({"case_id": case, "patient_id": patient, "status": "ok", "residual": residual, "detail": checked})
+        audit.append({"case_id": case, "patient_id": patient, "status": "ok", "residual": residual, "detail": checked,
+                      **seen})
         rows.append({"patient_id": patient, "study_id": record["study_id"], "series_id": record["pre_series"],
                      "slice_id": "", "path": str(target.resolve()), "class_codes": CLASS_CODES_JSON,
                      "source": "manual", "model_id": model_id, "model_version": mama_mia.PROJECT_ID,
                      "grid_source": record["pre_series"], "training_provenance": "frozen_external",
                      "known_overlap": known_overlap, "fold": ""})
-    return pd.DataFrame(rows), pd.DataFrame(audit, columns=["case_id", "patient_id", "status", "residual", "detail"])
+    return pd.DataFrame(rows), pd.DataFrame(audit, columns=list(MASK_AUDIT_COLUMNS))
 
 
 # =========================================================================== items
@@ -504,7 +551,12 @@ def build(args) -> dict[str, Any]:
         inputs["mama_mask_manifest"] = str(args.mama_mask_manifest)
     duke_audit = pd.DataFrame()
     if args.duke_masks_root:
-        rows, duke_audit = map_duke_masks(records, args.duke_masks_root, out / "duke_expert", limit=args.limit,
+        from mribreast.imaging.annotations import load_annotation_boxes
+
+        if not args.annotation_boxes_file:
+            raise SegDataError("--duke_masks_root needs --annotation_boxes_file: the boxes decide the slice direction")
+        boxes = load_annotation_boxes(args.annotation_boxes_file, args.box_convention)
+        rows, duke_audit = map_duke_masks(records, args.duke_masks_root, out / "duke_expert", boxes=boxes, limit=args.limit,
                                           case_series=duke_case_series(args.mama_table) if args.mama_table else None)
         from mribreast.imaging.masks.local import mask_manifest_frame
 
@@ -515,6 +567,7 @@ def build(args) -> dict[str, Any]:
         manifests.append((frame, "duke_expert_mapped"))
         inputs["duke_masks_root"] = str(args.duke_masks_root)
         inputs["mama_table"] = str(args.mama_table or "")
+        inputs["annotation_boxes_file"] = str(args.annotation_boxes_file)
     if not manifests:
         raise SegDataError("pooled-seg-items needs --mama_mask_manifest and/or --duke_masks_root")
     items, audit = build_items(records, manifests, collections=tuple(args.collections))
@@ -537,6 +590,8 @@ def build(args) -> dict[str, Any]:
         "size_bins": {c: {b: int(n) for b, n in g["size_bin"].value_counts().sort_index().items()}
                       for c, g in usable.groupby("collection")},
         "duke_mapping": {s: int(n) for s, n in duke_audit["status"].value_counts().items()} if len(duke_audit) else {},
+        "duke_slices": ({s: int(n) for s, n in duke_audit["slices"].dropna().value_counts().items()}
+                        if len(duke_audit) else {}),
         "audit": {s: int(n) for s, n in audit["status"].value_counts().items()},
         "input": INPUT_SPEC + " on series (pre, early) of the phase records", "clip_percentiles": list(CLIP_PERCENTILES),
         "inputs": inputs}
@@ -566,7 +621,7 @@ def read_items(items_dir: str | os.PathLike) -> pd.DataFrame:
 
 def _cmd_items(args) -> int:
     summary = build(args)
-    print(json.dumps({k: summary[k] for k in ("n_items", "per_collection", "cache_errors", "duke_mapping")},
+    print(json.dumps({k: summary[k] for k in ("n_items", "per_collection", "cache_errors", "duke_mapping", "duke_slices")},
                      sort_keys=True))
     return 0 if summary["n_items"] and not summary["cache_errors"] else 1
 
@@ -581,6 +636,9 @@ def add_parser(sub) -> None:
                    help="MAMA-MIA expert masks <DUKE_nnn>.nii.gz (segmentations/expert); mapped onto our Duke grid")
     p.add_argument("--mama_table", default=None,
                    help="clinical_and_imaging_info.xlsx (or CSV): its tcia_series_uid says which study a Duke mask belongs to")
+    p.add_argument("--annotation_boxes_file", default=None,
+                   help="Duke Annotation_Boxes.xlsx, required with --duke_masks_root: decides each mask's slice direction")
+    p.add_argument("--box_convention", choices=("tcia", "legacy"), default="tcia")
     p.add_argument("--out_dir", required=True)
     p.add_argument("--collections", nargs="+", type=str.upper, default=list(SEG_COLLECTIONS))
     p.add_argument("--workers", type=int, default=1, help="processes for the slice cache")
@@ -590,5 +648,5 @@ def add_parser(sub) -> None:
 
 __all__ = ["CLIP_PERCENTILES", "INPUT_SPEC", "ITEM_COLUMNS", "SEG_COLLECTIONS", "SIZE_BINS", "SIZE_BIN_LABELS",
            "SegDataError", "build", "build_cache", "build_items", "cache_item", "dice", "expert_manifest",
-           "item_box3d", "jitter_box", "load_cached", "loco_folds", "map_duke_masks", "map_mask_to_grid",
+           "item_box3d", "jitter_box", "load_cached", "loco_folds", "map_duke_masks", "map_mask_to_grid", "orient_by_box",
            "mask_bbox_boxes", "read_items", "size_bin", "split_items", "through_plane_axis", "add_parser"]

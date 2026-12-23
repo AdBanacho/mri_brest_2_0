@@ -430,7 +430,7 @@ def preparation_commands(release: Mapping[str, Any]) -> list[list[str]]:
          "--tcga_study_table", str(tcga / "tables" / "tcga_study_table.csv"), "--tcga_image_root", str(tcga / "nifti"),
          "--duke_metadata_file", str(duke["metadata_file"]), "--duke_image_root", str(release["duke_image_root"])],
         ["pooled-seg-items", "--phase_records", records, "--mama_mask_manifest", mama_masks, "--duke_masks_root", raw_masks,
-         "--mama_table", table, "--out_dir", str(seg / "items")],
+         "--annotation_boxes_file", str(duke["annotation_boxes_file"]), "--mama_table", table, "--out_dir", str(seg / "items")],
         ["pooled-seg-predict", "--phase_records", records, "--checkpoint", checkpoint, "--annotation_boxes_file",
          str(duke["annotation_boxes_file"]), "--exclude_mask_manifest", expert, "--out_dir", str(seg / "predict"),
          "--mri_foundation_repo", str(out), "--no_qc_previews"],

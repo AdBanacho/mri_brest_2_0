@@ -297,9 +297,11 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     extra = []
     manifests = list(args.nnunet_mask_manifest)
     if args.nnunet_duke_masks_root:
+        if duke_boxes is None:
+            raise ValueError("--nnunet_duke_masks_root needs --annotation_boxes_file: the boxes decide the slice direction")
         records = pd.read_csv(args.phase_records, dtype=str, keep_default_na=False)
         rows, audit = pooled.map_duke_masks(records, args.nnunet_duke_masks_root, out / "nnunet_duke",
-                                            model_id="mama-mia-automatic",
+                                            boxes=duke_boxes, model_id="mama-mia-automatic",
                                             known_overlap="MAMA-MIA automatic (nnU-Net) masks mapped onto our Duke grid",
                                             case_series=pooled.duke_case_series(args.mama_table) if args.mama_table else None)
         if len(rows):
