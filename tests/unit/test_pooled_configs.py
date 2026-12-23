@@ -24,7 +24,9 @@ pytestmark = [pytest.mark.bash, pytest.mark.skipif(BASH is None, reason="bash (>
 POOLED = ROOT / "configs" / "pooled"
 RUNS = sorted(p.stem for p in POOLED.glob("[A-Z][0-9][0-9]_*.conf"))
 INITS = ("scratch", "pretrained")
-WEIGHTS = "C:/weights/resnet_18_23dataset.pth"
+# Absolute on the platform that runs the test ("/weights/..." or "<drive>:/weights/..."): the CLI makes relative paths
+# absolute, and "C:/..." is a relative path on Linux.
+WEIGHTS = Path(ROOT.anchor, "weights", "resnet_18_23dataset.pth").as_posix()
 
 
 @pytest.fixture(scope="session")
