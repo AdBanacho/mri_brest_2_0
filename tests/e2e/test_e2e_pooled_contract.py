@@ -105,6 +105,19 @@ def test_ids_of_every_file_agree(world):
         assert len(both) and (both[f"{PATIENT_ID}_x"] == both[f"{PATIENT_ID}_y"]).all()
 
 
+def test_every_patient_of_the_release_is_accounted_for(world):
+    """Nothing is missing, and the lists to review hold exactly the Duke studies the release breaks on purpose."""
+    pooled = Path(world["phase_records_file"]).parent
+    masks = pooled / "segmentation" / "completeness"
+    for folder, part, reasons in ((pooled / "completeness", "images", {"phase_unparseable", "missing_post_contrast"}),
+                                  (masks, "masks", {"ambiguous_patient_studies: no eligible annotation box"}),
+                                  (masks, "masks_tcga", set())):
+        found = json.loads((folder / f"{part}.json").read_text(encoding="utf-8"))
+        review = pd.read_csv(folder / f"{part}_review.csv", dtype=str)
+        assert found["n_missing"] == 0 and found["status"] == ("review" if reasons else "complete"), (part, found)
+        assert set(review["reason"]) == reasons and set(review["collection"]) <= {"DUKE"}
+
+
 def test_planes_phases_and_masks_survive_the_chain(world):
     """The conversions keep the acquisition plane, and the mask still covers the lesion that enhances."""
     from mribreast.prepare.pooled_studies import load_studies, load_volumes

@@ -320,7 +320,10 @@ def _tcga_release(root: Path, n: int, signals: Signals, rng: np.random.Generator
         masks.append({PATIENT_ID: pid, STUDY_ID: study, "series_id": series[0], "slice_id": "",
                       "path": f"lesion_masks/{study}.nii.gz", "class_codes": CLASS_CODES, "source": "manual",
                       "model_id": "synthetic", "training_provenance": "frozen_external", "known_overlap": "none"})
-    _csv(root / "tcga_dce_manifest.csv", [{k: s[k] for k in ("patient_id", "study_id")} for s in studies])
+    listed = [{"patient_id": s["patient_id"], "study_id": s["study_id"], "series_uid": uid}
+              for s in studies for uid in s["series_uids"].split("|")]
+    _csv(root / "tcga_dce_manifest.csv", listed)
+    _csv(root / "nifti" / "_phases" / "tcga_phases.csv", [{**r, "status": "converted"} for r in listed])
     _csv(root / "tables" / "tcga_study_table.csv", studies)
     _csv(root / "tables" / "tcga_labels.csv", labels)
     return _csv(root / "lesion_mask_manifest.csv", masks)
@@ -433,7 +436,8 @@ def preparation_commands(release: Mapping[str, Any]) -> list[list[str]]:
          "--mri_foundation_repo", str(out), "--no_qc_previews"],
         ["pooled-seg-unify", "--out_dir", str(seg / "unified"), "--phase_records", records, "--mama_mask_manifest", mama_masks,
          "--duke_expert_manifest", expert, "--predicted_manifest", str(seg / "predict" / "mask_manifest.csv"),
-         "--qc_flags", str(seg / "predict" / "qc_flags.csv"), "--tcga_mask_manifest", str(release["tcga_mask_manifest"])],
+         "--qc_flags", str(seg / "predict" / "qc_flags.csv"), "--tcga_mask_manifest", str(release["tcga_mask_manifest"]),
+         "--completeness_dir", str(seg / "completeness")],
         ["mricore-embed", "--roi", "mask", "--phase_records", records, "--mask_manifest", unified, "--mricore_repo", str(out),
          "--checkpoint", checkpoint, "--output", str(out / "features" / "mricore" / "mricore_pooled.csv"),
          "--image_size", "224", "--device", "cpu"],

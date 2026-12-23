@@ -710,7 +710,9 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
   path in unit tests and on one real Duke study (2D, 2 phases). Not run on the cluster: C03 epoch time and disk use
   (estimate ~24 GB, ~16,000 files for the campaign) are to be measured.
 * Limits: starting `segment_mri_core.slurm` or `pooled_features.slurm` by hand skips the completeness check; study runs
-  never do. The login node allows 2 CPUs and 6 GB per user, so the full Python suite was not run there in one go.
+  never do. The full Python suite (unit, parity, review, e2e)
+  ran on the login node in chunks (2 CPUs, 6 GB per user), CPU only: 1,321 passed, 69 skipped, 10 not passing (8 from
+  synthetic TCGA data without `series_uid`, 2 from an int8 overflow in a test under NumPy 2). All 10 were fixed and pass.
 * Open: no real batch was downloaded, converted or deleted, and no job ran on an x86_64 CPU node.
 
 ## 5. Not verified: requires data or the cluster

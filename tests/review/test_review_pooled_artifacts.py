@@ -165,7 +165,7 @@ def test_bookkeeping_columns_reach_no_frozen_feature_model(world, tmp_path, grou
 
     def poison(frame):
         site = frame[COLLECTION].astype("category").cat.codes
-        frame["phases_available"], frame["image_root"] = site * 1000 + 7, "/site/" + site.astype(str)
+        frame["phases_available"], frame["image_root"] = site.astype(int) * 1000 + 7, "/site/" + site.astype(str)
         frame["source"], frame["mask_manifest"] = frame[COLLECTION] + "-x", frame[COLLECTION] + "-m"
         return frame.assign(plane=site, field_strength=1.5 + site, spacing=site / 10, time_early_s=100.0 * site, scanner=site)
 
