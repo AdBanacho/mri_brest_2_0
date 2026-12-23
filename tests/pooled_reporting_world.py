@@ -18,7 +18,8 @@ FOLDS = {"DUKE": 1, "ISPY2": 2, "UCSF_SAGITTAL": 3}
 GROUP = {"DUKE": "DUKE", "ISPY2": "ISPY2", "ISPY1": "UCSF_SAGITTAL", "NACT": "UCSF_SAGITTAL", "TCGA": "TCGA"}
 IMAGE = {
     "R1": {"image_arch": "feature_lr", "image_feature_groups": ["mricore"]},
-    "R1-mt": {"image_arch": "feature_mlp", "image_feature_groups": ["mricore"]},
+    "R1-mt": {"image_arch": "feature_mlp", "image_feature_groups": ["mricore"], "mri_model": "densenet121",
+              "image_dim": "3d", "channel_set": "phases"},          # unused defaults of a real configuration
     "RAD": {"image_arch": "feature_lr", "image_feature_groups": ["radiomics_pooled"]},
     "R2": {"image_arch": "cnn", "channel_set": "dce4", "image_dim": "3d", "pretrained_weights_file": "/x/y/resnet18.pth"},
     "R2-scratch": {"image_arch": "cnn", "channel_set": "dce4", "image_dim": "3d"},
@@ -150,6 +151,8 @@ class World:
                "collection_filter": [scheme.split(":")[1]] if inside else [], "fusion_alpha_selection": "inner" if image and tabular else "fixed",
                "loco_train_groups": list(train_groups), "phase_selection": "time", "checkpoint_root": str(self.ckpt), **self.inputs,
                **(IMAGE[image] if image else {}), "lr": 0.0001, "epoch": 40, "batch_size": 8, "recalibration": "platt" if platt else "none"}
+        if scheme != "final":         # as configs/pooled/base.conf: only the final models name the TCGA cohort
+            cfg["tcga_cohort_file"] = ""
         if tabular:
             cfg.update(feature_model="logreg", feature_groups=["clinical", "pathology"] if tabular == "T0" else ["clinical"])
         cfg.update(config)

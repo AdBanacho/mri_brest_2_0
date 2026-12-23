@@ -75,6 +75,9 @@ def test_every_slot_is_produced_with_source_data(full):
     assert "--render_images" in slots.loc["fig6", "reasons"] and slots.loc["table5", "status"] == "manual"
     if study == "pcr":
         assert "treatment arm" in slots.loc["S6", "reasons"]
+        details = pd.read_csv(out / "tables" / "S8_model_details.csv", keep_default_na=False).set_index("Setting")
+        assert details.loc["epoch", "R1-mt"] == "40" and "channel_set" in details.index
+        assert (details["R1-mt"].reindex(["mri_model", "image_dim", "channel_set", "target_size"]).fillna("") == "").all()
     for slot in slots.index[slots["status"].isin(["done", "incomplete"])]:
         files = slots.loc[slot, "files"].split("; ")
         assert files and all((out / f).stat().st_size > 0 for f in files), slot

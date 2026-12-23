@@ -432,7 +432,17 @@ def cmd_make_synthetic(argv: Sequence[str]) -> int:
     p.add_argument("--shape", type=int, nargs=3, default=(24, 24, 12))
     p.add_argument("--size_2d", type=int, nargs=2, default=(32, 32))
     p.add_argument("--images_per_study", type=int, default=3)
+    p.add_argument("--pooled", choices=("all", "receptor", "stratum", "site", "none"), default=None,
+                   help="write a tiny multi-collection release with this planted signal instead and run the pooled "
+                        "preparation commands on it (stand-ins for the segmenter, the encoder and PyRadiomics)")
     a = p.parse_args(list(argv))
+    if a.pooled:
+        from mribreast.synthetic.pooled import SIGNALS, prepare_release, write_release
+
+        release = write_release(a.out, n_duke=a.n_patients, n_external=max(8, a.n_patients // 2), seed=a.seed,
+                                signals=SIGNALS[a.pooled])
+        print(json.dumps(prepare_release(release), indent=2))
+        return 0
     info = make_synthetic_dataset(Path(a.out), n_patients=a.n_patients, seed=a.seed, shape=tuple(a.shape),
                                   size_2d=tuple(a.size_2d), images_per_study=a.images_per_study)
     print(json.dumps({k: str(v) for k, v in info.items() if k != "studies"}, indent=2))

@@ -612,6 +612,37 @@ Known code gaps found by this review, still open:
 * The R3 study runs are estimated at 52.5 h each, over the 48 h job limit.
 * A validation job can stay pending after a failed training.
 
+## 4y. Pooled tests across the tasks, P8 (executed 2026-12-23, local PC, CPU, synthetic data only)
+
+`make-synthetic --pooled {all,receptor,stratum,site,none}` writes a tiny multi-collection release and prepares it with
+the real pooled commands. The segmenter, the MRI-CORE encoder and PyRadiomics are stand-ins.
+
+Verified:
+
+* Eleven run kinds were trained and validated from those files, and `paper --study` read them for both papers.
+* With a site effect only, held-out AUC stayed near 0.5 while the collection probe exceeded 0.98. Planted stratum and
+  receptor signals were recovered. No-signal data gave no significant primary result.
+* Corrupting all held-out labels changed no fitted artifact in any tested model family.
+* The pooled run ids are pinned; the Oncotype and target pins are unchanged.
+* The known failing test `test_probabilities_are_float64_and_do_not_saturate` passes. Its fake network lacked `.to()`;
+  the product code was correct.
+
+Bugs fixed: paper B lost the TCGA patient characteristics; frozen-feature runs did not record which cohorts trained the
+segmenter; ESM S8 listed image-network settings for R1-mt.
+
+The network recovery test failed with its first settings (held-out AUC 1.00, 0.63, 0.44) and passed after its cohort
+size, learning rate and batch size were changed. One fold had collapsed, and one had kept its epoch 0 checkpoint because
+the selection AUC was tied.
+
+Open limits:
+
+* Not verified: real data, real segmentation and encoder weights in this chain, GPU, Helios, and the full suite in one
+  run.
+* Checkpoint selection keeps the earliest epoch when the selection AUC ties.
+* For a Duke patient with two studies, the expert mask is mapped to the last study without checking its series id.
+* Real `train_id`s depend on absolute data paths, through `phase_records.csv` and the mask manifest. Moving the data on
+  Helios would change them.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

@@ -376,6 +376,9 @@ _NETWORK_ONLY = {"mri_model", "image_dim", "crop_spacing", "epoch", "batch_size"
                  "weight_decay", "augmentation", "batch_sampling", "early_stopping", "early_stopping_patience",
                  "ensemble_seeds", "target_size", "target_size_2d", "slice_selection", "slices_per_study", "loss",
                  "pretrained_weights_file", "phase_selection", "seg_loss_weight", "channel_set"}
+#: settings of the networks that read images; the MLP on frozen features (R1-mt) carries unused defaults for them
+_IMAGE_INPUT_ONLY = {"mri_model", "image_dim", "crop_spacing", "augmentation", "target_size", "target_size_2d",
+                     "slice_selection", "slices_per_study", "pretrained_weights_file", "seg_loss_weight", "channel_set"}
 
 
 def model_details(runs: Mapping[str, PooledRun]) -> pd.DataFrame:
@@ -393,7 +396,7 @@ def model_details(runs: Mapping[str, PooledRun]) -> pd.DataFrame:
             value = text(cfg.get(key))
             if key == "pretrained_weights_file" and value:
                 value = re.split(r"[\\/]", value)[-1]          # no local paths in the paper
-            if no_network and key in _NETWORK_ONLY:
+            if (no_network and key in _NETWORK_ONLY) or (cfg.get("image_arch") == "feature_mlp" and key in _IMAGE_INPUT_ONLY):
                 value = ""
             if name in ("T0", "AGE") and key in ("image_arch", "image_feature_groups", "multitask_targets"):
                 value = ""

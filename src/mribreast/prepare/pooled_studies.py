@@ -314,13 +314,21 @@ def publish(paths: Mapping[str, Path], table: FeatureTable, audit: Sequence[Mapp
 
 
 def input_manifest(args: Any) -> dict[str, Any]:
-    """Inputs with content fingerprints, plus the segmentation gate recorded next to the unified manifest."""
+    """Inputs with content fingerprints, the segmentation gate recorded next to the unified manifest and, per mask origin,
+    what the masks were made with and which cohorts trained that segmenter (pooled design section 5.6)."""
     from mribreast.artifacts.core import file_fingerprint, read_json
+
+    masks = _read(args.mask_manifest, "mask manifest")
+    for column in ("mask_origin", "model_id", "known_overlap"):
+        masks[column] = masks[column] if column in masks else ""
+    origins = {str(origin): {"studies": int(len(rows)), "model_id": sorted(set(rows["model_id"]) - {""}),
+                             "known_overlap": sorted(set(rows["known_overlap"]) - {""})}
+               for origin, rows in masks.groupby("mask_origin", sort=True)}
 
     summary = Path(args.mask_manifest).parent / "unified_summary.json"
     gate = read_json(summary).get("gate_g_s") if summary.is_file() else None
     return {"inputs": {k: {"path": str(getattr(args, k)), "fingerprint": file_fingerprint(getattr(args, k))}
-                       for k in ("phase_records", "mask_manifest")}, "gate_g_s": gate}
+                       for k in ("phase_records", "mask_manifest")}, "gate_g_s": gate, "mask_origins": origins}
 
 
 def check_output(output: str | Path, studies: Sequence[PooledStudy]) -> None:

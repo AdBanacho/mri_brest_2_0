@@ -112,6 +112,7 @@ class Paper:
         self.formats = tuple(options.formats) or journal.chart_formats
         self.dpi = options.tif_dpi or journal.chart_dpi
         config, cohort = self._reference_inputs()
+        config = {**config, **self._external_inputs(config)}
         self.info, notes = pc.load_characteristics(config, cohort, options.acquisition_file)
         self.info_notes = notes
         self.an = Analysis(study, self.book, self.info, options.n_boot, options.seed)
@@ -138,6 +139,17 @@ class Paper:
         except Missing as error:
             self.warnings.append(str(error))
             return cell.run.config, None
+
+    def _external_inputs(self, config: Mapping[str, Any]) -> dict[str, Any]:
+        """Cohort files that only the final run names: configs/pooled gives TCGA to the final models alone, so the main
+        run cannot describe the external test patients."""
+        if self.study != "receptor":
+            return {}
+        try:
+            final = self.book.cell("R2", self.target, EXTERNAL, "final").run.config
+        except Missing:
+            return {}
+        return {k: final[k] for k in pc.EXTERNAL_FILES if final.get(k) and not config.get(k)}
 
     @staticmethod
     def _read(path: Path) -> pd.DataFrame:

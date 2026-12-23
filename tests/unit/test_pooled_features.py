@@ -206,6 +206,20 @@ def test_pooled_embeddings_pool_the_mask_per_phase(cohort, fake_encoder):
     assert manifest["counts"]["DUKE:ok"] == 1 and manifest["settings"]["intensity"] == "pre_contrast"
 
 
+def test_segmenter_training_sets_are_recorded_and_reach_the_cohort_notes(cohort, fake_encoder):
+    from mribreast.data.pooled import _feature_mask_note
+
+    masks = pd.read_csv(cohort / "mask_manifest.csv", dtype=str, keep_default_na=False)
+    masks["known_overlap"], masks["model_id"] = "trained on ISPY1", "seg-x"
+    masks.to_csv(cohort / "mask_manifest.csv", index=False)
+    assert _embed(cohort) == 0
+    manifest = json.loads((cohort / "feat/mricore_pooled_provenance.json").read_text())
+    assert manifest["mask_origins"] == {"expert_mama_mia": {"studies": len(masks), "model_id": ["seg-x"],
+                                                            "known_overlap": ["trained on ISPY1"]}}
+    assert "trained on ISPY1" in _feature_mask_note(str(cohort / "feat/mricore_pooled.csv"))
+    assert "not recorded" in _feature_mask_note(str(cohort / "elsewhere.csv"))
+
+
 def test_embeddings_early_equals_late_and_resume(cohort, fake_encoder):
     fake_encoder.calls = 0
     assert _embed(cohort) == 0

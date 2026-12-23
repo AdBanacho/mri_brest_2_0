@@ -128,3 +128,31 @@ def test_every_expected_run_has_exactly_one_configuration(resolved, init):
     # an R2 slot filled twice with different predictions would be "ambiguous" in the report
     doubled = {c: r for c, r in have.items() if len(r) > 1 and c[0] not in ("T0", "AGE")}
     assert not doubled
+
+
+#: ``{init: {"<run>#<task>": [train_id, eval_id]}}`` with fixed fake fingerprints instead of file contents, so nothing
+#: here depends on local paths. The ids of the real runs do depend on where the data live: phase_records.csv and the
+#: unified mask manifest hold absolute paths and enter the identity by content. A different id here means that finished
+#: trainings would be redone: re-pin only together with a deliberate change of the analysis plan.
+PINNED = ROOT / "tests" / "fixtures" / "pooled_ids.json"
+FPS = {f.key: f"fp:{f.key}" for f in schema.FIELDS.values() if f.section == "path" and f.identity}
+
+
+def pooled_ids(resolved, init: str) -> dict[str, list[str]]:
+    return {f"{run}#{i}": [schema.train_id(cfg, FPS), schema.eval_id(cfg)]
+            for run in RUNS for i, cfg in enumerate(resolved(run, init))}
+
+
+@pytest.mark.parametrize("init", INITS)
+def test_pinned_pooled_ids(resolved, init):
+    got = pooled_ids(resolved, init)
+    assert got == json.loads(PINNED.read_text(encoding="utf-8"))[init]
+    # no two tasks with different settings share a directory
+    assert len({tuple(v) for v in got.values()}) == len(got)
+
+
+def test_pinned_ids_do_not_depend_on_local_paths(resolved):
+    for run in ("P01_R2__pcr", "P03_R1__targets", "O23_R3__pcr", "O10_R2__box_pcr"):
+        for cfg in resolved(run, "pretrained"):
+            moved = {k: f"/elsewhere/{v}" if v and schema.FIELDS[k].section == "path" else v for k, v in cfg.items()}
+            assert schema.train_id(moved, FPS) == schema.train_id(cfg, FPS) and schema.eval_id(moved) == schema.eval_id(cfg)

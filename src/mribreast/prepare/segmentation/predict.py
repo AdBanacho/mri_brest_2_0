@@ -274,8 +274,8 @@ def unify(args: argparse.Namespace) -> dict[str, Any]:
         limitations.append("TCGA lesion masks not included: the UChicago .les coordinate base/axes are unverified "
                            "(docs/datasets/tcga-breast-radiogenomics.md TC-D-TCGA-07)")
     if frame["source"].nunique() > 1:
-        limitations.append("rows mix source=manual (expert) and source=predicted: the classifier's mask_kind "
-                           "(manual|predicted) accepts one kind; a value accepting both is needed (P5)")
+        limitations.append("rows mix source=manual (expert) and source=predicted: train with mask_kind=mixed "
+                           "(manual or predicted accept one kind only)")
     if gate.get("status") != "pass":
         limitations.append(f"gate G-S is '{gate.get('status')}': no mask-based run on Duke non-NAC patients before it "
                            "passes (pooled-design section 8)")

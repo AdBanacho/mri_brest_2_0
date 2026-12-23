@@ -20,23 +20,8 @@ from mribreast.data.pooled import (BOOKKEEPING_COLUMNS, PooledCohortError, Poole
                                    check_canonical_keys, development_frame, drop_external_test, duke_pcr_crosscheck)
 from mribreast.data.predictor_policy import PredictorPolicyError, check_cfg, policy_from_cfg, target_forbidden
 from mribreast.synthetic.duke import write_duke_tables
-
-EXT_COLUMNS = ["patient_id", "study_id", "collection", "series_uids", "phase_count", "manufacturer", "field_strength",
-               "age", "er", "pr", "her2", "hr_pos", "pcr"]
-
-
-def _row(pid, collection, *, age=50, er="", pr="", her2="", hr="", pcr="", phases=3, study=None):
-    return {"patient_id": pid, "study_id": study or f"st-{pid}", "collection": collection,
-            "series_uids": "|".join(f"{pid}-ph{k}" for k in range(phases)), "phase_count": phases,
-            "manufacturer": "GE MEDICAL SYSTEMS", "field_strength": 1.5, "age": age, "er": er, "pr": pr,
-            "her2": her2, "hr_pos": hr, "pcr": pcr}
-
-
-def _write(root: Path, name: str, rows: list[dict]) -> str:
-    folder = root / name
-    folder.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows, columns=EXT_COLUMNS).to_csv(folder / "cohort.csv", index=False)
-    return str(folder / "cohort.csv")
+from mribreast.synthetic.pooled import cohort_row as _row
+from mribreast.synthetic.pooled import write_cohort as _write
 
 
 def write_pooled_inputs(root: Path, n_duke: int = 40, seed: int = 3) -> dict:

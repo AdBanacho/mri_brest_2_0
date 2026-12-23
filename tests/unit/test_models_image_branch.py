@@ -162,6 +162,9 @@ class _ConfidentNet:
     def eval(self):
         return self
 
+    def to(self, device):          # the predictor moves its network to the inference device; nothing to move here
+        return self
+
 
 def test_probabilities_are_float64_and_do_not_saturate(synthetic):
     import torch

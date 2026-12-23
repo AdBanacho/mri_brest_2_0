@@ -223,9 +223,9 @@ def _fit_and_reload(cfg, tmp_path, trainer=None):
     return trainer, predictor
 
 
-@pytest.mark.skipif(not (REPO / "models" / "sam" / "__init__.py").is_file(), reason="no mri_foundation checkout")
-def test_mricore_adapter_small_random_encoder(world, tmp_path):
-    """R3 with a tiny encoder of the repository's class and random 'checkpoints' in the two published key layouts."""
+def tiny_adapter(world, tmp_path):
+    """``(configuration overrides, trainer factory)`` of R3 with a tiny encoder of the repository's class and random
+    "checkpoints" in the two published key layouts (``sam.pth``, ``core.pth``)."""
     pytest.importorskip("einops")
     from mribreast.models.mricore_encoder import MriCoreEncoder
 
@@ -242,13 +242,22 @@ def test_mricore_adapter_small_random_encoder(world, tmp_path):
         elif k.startswith("patch_embed."):
             core[f"backbone.{k}"] = v + 1e-3
     torch.save({"teacher": core}, tmp_path / "core.pth")
-    cfg = world_cfg(world, image_arch="mricore_adapter", image_dim="2d", target_size=None, target_size_2d="32 32",
-                    slice_selection="mask_all", slices_per_study="3", epoch="1", multitask_targets="her2_pos",
-                    sam_checkpoint_file=str(tmp_path / "sam.pth"), mricore_checkpoint_file=str(tmp_path / "core.pth"),
-                    mri_foundation_repo=str(REPO))
+    overrides = dict(image_arch="mricore_adapter", image_dim="2d", target_size=None, target_size_2d="32 32",
+                     slice_selection="mask_all", slices_per_study="3", epoch="1", multitask_targets="her2_pos",
+                     sam_checkpoint_file=str(tmp_path / "sam.pth"), mricore_checkpoint_file=str(tmp_path / "core.pth"),
+                     mri_foundation_repo=str(REPO))
+    cfg = world_cfg(world, **overrides)
+    return overrides, lambda: MultiTaskImageBranch(cfg, num_classes=2, mask_provider=cli.build_mask_provider(cfg),
+                                                   encoder_architecture=arch)
+
+
+@pytest.mark.skipif(not (REPO / "models" / "sam" / "__init__.py").is_file(), reason="no mri_foundation checkout")
+def test_mricore_adapter_small_random_encoder(world, tmp_path):
+    overrides, build = tiny_adapter(world, tmp_path)
+    cfg, trainer = world_cfg(world, **overrides), build()
+    base = {k.removeprefix("image_encoder."): v for k, v in torch.load(tmp_path / "sam.pth", weights_only=True).items()}
+    core = torch.load(tmp_path / "core.pth", weights_only=True)["teacher"]
     before = {p: p.stat().st_mtime_ns for p in (REPO / "models" / "sam").rglob("*")}
-    trainer = MultiTaskImageBranch(cfg, num_classes=2, mask_provider=cli.build_mask_provider(cfg),
-                                   encoder_architecture=arch)
     trainer, predictor = _fit_and_reload(cfg, tmp_path, trainer)
     assert {p: p.stat().st_mtime_ns for p in (REPO / "models" / "sam").rglob("*")} == before
     encoder = predictor.network.encoder.encoder

@@ -41,6 +41,7 @@ Nothing is read at import time.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -278,6 +279,18 @@ def _load_feature_file(group: str, path: str) -> pd.DataFrame:
     return table if STUDY_ID in table.columns else table.rename_axis(STUDY_ID).reset_index()
 
 
+def _feature_mask_note(path: str) -> str:
+    """Which masks (and which segmenter training sets) a feature file was computed with, from the JSON its job wrote."""
+    stem = Path(path).with_suffix("")
+    for name in ("provenance", "manifest"):
+        file = Path(f"{stem}_{name}.json")
+        if file.is_file():
+            content = json.loads(file.read_text(encoding="utf-8"))
+            if "mask_origins" in content:
+                return f"; masks {content['mask_origins']}, gate G-S {content.get('gate_g_s')}"
+    return "; masks: not recorded next to the feature file"
+
+
 def attach_image_features(frame: pd.DataFrame, cfg: Mapping[str, Any], groups: Sequence[str]
                           ) -> tuple[pd.DataFrame, dict[str, list[str]], list[str]]:
     """Left merge of the per-study feature files by ``study_id``; returns (frame, columns per group, notes)."""
@@ -303,7 +316,8 @@ def attach_image_features(frame: pd.DataFrame, cfg: Mapping[str, Any], groups: S
         columns[group] = names
         have = out[names].notna().any(axis=1)
         coverage = {c: round(float(have[out[COLLECTION] == c].mean()), 3) for c in out[COLLECTION].unique()}
-        notes.append(f"feature group {group}: {len(names)} columns, coverage per collection {coverage}")
+        notes.append(f"feature group {group}: {len(names)} columns, coverage per collection {coverage}"
+                     + _feature_mask_note(str(cfg[key])))
     return out, columns, notes
 
 
