@@ -97,7 +97,8 @@ def _nifti_info(args: argparse.Namespace) -> int:
 def _mama_download(args: argparse.Namespace) -> int:  # pragma: no cover - network
     from mribreast.prepare import mama_mia
 
-    path = mama_mia.download_resource(mama_mia.make_synapse_client(args.token_env), args.dest, args.entity_id)
+    client = mama_mia.make_synapse_client(args.token_env, cache_dir=mama_mia.synapse_cache_dir(args.dest))
+    path = mama_mia.download_resource(client, args.dest, args.entity_id)
     print(f"mama-mia-download: {path}")
     return 0
 

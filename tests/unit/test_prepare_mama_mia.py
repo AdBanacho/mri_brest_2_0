@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from types import SimpleNamespace
 
 import pandas as pd
@@ -42,6 +43,44 @@ def test_download_uses_injected_client(tmp_path, inputs):
     assert client.calls == [(mama_mia.LEGACY_ENTITY_ID, str(tmp_path / "res"))]
     table = mama_mia.read_mama_mia_table(path)
     assert table["series_uid"].tolist() == ["u2", "u3", "zz"]
+
+
+@pytest.fixture()
+def synapse_module(monkeypatch):
+    """A fake ``synapseclient`` whose client lets ``[cache] location`` of ~/.synapseConfig win, like 4.15.0."""
+    made = []
+
+    class Synapse:
+        def __init__(self, cache_root_dir="~/.synapseCache"):
+            self.cache = SimpleNamespace(cache_root_dir="~/from-config")
+            self.asked, self.token = cache_root_dir, None
+            made.append(self)
+
+        def login(self, authToken, silent):  # noqa: N803
+            self.token = authToken
+
+    monkeypatch.setitem(sys.modules, "synapseclient", SimpleNamespace(Synapse=Synapse))
+    return made
+
+
+def test_synapse_cache_is_beside_the_destination_not_in_home(tmp_path, synapse_module, monkeypatch, capsys):
+    monkeypatch.setenv("SYNAPSE", "tok-SECRET")
+    expected = str(tmp_path / ".synapseCache")
+    assert str(mama_mia.synapse_cache_dir(tmp_path / "raw")) == expected
+    mama_mia.make_synapse_client(cache_dir=mama_mia.synapse_cache_dir(tmp_path / "raw"))
+    (client,) = synapse_module
+    assert client.asked == client.cache.cache_root_dir == expected and client.token == "tok-SECRET"
+    with pytest.raises(TypeError):
+        mama_mia.make_synapse_client()                  # no silent fallback to ~/.synapseCache
+    # both commands that build the real client use it
+    monkeypatch.setattr(mama_mia, "synapse_plan", lambda *a, **k: pd.DataFrame({"syn_id": ["s"], "path": ["t.csv"]}))
+    monkeypatch.setattr(mama_mia, "fetch_synapse", lambda client, dest, plan, log: plan.assign(status="downloaded"))
+    assert mama_mia.main(["mama-mia-fetch", "--source", "synapse", "--dest", str(tmp_path / "raw")]) == 0
+    monkeypatch.setattr(mama_mia, "download_resource", lambda client, dest, entity: dest)
+    assert cli.main(["mama-mia-download", "--dest", str(tmp_path / "raw")]) == 0
+    assert [c.cache.cache_root_dir for c in synapse_module] == [expected] * 3
+    assert "tok-SECRET" not in capsys.readouterr().out
+    assert not any(b"tok-SECRET" in p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
 
 
 def test_mapping_reproduces_legacy_intersection(inputs):

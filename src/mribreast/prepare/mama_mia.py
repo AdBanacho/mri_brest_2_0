@@ -61,14 +61,23 @@ class SynapseClient(Protocol):
         ...
 
 
-def make_synapse_client(token_env: str = TOKEN_ENV) -> SynapseClient:  # pragma: no cover - network
-    """Real client (lazy import, explicit call only). Token is read from ``token_env``."""
+def synapse_cache_dir(dest: str | os.PathLike) -> Path:
+    """Cache of the Synapse client for downloads into ``dest``: ``.synapseCache`` beside it, on the same storage."""
+    return Path(dest).absolute().parent / ".synapseCache"
+
+
+def make_synapse_client(token_env: str = TOKEN_ENV, *, cache_dir: str | os.PathLike) -> SynapseClient:
+    """Real client (lazy import, explicit call only). Token is read from ``token_env``.
+
+    ``cache_dir`` is required: synapseclient defaults to ``~/.synapseCache`` and keeps a directory with a
+    ``.cacheMap`` file for every downloaded file, which exhausts a home file quota."""
     import synapseclient
 
     token = os.environ.get(token_env)
     if not token:
         raise RuntimeError(f"set the Synapse personal access token in ${token_env}")
-    client = synapseclient.Synapse()
+    client = synapseclient.Synapse(cache_root_dir=str(cache_dir))
+    client.cache.cache_root_dir = str(cache_dir)     # [cache] location in ~/.synapseConfig overrides the argument
     client.login(authToken=token, silent=True)
     return client
 
@@ -1161,7 +1170,8 @@ def _cmd_fetch(args) -> int:
     if args.dry_run:
         print(f"mama-mia-fetch synapse (dry run): {len(plan)} files planned in {dest / 'synapse_plan.csv'}")
         return 0
-    status = fetch_synapse(make_synapse_client(args.token_env), dest, plan, log=lambda m: print(m, flush=True))
+    status = fetch_synapse(make_synapse_client(args.token_env, cache_dir=synapse_cache_dir(dest)), dest, plan,
+                           log=lambda m: print(m, flush=True))
     status.to_csv(dest / "synapse_fetch_log.csv", index=False, lineterminator="\n")
     print(f"mama-mia-fetch synapse: {_counts(status['status'])}")
     return 0

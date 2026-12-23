@@ -187,6 +187,29 @@ def test_fetch_synapse_token_only_from_environment(tmp_path, monkeypatch):
     assert client.gets == []                                     # resumable: nothing fetched twice
 
 
+def test_default_synapse_client_caches_beside_the_data(tmp_path, monkeypatch):
+    from mribreast.prepare import mama_mia
+
+    monkeypatch.setenv("SYNAPSE", "t")
+    caches = []
+
+    def make(token_env, *, cache_dir):
+        caches.append((token_env, cache_dir))
+        return client
+
+    monkeypatch.setattr(mama_mia, "make_synapse_client", make)
+    client = FakeSynapse({"syn1": ("A.nii.gz", b"1"), "syn2": ("B.nii.gz", b"2")})
+    csv = _files_csv(tmp_path, ["masks/,synapse:syn9/,synapse,,,L,files>=2,expert masks"])
+    root = tmp_path / "ext"
+    assert ext.fetch("mama_mia", tmp_path / "fetched", files_csv=csv, log=lambda _: None).at[0, "status"] == "fetched"
+    _mama_meta(root)
+    ext.select("mama_mia", root)
+    listing = pd.read_csv(root / "mama_mia" / "download_list.csv", dtype=str)
+    client = FakeSynapse({s: (Path(p).name, b"img") for s, p in zip(listing["series_uid"], listing["path"])})
+    assert ext.download("mama_mia", root, log=lambda _: None)[0] == 0
+    assert caches == [("SYNAPSE", r / "mama_mia" / ".synapseCache") for r in (tmp_path / "fetched", root)]
+
+
 def test_fetch_synapse_listing_is_anonymous_metadata(tmp_path):
     class Lister:
         def getChildren(self, parent, includeTypes=()):  # noqa: N802,N803

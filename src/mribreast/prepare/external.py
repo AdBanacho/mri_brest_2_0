@@ -319,10 +319,11 @@ def _fetch_one(row: Mapping[str, str], target: Path, *, staging_root: Path, open
     os.replace(part, target)
 
 
-def _default_synapse():  # pragma: no cover - network
+def _default_synapse(dest: Path):
+    """Real client; its cache lies beside ``dest`` (``<root>/<dataset>/.synapseCache``), never in the home directory."""
     from mribreast.prepare import mama_mia
 
-    return mama_mia.make_synapse_client(SYNAPSE_ENV)
+    return mama_mia.make_synapse_client(SYNAPSE_ENV, cache_dir=mama_mia.synapse_cache_dir(dest))
 
 
 def _default_lister():  # pragma: no cover - network
@@ -333,7 +334,7 @@ def _default_lister():  # pragma: no cover - network
 
 def fetch(dataset: str, external_root: str | os.PathLike, *, files_csv: str | os.PathLike | None = None,
           only: Sequence[str] = (), dry_run: bool = False, opener: Opener = _urlopen,
-          synapse_factory: Callable[[], Any] = _default_synapse, lister_factory: Callable[[], Any] = _default_lister,
+          synapse_factory: Callable[[], Any] | None = None, lister_factory: Callable[[], Any] = _default_lister,
           log: Callable[[str], None] = print) -> pd.DataFrame:
     """Fetch every listed file into ``<root>/<dataset>/meta/``; returns one status row per entry.
 
@@ -354,7 +355,7 @@ def fetch(dataset: str, external_root: str | os.PathLike, *, files_csv: str | os
             if not os.environ.get(SYNAPSE_ENV):
                 raise ExternalError(f"auth=synapse: export the Synapse personal access token in ${SYNAPSE_ENV} "
                                     "(environment only; never a file or a command-line argument)")
-            clients["synapse"] = synapse_factory()
+            clients["synapse"] = synapse_factory() if synapse_factory else _default_synapse(meta)
         return clients["synapse"]
 
     def lister():
@@ -708,7 +709,7 @@ def require_space(path: str | os.PathLike, need_bytes: float, need_files: int, *
 def download(dataset: str, external_root: str | os.PathLike, *, shard: int = 0, num_shards: int = 1,
              max_gb: float = 0.0, dry_run: bool = False, selection: str | os.PathLike | None = None,
              subset: str | None = None, limit: int = 0, nbia_client: Any = None,
-             synapse_factory: Callable[[], Any] = _default_synapse, log: Callable[[str], None] = print,
+             synapse_factory: Callable[[], Any] | None = None, log: Callable[[str], None] = print,
              storage: dict[str, Any] | None = None, attempts: int = 3, retry_wait: float = 20.0,
              **kwargs: Any) -> tuple[int, pd.DataFrame]:
     """Download this shard of ``download_list.csv`` (after re-checking it against the selection and the free space).
@@ -750,7 +751,8 @@ def download(dataset: str, external_root: str | os.PathLike, *, shard: int = 0, 
             raise ExternalError(f"export the Synapse token in ${SYNAPSE_ENV} (environment only)")
         plan = pd.DataFrame({"syn_id": mine["series_uid"], "path": mine["path"], "part": "images",
                              "case_id": mine["path"].map(lambda p: PurePosixPath(p).parts[1] if p else "")})
-        status = mama_mia.fetch_synapse(synapse_factory(), dest, plan, log=log)
+        client = synapse_factory() if synapse_factory else _default_synapse(dest)
+        status = mama_mia.fetch_synapse(client, dest, plan, log=log)
         frame = status.rename(columns={"syn_id": "series_uid"})
     else:
         client = nbia_client or nbia.RestNbiaClient()

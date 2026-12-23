@@ -32,6 +32,11 @@ applies only when its framework is used.
    prompt (never in a file, never on a command line). The code reads it only from the environment variable `TOKEN_ENV` (default `SYNAPSE`,
    `--token_env` to change it).
 
+The Synapse client's cache is `.synapseCache` beside the download destination (`$OUT_ROOT/.synapseCache` for
+`prepare_mama_mia.slurm`, `$EXTERNAL_ROOT/mama_mia/.synapseCache` for `prepare_external.slurm`), not the client's default
+`~/.synapseCache`: it keeps a directory with a `.cacheMap` for every file and would fill the home file quota. It can be
+deleted after the download; resuming relies on the downloaded files, not on the cache.
+
 ## 2. Inventory and local downloads
 
 Synapse sizes (anonymous `includeSumFileSizes`, metadata only):
