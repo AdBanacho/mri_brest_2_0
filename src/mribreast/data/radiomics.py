@@ -17,7 +17,7 @@ RADIOMICS_PREFIX = "radiomics_"
 TEXTURE_CLASSES = ("firstorder", "glcm", "glrlm", "glszm", "gldm", "ngtdm")
 #: radiomics_shape_<Feature> (once per study) and radiomics_<phase>_<class>_<Feature>
 RADIOMICS_COLUMN = re.compile(r"radiomics_(?:shape|(?:pre|early|late|enh)_(?:" + "|".join(TEXTURE_CLASSES)
-                              + r"))_[A-Z][A-Za-z0-9]*")
+                              + r"))_(?:[A-Z][A-Za-z0-9]*|[0-9]+Percentile)")
 
 
 class RadiomicsFeaturesError(ValueError):

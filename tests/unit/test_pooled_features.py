@@ -308,6 +308,13 @@ def test_radiomics_failure_is_audited_and_retried(cohort, extractor):
     assert len(load_pooled_radiomics(cohort / "feat/radiomics_pooled.csv")) == 2
 
 
+@pytest.mark.parametrize("percentile", ["10Percentile", "90Percentile"])
+def test_radiomics_percentile_features_are_accepted(percentile):
+    """PyRadiomics names these two first-order features with a leading digit."""
+    assert rad.rename_features({f"original_firstorder_{percentile}": 1.5}, "early") == {
+        f"radiomics_early_firstorder_{percentile}": 1.5}
+
+
 def test_radiomics_unexpected_output_and_params(tmp_path):
     assert rad.rename_features({"diagnostics_x": 1, "original_glcm_Contrast": 2}, "enh") == {"radiomics_enh_glcm_Contrast": 2.0}
     for name in ("wavelet-LLL_glcm_Contrast", "original_spacing_X", "collection"):
