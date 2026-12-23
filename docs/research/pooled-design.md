@@ -205,7 +205,7 @@ plane are **never** predictors.
 | G-init, then G-HR (§8) | both read the runs G01 and G02. These use one head (`hr_pos`), one seed, and DUKE + UCSF-sagittal only |
 | G-R3: "trains stably" (§8) | five folds finished, loss finite and falling, mean AUC > 0.5 (a proposal) |
 | One multi-task R2 serves all targets (§4, §7) | the TN run supplies the receptor, subtype and grade heads; pCR keeps its own training. Checkpoints are selected on the main target only (`docs/protocol.md` §1.8) |
-| ≈ 145–260 GPU-h, up to 410 with R3 (§7) | 374 GPU-h planned: 264 for the runs (at an estimated 2 h per 3D training), 70 for segmentation and embeddings, 40 in reserve. Index phases, the other initialisation, R2-seg, R3, internal pCR CV and four outer seeds (677 GPU-h) are deferred: `submit.sh` refuses them while they do not fit (`configs/pooled/README.md`) |
+| ≈ 145–260 GPU-h, up to 410 with R3 (§7) | 382 GPU-h planned: 264 for the runs (at an estimated 2 h per 3D training), 7.5 for crop warm-ups, 70 for segmentation and embeddings, 40 in reserve. Index phases, the other initialisation, R2-seg, R3, internal pCR CV and four outer seeds (677 GPU-h) are deferred: `submit.sh` refuses them while they do not fit (`configs/pooled/README.md`) |
 | Peak scratch ≈ 250 GB (§7) | the Duke DICOM is 335 GB in total, but it is handled in four batches of ≈ 84 GB and deleted after verified conversion (user, 2026-12-23); free space is checked on Helios first (`docs/pooled-runbook.md`, step 0) |
 
 **Not implemented**

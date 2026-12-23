@@ -205,6 +205,11 @@ training (estimate); the hard limit for the whole study is 400 GPU-h. Two caveat
 
 Use the result to choose the optional runs (decision 4).
 
+**Warm-up.** The first submit of G01/G02, and later of the study runs, also queues a job `pool_prepare` that builds the
+image crops once; the trainings wait for it. If it fails, read `$S/pooled_v1/slurm/pool_prepare-*`, fix the cause and run
+submit again: the waiting jobs are cancelled and queued again. It uses one GPU node for CPU work (estimate 1.5 h each)
+because there is no CPU grant yet. With a grant: `POOLED_WARMUP=cpu ACCOUNT=... PARTITION=...`. `0` switches it off.
+
 ### Step 6. Gates G-init and G-HR
 
 ```bash
@@ -321,7 +326,7 @@ After that, every change is a dated entry under *Amendments* in the plan.
 | 1 | **Late phase after the early one** (**decided 2026-12-23: yes**) | the late phase is chosen only among phases after the early phase | without it, a study with a late first post-contrast phase would use one phase as both early and late. The rule was added during implementation | done: in the plan (`docs/imaging.md` §9b) |
 | 2 | **Balanced batches: `balanced_group`** (**decided 2026-12-23: yes**) | DUKE, ISPY2 and ISPY1+NACT in equal parts | the design says "collections". With `balanced_collection`, the 64 NACT patients would repeat several times per epoch | done: in the plan |
 | 3 | **Intensity clipping for the MRI-CORE embeddings** | each phase is scaled with the pre-contrast percentiles and clipped to [0, 1] | strongly enhancing lesions can saturate in the early and late inputs of R1 and R1-mt. The alternative is `--intensity per_volume`, which removes the enhancement scale between phases. R2 is not affected: it clips at 4 | look at `early_clipped_fraction` on the first real run, then decide (`docs/segmentation-mri-core.md` §10) |
-| 4 | **Which runs to keep within 400 GPU-h** | P7b is built. Planned: gates, primary, secondary and optional tier, 264 GPU-h, plus 70 for segmentation and embeddings and 40 in reserve = 374 (estimates). Deferred: index phases, the other initialisation, R2-seg, R3, internal pCR CV, four more outer seeds | analyses that stay undone must leave the plan, or q values stay provisional | measure G01, enter the hours, look at `--list`, then remove what does not fit from the plan before fixing it |
+| 4 | **Which runs to keep within 400 GPU-h** | P7b is built. Planned: gates, primary, secondary and optional tier, 264 GPU-h, plus 7.5 for crop warm-ups, 70 for segmentation and embeddings and 40 in reserve = 382 (estimates). Deferred: index phases, the other initialisation, R2-seg, R3, internal pCR CV, four more outer seeds | analyses that stay undone must leave the plan, or q values stay provisional | measure G01, enter the hours, look at `--list`, then remove what does not fit from the plan before fixing it |
 | 5 | **Five outer seeds or ensemble members** | O25 and O26 repeat the whole procedure with four more seeds (246 GPU-h, estimate): deferred, they do not fit. Every evaluation already gives the spread of its five ensemble members | the plan (§4, "Both", item 6) asks for outer seeds. Members vary initialisation, sampling and augmentation, but not the inner split | members do not replace outer seeds (`configs/pooled/README.md`). If you drop O25/O26, change the plan text |
 | 6 | **Rule for G-R3** | five folds finished, loss finite and falling, mean AUC > 0.5 | the design only says "trains stably" | the rule is a proposal: accept it, change it, or drop R3 |
 | 7 | **I-SPY2 treatment arm** (**decided 2026-12-23: side analysis, no q value**) | `T0+arm` against `T0` inside I-SPY2, cross-validated, table S6. Arms with fewer than 30 patients in the fit rows are pooled. No q value | the plan lists it among the secondary analyses (§4, A5), which share one q family, but does not say whether it is a test | done: in the plan (§4, A5) |

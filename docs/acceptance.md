@@ -702,6 +702,10 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
 * Repeated draws in balanced batches: the `light` augmentation is seeded with (seed, epoch, item, draw), so repeats of a
   study within an epoch differ. First draws, patient choice and train_ids are unchanged; only the git sha in
   `train_manifest.json` records the rule. CPU and synthetic data only (`test_pooled_draw_augmentation.py`).
+* Pooled crop warm-up (`configs/pooled/submit.sh`) and thread-safe mask cache: unit tests, synthetic CPU data and fake Slurm
+  only (`test_mask_cache_threads.py`, `test_pooled_warmup.py`, `test_pooled_campaign.sh`). Planned total 381.9 GPU-h.
+* `test_mricore_memory.py::test_item_table_memory_does_not_grow_with_cohort[mask_channel-mask_all]` fails when the whole file
+  runs on the login node, also before these changes, and passes alone; cause not examined.
 * Limits: starting `segment_mri_core.slurm` or `pooled_features.slurm` by hand skips the completeness check; study runs
   never do. The login node allows 2 CPUs and 6 GB per user, so the full Python suite was not run there in one go.
 * Open: no real batch was downloaded, converted or deleted, and no job ran on an x86_64 CPU node.
