@@ -695,6 +695,9 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
   The published MAMA-MIA phase count is read from `acquisition_times`; it was not compared with real files.
 * x86_64: `imaging/volume.py` imports PyTorch only where it computes; the MAMA-MIA conversion tests pass in the real
   `mama-mia-v1` environment, which has no PyTorch. PyRadiomics 3.0.1 was built and imported on the login node.
+* Repeated draws in balanced batches: the `light` augmentation is seeded with (seed, epoch, item, draw), so repeats of a
+  study within an epoch differ. First draws, patient choice and train_ids are unchanged; only the git sha in
+  `train_manifest.json` records the rule. CPU and synthetic data only (`test_pooled_draw_augmentation.py`).
 * Limits: starting `segment_mri_core.slurm` or `pooled_features.slurm` by hand skips the completeness check; study runs
   never do. The login node allows 2 CPUs and 6 GB per user, so the full Python suite was not run there in one go.
 * Open: no real batch was downloaded, converted or deleted, and no job ran on an x86_64 CPU node.
