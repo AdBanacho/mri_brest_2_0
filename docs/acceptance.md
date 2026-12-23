@@ -570,7 +570,7 @@ Open limits:
 
 ## 4w. Pooled campaign and submission guard, P7 (executed 2026-12-23, local PC, synthetic data and fake Slurm only)
 
-`configs/pooled/` holds 46 run files in four tiers (gates, primary, secondary, optional), the gate tool `gates.py`,
+`configs/pooled/` holds 48 run files in four tiers (gates, primary, secondary, optional), the gate tool `gates.py`,
 the guard `guard.sh` and `submit.sh`. `pipeline.sh` gets a `pooled` stage. Except for the gate runs, nothing is
 submitted while the analysis plan is a draft or a required gate is missing or failed. TCGA runs also need
 `POOLED_FINAL=1`.
@@ -597,6 +597,20 @@ Open limits:
   about 1,196 more for the optional tier. The full pre-specified list does not fit the approved budget.
 * Undecided: the budget cut, the G-R3 rule, the five outer seeds, and the I-SPY2 treatment-arm baseline (not
   implemented).
+
+## 4x. Pooled documentation, P9 (executed 2026-12-23, local PC)
+
+`docs/pooled-runbook.md` is the step-by-step guide for Helios. The pooled docs were checked against the code by
+reading, plus `pipeline.sh plan` and `status` and `submit.sh --list` run locally, and a script check of links and
+paths. The runbook's cluster commands have not been run.
+
+Known code gaps found by this review, still open:
+
+* No command turns the TCGA `.les` files into a mask manifest, so the TCGA runs cannot finish yet.
+* `submit.sh` matches finished runs by `experiment_id` only, so it does not notice changed inputs.
+* The 400 GPU-h limit is not enforced yet.
+* The R3 study runs are estimated at 52.5 h each, over the 48 h job limit.
+* A validation job can stay pending after a failed training.
 
 ## 5. Not verified: requires data or the cluster
 

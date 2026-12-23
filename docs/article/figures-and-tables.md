@@ -137,14 +137,17 @@ Everything above describes the Oncotype manuscript, whose output does not change
 (`docs/research/pooled-design.md` §6b, `analysis-plan-pooled.md`). Tested on synthetic data only.
 
 ```bash
-python -m mribreast.reporting.paper --study pcr --journal radiology-ai \   # or eur-radiol, from the same results
-  --validation_root runs/pooled/validation --checkpoint_root <checkpoint_root> --out runs/pooled/paper_a \
-  --segmentation_dir <dir with esm_s4_segmentation.csv> --render_images
-python -m mribreast.reporting.paper --study receptor --validation_root ... --out ... \
+# --journal eur-radiol formats the same results for European Radiology
+python -m mribreast paper --study pcr --journal radiology-ai \
+  --validation_root runs/pooled/validation --checkpoint_root <SCRATCH>/pooled_v1/checkpoints --out runs/pooled/paper_a \
+  --segmentation_dir <SCRATCH>/pooled/segmentation/evaluation --render_images
+python -m mribreast paper --study receptor --journal eur-radiol --validation_root runs/pooled/validation \
+  --checkpoint_root <SCRATCH>/pooled_v1/checkpoints --out runs/pooled/paper_b \
+  --segmentation_dir <SCRATCH>/pooled/segmentation/evaluation --render_images \
   --oncotype_root runs/campaign_v2/validation
 ```
 
-`python -m mribreast paper --study ...` is the same command once `cli.cmd_paper` forwards it. Other options: `--model ID=RUN`,
+On Helios this needs a compute node: `docs/pooled-runbook.md`, step 10. Other options: `--model ID=RUN`,
 `--acquisition_file`, `--datasets_dir`, `--n_boot` (2000), `--seed`, `--formats`, `--tif_dpi` (drafts).
 `--render_images` loads images and checkpoints (Fig. 6, R2 site probe); everything else needs only the evaluation and
 training directories and the input tables named in the run configurations.

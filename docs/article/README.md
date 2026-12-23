@@ -10,7 +10,9 @@ These are notes on writing up `mribreast` 2.0 as an **Original Article in Europe
 | [`related-work.md`](related-work.md) | Paper cards (the 4 papers you supplied) and a search of 15 papers and 2 reviews on MRI → Oncotype |
 | [`reporting-guidelines.md`](reporting-guidelines.md) | CLAIM, TRIPOD(+AI), STARD: which apply and where the repo evidence lives |
 | [`analysis-plan.md`](analysis-plan.md) | **Pre-specified analysis plan (2026-12-07):** working title, RS ≤ 18, patient unit, B1 at α = 0.5, primary comparison B1 fused vs A1 clinical-only |
-| [`figures-and-tables.md`](figures-and-tables.md) | What `python -m mribreast paper` generates (Figure 1, 3, 4, Tables 1–4, ESM) and where each output goes in the manuscript |
+| [`analysis-plan-pooled.md`](analysis-plan-pooled.md) | **Draft** plan of the pooled study (pCR paper and virtual biopsy). How to fix it, and the open decisions: [`../pooled-runbook.md`](../pooled-runbook.md) §5–6 |
+| [`radiology-ai.md`](radiology-ai.md) | Radiology: Artificial Intelligence requirements (first choice for the pCR paper) |
+| [`figures-and-tables.md`](figures-and-tables.md) | What `python -m mribreast paper` generates for the Oncotype manuscript, and `paper --study pcr\|receptor` for the two pooled papers |
 
 ## Paper names
 

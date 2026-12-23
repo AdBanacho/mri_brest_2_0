@@ -22,7 +22,7 @@ The parity table is `docs/legacy-parity.md`. The protocol details are in `docs/p
 | `downloadDicom.download_oncotype()` | `… nbia-download --cohort outcome --clinical_features_file …` |
 | `transfer_dcm_to_nifti()` | `python -m mribreast.prepare dicom-to-nifti --download_root <dicom_root> --image_root <image_root> [--backend sitk]` |
 | `read_nifti_metadata_images()` | `python -m mribreast.prepare nifti-info --image_root <image_root> [--output info.csv]` |
-| `mama_mia/downloadMamamia.py` | `SYNAPSE=<token> python -m mribreast.prepare mama-mia-download --dest <dir>` (entity `syn64871114`) |
+| `mama_mia/downloadMamamia.py` | `python -m mribreast.prepare mama-mia-download --dest <dir>` with the token in the environment variable `SYNAPSE`, set by `read -rs SYNAPSE && export SYNAPSE` (entity `syn64871114`) |
 | `mama_mia/readFromXlmx.py` | `python -m mribreast.prepare mama-mia-map --table <41597_2025_4707_MOESM2_ESM.xlsx> --metadata_file … --clinical_features_file … --output_dir <dir>` |
 | (none) | `python -m mribreast import-legacy --summary_dir … [--validation_root …] [--checkpoint_root …] --output_dir …` |
 

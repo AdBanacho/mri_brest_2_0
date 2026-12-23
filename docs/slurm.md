@@ -14,8 +14,14 @@ On the Helios **login node**, in the project checkout, inside `tmux`:
 bash pipeline.sh plan       # every stage: done / queued / what it would run. Changes nothing
 bash pipeline.sh submit     # runs or submits every stage that is not done. Re-run it to resume
 bash pipeline.sh status     # read-only: outputs, recorded jobs, sacct states (failed jobs listed)
-export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (skipped without it)
 ```
+
+MAMA-MIA needs a Synapse token (its stages are skipped without it). Set it before `submit`, in the same shell:
+`read -rs SYNAPSE && export SYNAPSE`, then paste the token at the silent prompt. It then never appears on a command line or in the
+shell history. Never write it into a file; `unset SYNAPSE` when the download is done.
+
+**Pooled study (pCR paper, virtual biopsy):** follow `docs/pooled-runbook.md`. It has the inputs to supply, the order,
+the gates and the open decisions. The sections below hold the details of each stage.
 
 | Stage | What | Where | After | Skipped when |
 |---|---|---|---|---|
@@ -40,7 +46,7 @@ export SYNAPSE=<token>      # optional, interactive shell only: adds MAMA-MIA (s
 * **Options:** `--datasets duke,ispy2,tcga_breast,mama_mia` (Duke is always prepared), `--runs B01:mri_model=densenet121,...`
   (run-file prefix + `key=value` fixes), `--campaign DIR`, `--dry-run` (= `plan`). Settings (environment):
   `EXTERNAL_ROOT`, `STATE_DIR`, `COMPUTE_INTERNET`, `ACCOUNT`/`PARTITION` (CPU jobs of `prepare_external.slurm`),
-  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1), `POOLED_FEATURES_ROOT` (default `<POOLED_ROOT>/features`), `RADIOMICS_SHARDS` (default 20), `POOLED_TIERS`, `POOLED_RUNS`, `POOLED_FINAL`, `MEDICALNET_WEIGHTS` (stage `pooled`). Paths, GPU accounts
+  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1), `POOLED_SEG_ROOT` (default `<POOLED_ROOT>/segmentation`), `NNUNET_MANIFESTS`, `NNUNET_DUKE_MASKS`, `TCGA_MASK_MANIFEST` (optional inputs of `pooled_seg`), `POOLED_FEATURES_ROOT` (default `<POOLED_ROOT>/features`), `RADIOMICS_SHARDS` (default 20), `POOLED_TIERS`, `POOLED_RUNS`, `POOLED_FINAL`, `POOLED_ACCEPT_GS_INCOMPLETE`, `MEDICALNET_WEIGHTS` (stage `pooled`). Paths, GPU accounts
   and resources come from `configs/campaign/base.conf` and the existing scripts.
 * **Order.** `external` runs after `campaign` so that, with login-node downloads, the GPU work is queued before the
   external downloads start.
@@ -368,7 +374,7 @@ DATASET=ispy2 bash prepare_external.slurm submit --dry-run      # print the 5 sb
 DATASET=ispy2 bash prepare_external.slurm submit                # pilot (100 patients, 14.9 GB); SUBSET=full: 134.9 GB
 DATASET=tcga_breast bash prepare_external.slurm submit          # 91 patients, 287 series, 16.1 GB
 # MAMA-MIA: the Synapse token never goes into a job (submit strips $SYNAPSE from sbatch's environment)
-export SYNAPSE=<token>                                          # interactive shell only
+read -rs SYNAPSE && export SYNAPSE                              # paste the token at the silent prompt
 DATASET=mama_mia bash prepare_external.slurm fetch              # table, image listing, 1,506 expert masks (79.5 MB)
 for s in select check download; do DATASET=mama_mia STAGE=$s bash prepare_external.slurm run; done  # ISPY1+NACT, 2.7 GB
 DATASET=mama_mia FROM_STAGE=convert bash prepare_external.slurm submit
@@ -414,7 +420,7 @@ and writes one phase record per study. Nothing here downloads on the local PC.
 | Phase records | `STAGE=phases bash prepare_mama_mia.slurm` -> `python -m mribreast.prepare.phases pooled-phases` (also `python -m mribreast.prepare pooled-phases`) | CPU job, `afterany` on the three parts | `<POOLED_ROOT>/{phase_records.csv,phase_audit.csv,phase_summary.json}` |
 
 ```bash
-export SYNAPSE=<token>                         # interactive shell only
+read -rs SYNAPSE && export SYNAPSE             # paste the token at the silent prompt
 bash pipeline.sh plan --only pooled_data       # what would run
 bash pipeline.sh submit --only pooled_data     # needs the TCGA cohort (stage external) or its queued job
 POOLED_DUKE_FULL=0 bash pipeline.sh submit --only pooled_data   # Duke: only the series already converted
@@ -505,7 +511,8 @@ bash pipeline.sh status                                      # gate decision, pl
 Order on Helios: `pooled_seg` (gate G-S) -> submit (G01, G02) -> submit again: `gates.py` writes
 `runs/pooled/gates/decision.json` on the login node (standard library Python, seconds) -> fill in, fix and commit the
 analysis plan -> submit again (primary) -> `POOLED_TIERS=secondary` -> final models. Tables and figures:
-`python -m mribreast.reporting.paper --study pcr|receptor` (`docs/article/figures-and-tables.md`, "Pooled papers").
+`python -m mribreast paper --study pcr|receptor` (`docs/article/figures-and-tables.md`, "Pooled papers"). No Slurm script or
+pipeline stage runs it; see step 10 of `docs/pooled-runbook.md`.
 
 * The guard (`configs/pooled/guard.sh`) is checked by `submit.sh` and again when the controller reads the run file, so
   `run_experiment.sh --train --config configs/pooled/P01_R2__pcr.conf` by hand is refused too. It is checked at
@@ -513,6 +520,12 @@ analysis plan -> submit again (primary) -> `POOLED_TIERS=secondary` -> final mod
 * Roots: `$SCRATCH/pooled_v1/...` and `runs/pooled/{validation,summary}`; gate runs `$SCRATCH/pooled_v1/gates/...` and
   `runs/pooled/gates/`.
 * Must be put on Helios by hand: the MedicalNet weights (README) at `MEDICALNET_WEIGHTS`.
+* Use `pipeline.sh submit`, not `configs/pooled/submit.sh`: only the pipeline records job ids in `jobs.tsv`, so only it
+  knows that a run is already queued.
+* Validation is chained with `afterok`. If its training fails, it can stay pending (`DependencyNeverSatisfied`) and the
+  run counts as queued. `scancel` the validation job, then submit again.
+* The `F*` runs need TCGA lesion masks in the unified manifest. Nothing in the repository makes them yet, and neither the
+  guard nor `submit.sh` checks for them.
 
 ## Differences from the reference controller
 

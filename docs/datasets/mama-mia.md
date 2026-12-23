@@ -28,8 +28,8 @@ applies only when its framework is used.
 **What the user must do for Synapse** (no account was created and nothing was accepted on the user's behalf):
 1. Create a free account at synapse.org (no certification or DUA is needed for this project).
 2. Account Settings → Personal Access Tokens → create a token with the *view* and *download* scopes.
-3. On the machine that downloads, `export SYNAPSE=<token>` in the shell (never in a file in the repo, never on a
-   command line). The code reads it only from the environment variable `TOKEN_ENV` (default `SYNAPSE`,
+3. On the machine that downloads, type `read -rs SYNAPSE && export SYNAPSE` in the shell and paste the token at the silent
+   prompt (never in a file, never on a command line). The code reads it only from the environment variable `TOKEN_ENV` (default `SYNAPSE`,
    `--token_env` to change it).
 
 ## 2. Inventory and local downloads
@@ -179,6 +179,10 @@ gaps. Both numberings are therefore the same, and the workbook slices are DICOM 
 
 ## 5. Design: adding MAMA-MIA to the workflow
 
+This is the original proposal. The pooled study implements it with some changes: the cohort source is
+`PooledCohortSource` (`data/pooled.py`, not `MamaMiaCohortSource`), NACT is merged with ISPY1, and phases are chosen by
+time. Current behaviour: `docs/data-and-tabular.md` §10, `docs/protocol.md` §1.2, `docs/imaging.md` §9b.
+
 ### 5.1 Data layout (code: `src/mribreast/prepare/mama_mia.py`)
 
 `mama-mia-convert` writes `<out>/nifti/mamamia-<CASE>-<phase:04d>.nii.gz`. Phases are reoriented losslessly
@@ -250,7 +254,7 @@ saw the full image, so record `known_overlap`. A deployable variant uses the MAM
 
 ```bash
 # login node (internet): tables + expert masks + images; token only in the environment
-export SYNAPSE=<token>                       # interactive shell only; never in a file, never on a command line
+read -rs SYNAPSE && export SYNAPSE           # paste the token at the silent prompt
 mkdir -p /net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/slurm
 STAGE=fetch bash prepare_mama_mia.slurm                                   # all collections (~94 GB, resumable)
 STAGE=fetch COLLECTIONS=DUKE PARTS="tables masks" bash prepare_mama_mia.slurm   # masks only (box check)
@@ -351,9 +355,9 @@ Run with `prepare_external.slurm` (`docs/slurm.md` "External cohorts"; contract
 * **Selection** (`configs/datasets/mama_mia.selection.csv`): images of **ISPY1 and NACT only** (235 cases, 768
   files, ≈2.7 GB). DUKE images (44.1 GB) duplicate our own Duke NIfTI and ISPY2 images (47.3 GB) duplicate the TCIA
   I-SPY2 dataset: one canonical image source per patient (§5.5). All expert masks are still fetched (box-convention
-  reference for Duke, second mask source for I-SPY2). Pooled pCR runs take Duke rows from the Duke cohort and I-SPY2
-  rows from `ispy2/cohort.csv` (patient id `ISPY2_<id>` = MAMA-MIA case id). To use MAMA-MIA's own ISPY2 images
-  instead, add `ISPY2` to `image_collections` (and do not also load `ispy2/`).
+  reference for Duke, second mask source for I-SPY2). This selection serves the external check only.
+  The **pooled study** uses MAMA-MIA's own ISPY2 images: `prepare_mama_mia.slurm` fetches ISPY1, ISPY2 and NACT and
+  writes `<MAMA_ROOT>/converted/cohort.csv` (`docs/slurm.md`, "Pooled cohort images"). Do not load `ispy2/` as well.
 * **Token:** `$SYNAPSE` is read only from the environment by `external-fetch`/`external-download`; the
   Slurm script refuses to queue the download as a job and strips the variable from `sbatch`. Run select, check and
   download on the login node, then `FROM_STAGE=convert submit`.

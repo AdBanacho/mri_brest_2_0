@@ -1,13 +1,16 @@
 # Pooled study: pCR (paper A) and virtual biopsy (paper B)
 
-Design: `docs/research/pooled-design.md`. Plan: `docs/article/analysis-plan-pooled.md`. Nothing here has run on Helios
+**Step by step on Helios: `docs/pooled-runbook.md`.** Design: `docs/research/pooled-design.md`. Plan: `docs/article/analysis-plan-pooled.md`. Nothing here has run on Helios
 yet. All settings below are fixed before any pooled result is seen; none may be tuned on a held-out collection.
 
 ```bash
 bash configs/pooled/submit.sh --list       # runs, trainings, estimated hours
 bash configs/pooled/submit.sh --dry-run    # what would be submitted, and why the rest waits
-bash configs/pooled/submit.sh              # tiers gates + primary (or: bash pipeline.sh submit --only pooled)
+bash pipeline.sh submit --only pooled      # tiers gates + primary
 ```
+
+Submit through `pipeline.sh`. `configs/pooled/submit.sh` alone works too, but it does not record job ids, so a second call
+can submit a queued run again.
 
 | File | Role |
 |---|---|
@@ -62,11 +65,14 @@ G-init and G-HR share runs: both ask for hr_pos, internal CV, no held-out label.
 
 **Guard.** Nothing starts before G-S. Every other run also needs G-init, G-HR and a fixed plan: no `DRAFT` in its first
 lines, a line starting `Fixed on <date>`, no `[to fill`, and committed to Git. R3 also needs G-R3. TCGA runs (`F*`) also
-need `POOLED_FINAL=1`; they are the last step and each can be evaluated only once.
+need `POOLED_FINAL=1`; they are the last step and each can be evaluated only once. They
+also need TCGA lesion masks in the unified manifest, which the guard does not check (no command makes these masks yet).
 
 ## Budget
 
-Approved: 100-200 GPU-h, up to 350 with R3. A training is one fold with one seed. **Hours are estimates, not
+Limit: **400 GPU-h for the whole pooled study** (user, 2026-12-23), including segmentation, embeddings, gates and R3.
+The tiers below are as built for one training per target. Task P7b (approved, **not built yet**) will evaluate all heads of
+one R2 and choose the optional runs that fit; it will then update this section. A training is one fold with one seed. **Hours are estimates, not
 measurements**: 2 h for a 3D training, scaled by voxels from about 9 h for 5 folds of the Oncotype model at 256x256x64
 (range 0.5-2.9 h with early stopping and cohort size); 2.6 h with the segmentation decoder, 0.5 h in 2D, 3.5 h for R3.
 
@@ -77,11 +83,12 @@ measurements**: 2 h for a 3D training, scaled by voxels from about 9 h for 5 fol
 | secondary | 65 | 85 | HR+, HER2+; R2-2D (pCR, TN); TN on TCGA |
 | optional | 600 | 1196 | everything else in the plan, listed by `--list --tier=optional` |
 
-Gates + primary + secondary = 166 GPU-h. Segmentation and embeddings (design: 35-70 GPU-h) come on top, so all three
-tiers can pass 200. **The plan as written does not fit.** Optional holds pre-specified analyses that would stay
+Gates + primary + secondary = 166 GPU-h. Segmentation and embeddings (design: 35-70 GPU-h) come on top, so these
+three tiers fit the limit. **The full plan, with the optional tier, does not.** Optional holds pre-specified analyses that would stay
 undone: strict pCR, ER+, PR+, subtype, grade 3, the other TCGA targets, the other initialisation, R2-seg, R3, box
 crops, index phases, the Duke internal CV next to Saha 2018, and four more outer seeds. While they are missing, the
-report marks its q values provisional. Decide before the plan is fixed. Measure first: `sacct -j <G01 train job> -o
+report marks its q values provisional. Which of them to keep must be decided
+before the plan is fixed (`docs/pooled-runbook.md` §6). Measure first: `sacct -j <G01 train job> -o
 Elapsed` divided by 5 is the real cost of one training.
 
 Seed spread: `predictions_members.csv` of each evaluation gives the five members at no extra cost (Table S6_members).

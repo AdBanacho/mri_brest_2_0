@@ -19,6 +19,11 @@ key, the table writes "=".
 "Test" names the test file (and test name, where useful) that accepts the row. Names that do not
 exist yet are marked *(planned)*; the coordinator reconciles them.
 
+**No legacy counterpart.** The pooled study is new, so it has no rows here: `cohort_profile=pooled` and its fields
+(`docs/architecture.md` §3), `split_scheme=leave_collection_out|final`, the multi-task models, the `pooled_*` stages of
+`pipeline.sh` and `configs/pooled/`. Its defaults leave every earlier id unchanged
+(`tests/unit/test_identity_stability.py`). See `docs/pooled-runbook.md`.
+
 ## 1. Call graph traced from `run_experiment.sh` and `run_experiment.slurm`
 
 ```

@@ -1,8 +1,11 @@
 # Pivot design: pooled multi-cohort training for pCR (A) and receptors/subtype (B)
 
-**Status: DRAFT for review, 2026-12-22. No code yet.** The pre-specified analysis plan that goes with it is
-`docs/article/analysis-plan-pooled.md` (also a draft). It must be approved and committed **before** any pooled
-result is computed, because that commit is its timestamp.
+**Status, 2026-12-23: implemented (tasks P1–P7), tested on synthetic data only. Nothing has run on Helios or on real
+images.** The user's decisions are in section 10; section 6 lists the commits and where the code differs from this design.
+The analysis plan `docs/article/analysis-plan-pooled.md` is still a **draft**. It must be approved and committed **before**
+any pooled result is computed, because that commit is its timestamp. What must be decided first:
+[Open decisions before the plan is fixed](../pooled-runbook.md#6-open-decisions-before-the-plan-is-fixed). How to run it:
+[`docs/pooled-runbook.md`](../pooled-runbook.md).
 
 The Oncotype work does not change. The pre-specified Oncotype plan (`docs/article/analysis-plan.md`), the frozen v1
 results (`runs/archive/oncotype_v1`) and campaign v2 (`configs/campaign/`) remain a separate, earlier record. Oncotype
@@ -172,7 +175,47 @@ plane are **never** predictors.
    in any fit/calibration/selection/threshold role; no collection or scanner column in any predictor matrix;
    segmentation training sets recorded.
 
-## 6. Pipeline changes (implementation tasks, after approval)
+## 6. Pipeline changes (implementation tasks)
+
+**State on 2026-12-23**
+
+| Task | State | Commit |
+|---|---|---|
+| P1 cohort source | implemented | `5f93c85` |
+| P2 image preparation | implemented | `ac573f8` |
+| P3 segmentation | implemented | `8ff4bbc` |
+| P4 splits | implemented | `0aa4b32` |
+| P5 models and features | implemented | `cfc4aa4` (multi-task models, ensemble, inner α, final split), `f081ecb` and `b687e00` (embeddings, radiomics), `bd7c6b4` (recalibration, single-collection transfer, Duke box crops) |
+| P6 reporting | implemented | `42b4ee2` |
+| P7 campaign, gates, guard, stage | implemented | `23526d3` (R1-juno dropped in `ba421c7`) |
+| P8 tests across tasks | in progress | – |
+| P9 documentation | this update | – |
+| P7b one R2 evaluated on all its heads; choice of the optional runs that fit in 400 GPU-h | approved 2026-12-23, **not built**; after P8 and P9, before P10 | – |
+| P10 viewer | not started | – |
+
+**Where the code differs from this design**
+
+| Design | Code |
+|---|---|
+| Inner split by `StratifiedGroupKFold` (§5) | `StratifiedKFold` over unique patients, stratified by collection × label. Patients still never cross roles; the strata are exact (`docs/protocol.md` §1.2) |
+| α chosen "in inner CV" (§4) | chosen on one inner holdout, the threshold patients. Only the penalty of the logistic regressions uses inner cross-validation |
+| Batches draw *collections* equally (§2.3) | `balanced_group`: DUKE, ISPY2, and ISPY1+NACT together |
+| Late phase nearest 450–600 s (§2.3) | the same, but only among phases after the early one |
+| G-init, then G-HR (§8) | both read the runs G01 and G02. These use one head (`hr_pos`), one seed, and DUKE + UCSF-sagittal only |
+| G-R3: "trains stably" (§8) | five folds finished, loss finite and falling, mean AUC > 0.5 (a proposal) |
+| One multi-task R2 serves all targets (§4, §7) | today: one R2 training per main target, and the other heads are auxiliary and not evaluated. Task P7b will change this |
+| ≈ 145–260 GPU-h, up to 410 with R3 (§7) | at an estimated 2 h per 3D training, the tiers gates, primary and secondary need 166 GPU-h, plus 35–70 for segmentation and embeddings. The optional tier, which holds R3, needs about 1,196 more. The full plan does not fit the limit of 400 GPU-h (`configs/pooled/README.md`); P7b will choose |
+| Peak scratch ≈ 250 GB (§7) | the Duke DICOM alone is ≈ 350 GB (estimate) until it is deleted, and nothing deletes it automatically |
+
+**Not implemented**
+
+* the I-SPY2 treatment arm, as covariate or added to T0 (§6b ESM S6, §9);
+* the conversion of the TCGA lesion files into masks, which the TCGA test needs;
+* the evaluation of all heads of one R2 network (planned: P7b);
+* slice thickness outside Duke in Table 1;
+* running the MAMA-MIA nnU-Net itself: only its published predictions are compared.
+
+The original task list follows. File names in it are the planned ones; `docs/architecture.md` §1 has the real ones.
 
 | # | Task | Main files | Depends |
 |---|---|---|---|
@@ -205,15 +248,15 @@ renumbering. **Journals (decided 2026-12-22, user): paper A → Radiology: Artif
 instructions and checklist verified: 4 tables, 6 figures with ≤ 4 parts, **supplement ≤ 12 pages**, 35 references,
 Methods ≤ 800 words, ≤ 10 abbreviations, charts as EPS/1200 dpi TIF, images 300 dpi TIF, no PNG at revision; so
 Table 5 of paper A moves to the supplement, the ESM is page-budgeted (priority list in radiology-ai.md §6) and
-everything else goes to a public repository with source data)
+everything else goes to a public repository with source data);
+paper B → European Radiology (`docs/article/eur-radiol.md`: 5 tables, 6 figures).**
 
 **Submission order for paper A (decided 2026-12-22, user):** Radiology: AI first; if rejected, European Radiology.
 Never both at once (sole-submission rule; ICMJE/COPE duplicate submission). `paper --study pcr --journal
 radiology-ai|eur-radiol` produces both formats from the same results (limits, abstract headings, Key Points /
 summary statement, table and figure numbering, supplement budget, figure file formats), so a switch after rejection
 is a re-run, not a rewrite. If paper A ends up in European Radiology, paper B moves to another journal (e.g.
-Radiology: Imaging Cancer, Insights into Imaging, Breast Cancer Research), so one journal never holds both.; paper B → European Radiology
-(`docs/article/eur-radiol.md`: 5 tables, 6 figures).**
+Radiology: Imaging Cancer, Insights into Imaging, Breast Cancer Research), so one journal never holds both.
 
 ### Paper A: pCR
 
@@ -297,6 +340,9 @@ per stratum and true/false class, so cases are not cherry-picked).
 
 ## 7. Helios resources (estimates, not measured)
 
+**Limit: at most 400 GPU-h in total** for the whole pooled study, including segmentation, embeddings, gates and R3 (user,
+2026-12-23). The table is the original estimate; the estimate per run is in `configs/pooled/README.md`.
+
 | Item | Storage | GPU-h (GH200) |
 |---|---|---|
 | Duke full cohort DICOM → NIfTI (W0.2) | ≈ 350 GB DICOM transient, ≈ 90–130 GB NIfTI | – (CPU) |
@@ -343,6 +389,10 @@ per stratum and true/false class, so cases are not cherry-picked).
 2. ~~Primary image model?~~ **Decided 2026-12-22 (user): R2** (3D CNN, multi-task, mean of 5 seeds, safeguards
    above); R1 is the key secondary; R2-pre/R2-scratch, R2-seg and R3 are secondary. R1-juno was dropped on 2026-12-23 (user), before any pooled result.
 3. ~~TCGA held out entirely?~~ **Decided 2026-12-22 (user): yes**, never trained on or tuned on; applied once in paper B.
-4. ~~Helios budget?~~ **Approved 2026-12-22 (user):** ≈ 100–200 GPU-h, up to 350 with R3; ≈ 250 GB scratch.
+4. ~~Helios budget?~~ **Decided 2026-12-23 (user): at most 400 GPU-h in total**, including segmentation, embeddings, gates
+   and R3. This replaces the figure approved on 2026-12-22 (≈ 100–200 GPU-h, up to 350 with R3). Scratch: ≈ 250 GB
+   (approved 2026-12-22, unchanged).
 5. ~~One paper or two?~~ **Decided 2026-12-22 (user): two papers** (A pCR, B virtual biopsy) on one infrastructure; each
    has its own primary hypothesis at α = 0.05 (no Holm across papers).
+6. **One model, all targets. Decided 2026-12-23 (user): yes.** One trained multi-task R2 is evaluated on all of its heads,
+   instead of one training per target. Planned as task P7b; not built yet.

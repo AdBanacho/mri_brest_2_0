@@ -220,8 +220,8 @@ Studies without an eligible box get **no manifest row**, so the classifier's `ma
 
   Segmentation labels are not Oncotype labels, so using the same patients does not leak the outcome. Option 2 is
   still the conservative choice when the evaluation patients' masks would otherwise come from a model that saw
-  those patients' segmentations. Either way, the patients used must be listed in the manifest. Fine-tuning is
-  not implemented in this stage. The `state_dict` weights path accepts its result.
+  those patients' segmentations. Either way, the patients used must be listed in the manifest. This
+  zero-shot stage does no fine-tuning. The pooled study does (§9), and the `state_dict` weights path loads its result.
 
 ## 6. Quality checks
 
@@ -358,9 +358,10 @@ class_codes, source (manual|predicted), model_id, model_version, grid_source, tr
 prompt_source, collection, mask_origin (expert_mama_mia|expert_duke_mapped|tcga_lesion|predicted_mri_core),
 image_root, qc_flag`. Expert masks win over predictions for the same study; duplicate keys fail.
 
-Open limits: (1) the manifest mixes `source=manual` and `predicted`, but `TRAIN[mask_kind]` accepts one value, so the
-classifier needs a `mixed` choice (P4/coordinator, `fields.tsv` + `imaging/masks/policies.py`); (2) TCGA lesion masks
-enter only through `--tcga_mask_manifest` (`.les` convention unverified, TC-D-TCGA-07); (3) the Duke world-coordinate
+The manifest mixes `source=manual` and `predicted`, so the pooled runs read it with `mask_kind=mixed`.
+
+Open limits: (1) no command converts the TCGA `.les` lesion files into a mask manifest (their convention is unverified,
+TC-D-TCGA-07); (2) TCGA lesion masks enter only through `--tcga_mask_manifest`, so without one no TCGA study has a mask; (3) the Duke world-coordinate
 mapping is tested on synthetic grids only; (4) gate G-S is not evaluated yet; (5) runtimes and memory of the Slurm
 stages are estimates.
 
@@ -408,7 +409,7 @@ with `mribreast.data.mricore.load_pooled_mricore(path)`: it accepts only the id 
 duplicate studies. Scaling and imputation belong inside the training folds.
 
 Extraction uses no labels, so it may run before gate G-S has passed; the gate status is copied into the provenance file.
-Training on predicted Duke masks still has to wait for the gate.
+Training waits for the gate: `configs/pooled/guard.sh` refuses every pooled run before it.
 
 | Piece | Code | Tests |
 | --- | --- | --- |

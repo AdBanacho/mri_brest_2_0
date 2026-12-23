@@ -1,7 +1,8 @@
 # Protocol: splits, selection, thresholds, evaluation, reporting
 
-Code: `src/mribreast/protocol/` (`splits`, `thresholds`, `fusion`, `train`, `validate`, `manifests`) and
-`src/mribreast/reporting/` (`tables`, `plots`, `report`, `summarize`; metric definitions in `metrics.py`).
+Code: `src/mribreast/protocol/` (`splits`, `thresholds`, `fusion`, `train`, `validate`, `manifests`, `external`;
+pooled study: `auxiliary`, `ensemble`, `recalibration`) and `src/mribreast/reporting/` (`tables`, `plots`, `report`,
+`summarize`; metric definitions in `metrics.py`; pooled papers in `pooled*.py`).
 The protocol depends only on `contracts.BranchTrainer` / `FittedPredictor`; branches are injected by `cli.py`.
 Test doubles for every area: `tests/fakes.py` (`FakeTrainer`, `make_fake_cohort`, `make_cfg`, `make_trainers`,
 `import_legacy`).
@@ -60,7 +61,7 @@ Primary evaluation of the pooled studies (docs/research/pooled-design.md §5.1).
   same stratified function, 2 folds, `seed+k+1000`). `outer` is **rejected** (schema and `make_split_plan`): it would
   select checkpoints and tune thresholds on the held-out collection.
 * **External test**: `cohort_role=external_test` rows (TCGA) stay in the cohort (`leave_collection_out` is in
-  `pooled.SPLITS_HONOURING_COHORT_ROLE`, so `cli.build_cohort` keeps them for a later final-model application) but are
+  `pooled.SPLITS_HONOURING_COHORT_ROLE`, so `cli.build_cohort` keeps them for the final model, §1.3) but are
   never in the plan: the plan covers exactly the development rows (`validate_split_plan` checks this for every scheme
   when the frame has `cohort_role`).
 * **Plan columns**: §1 columns plus `collection, collection_group, held_out_group` (`splits.LOCO_COLUMNS`), so the
@@ -72,7 +73,8 @@ Primary evaluation of the pooled studies (docs/research/pooled-design.md §5.1).
 * **Outputs**: `fold_manifest.json::held_out_group`, `train_manifest.json::held_out_groups`,
   `evaluation_manifest.json::held_out_groups` and a `held_out_group` column in `validation_metrics.csv` (only for LOCO
   plans; other outputs unchanged). The pooled-across-folds metrics of `validate` mix collections with different
-  prevalence and are not the headline (per-held-out-collection reporting is task P6).
+  prevalence and are not the headline (`paper --study` reports each held-out collection separately:
+  docs/article/figures-and-tables.md, "Pooled papers").
 * **Collection filter** (`collection_filter`, csv of `DUKE|ISPY2|UCSF_SAGITTAL`, empty = all; pooled only): applied in
   `cli.build_cohort` before splitting (`pooled.filter_collection_groups`, audit reason `collection_filter`). With
   `per_run` it gives internal patient-grouped CV within those groups (gates G-init/G-HR: `DUKE,UCSF_SAGITTAL`;
