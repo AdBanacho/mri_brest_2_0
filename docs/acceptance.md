@@ -492,7 +492,7 @@ Open limits:
   saturate (`early_clipped_fraction` in the audit). Confirm this choice before the analysis plan is fixed.
 * TCGA studies get no features until their lesion masks are supplied (`TCGA_MASK_MANIFEST`).
 * Nothing here stops training on predicted Duke masks before gate G-S passes.
-* R1-juno is not implemented. Its licence and its cohort overlap must be checked first.
+* R1-juno is not implemented. It was dropped from the plan on 2026-12-23.
 
 ## 4t. Pooled training and models, P5a (executed 2026-12-23, local PC, CPU, synthetic data only)
 
@@ -562,8 +562,9 @@ Verified:
 Open limits:
 
 * Not verified: real data, real checkpoints, Helios, and the real Duke workbook's acquisition columns.
-* Pending even with all runs: R1-juno, the I-SPY2 treatment arm in the baseline, slice thickness outside Duke,
-  training hardware, and the nnU-Net rows of ESM S4. While Juno is missing, every q value is marked provisional.
+* Pending even with all runs: the I-SPY2 treatment arm in the baseline, slice thickness outside Duke,
+  training hardware, and the nnU-Net rows of ESM S4. Every q value is marked provisional while any pre-specified test is
+  pending. (R1-juno was one of them until it was dropped from the plan on 2026-12-23.)
 * By hand: Table 5, graphical abstract, final case choice, and checklist page numbers.
 * `private/case_key_DO_NOT_PUBLISH.csv` maps case codes to patient ids. It is git-ignored and must not be submitted.
 

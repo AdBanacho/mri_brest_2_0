@@ -127,7 +127,6 @@ generalised from the current Duke-only `mricore-embed` (box ROI) to mask ROI for
 | RAD+T0 | `α·p_RAD + (1−α)·p_T0` | | pooled | radiomics fused with receptors (A) |
 | AGE | penalised LR on age only | per target | pooled | **clinical baseline for B** (receptors are the targets, so age is the only clinical variable common to all collections) |
 | AGE+R2 | `α·p_R2 + (1−α)·p_AGE` | | pooled | does the image add to age? (B) |
-| R1-juno | frozen Juno 3D breast-MRI encoder (NKI-AI, preprint 2026) ROI features + penalised LR | per target | pooled | breast-specific 3D foundation model; only if its licence allows research use and its pretraining data exclude our cohorts |
 | R3 | MRI-CORE encoder fine-tuned with adapters (2.5D: lesion slices, attention pooling) | multi-task heads | pooled | does fine-tuning the foundation model help over frozen? (GPU-heavy; gate G-R3) |
 | R1-single | R1 trained on one collection only | per target | ISPY2 only, Duke only | **does pooling help?** |
 | F | late fusion `p = α·p_R2 + (1−α)·p_T0`, α chosen in inner CV | | pooled | fused model (A) |
@@ -144,7 +143,7 @@ of 5 seeds, so no seed is picked. Balanced sampling across collections; time-bas
 |---|---|---|---|
 | MRI-CORE (`mri_foundation`) | 2D ViT-B, DINOv2 on MRI, plus SAM decoder | already integrated (embeddings, segmentation) | R1, R3, segmentation |
 | MedicalNet (Tencent) | 3D ResNet10–200 pretrained on 23 CT/MRI segmentation datasets, MIT licence | matches our `resnet10`/`resnet18` (MONAI); weights on Hugging Face | candidate R2 initialisation (G-init) |
-| Juno (NKI-AI, arXiv 2612.29117, Dec 2026) | 3D ViT-B, DINOv2-style on 27,732 breast MRI exams (NKI, Radboudumc) | breast-specific and 3D; authors report frozen features weak for lesion/subtype classification; licence and possible Duke/I-SPY overlap unverified | R1-juno, secondary, after licence + overlap check |
+| Juno (NKI-AI, [arXiv 2612.29117](https://arxiv.org/abs/2612.29117), Dec 2026) | 3D ViT-B, DINOv2-style, pretrained on 27,732 breast MRI exams (11,260 patients) from NKI | breast-specific and 3D. Checked 2026-12-23: weights CC BY-NC 4.0 ([3D-B model card](https://huggingface.co/NKI-AI/juno-b-3d)); no public cohort is named as pretraining data; the authors already evaluated it on MAMA-MIA and Duke, with HER2/HR/TN/grade AUCs of about 0.45–0.59 across all compared encoders (from a summary of the paper: check its tables before citing) | **not used** (decided 2026-12-23, user): cite the published result in the discussion |
 | Pillar-0 (general 3D medical FM; used for longitudinal I-SPY2 pCR, arXiv 2608.09991) | 3D, 155k scans | that work needs serial scans; licence unchecked | not used |
 | 2D natural-image or CT-only FMs (DINOv2, SwinUNETR-CT) | | no MRI / no 3D benefit over MRI-CORE | not used |
 
@@ -231,7 +230,7 @@ Radiology: Imaging Cancer, Insights into Imaging, Breast Cancer Research), so on
 | **Table 3** | Pre-specified primary comparison (fused vs receptor baseline on ISPY2, paired DeLong), then secondary comparisons with BH *q* | analysis plan §2, §4 |
 | **Table 4** | Within HR×HER2 strata: n, pCR rate, AUC of receptor-free image model and fused model per held-out collection | subtype confounding |
 | **Table 5** | Comparison with prior baseline-MRI pCR studies, marked internal vs cross-site (by hand, `lit-pcr-neoadjuvant.md`) | discussion |
-| ESM S1 | All models (R1, R1-mt, R2 variants, R2-seg, **R2-2D**, R3, R1-juno, **RAD, RAD+T0**, single-collection training) vs R2, ΔAUC, FDR | secondary analyses |
+| ESM S1 | All models (R1, R1-mt, R2 variants, R2-seg, **R2-2D**, R3, **RAD, RAD+T0**, single-collection training) vs R2, ΔAUC, FDR | secondary analyses |
 | ESM S2 | Does pooling help? AUC of single-collection vs pooled training on each held-out collection (figure + table) | secondary |
 | ESM S3 | Data partitions: per LOCO fold and role (fit, calibration, selection, threshold, held-out) the n and events | CLAIM partitions |
 | ESM S4 | Segmentation: Dice per held-out collection (MRI-CORE zero-shot, fine-tuned, nnU-Net), by lesion size; QC counts | CLAIM ground truth / annotation |
@@ -342,7 +341,7 @@ per stratum and true/false class, so cases are not cherry-picked).
 
 1. ~~Primary endpoints: TN (B) and pCR ypT0/is (A), as proposed?~~ **Decided 2026-12-22 (user): yes** — `tn_hr` for B, `pcr_pooled` (ypT0/is ypN0) for A.
 2. ~~Primary image model?~~ **Decided 2026-12-22 (user): R2** (3D CNN, multi-task, mean of 5 seeds, safeguards
-   above); R1 is the key secondary; R2-pre/R2-scratch, R2-seg, R3 and R1-juno are secondary.
+   above); R1 is the key secondary; R2-pre/R2-scratch, R2-seg and R3 are secondary. R1-juno was dropped on 2026-12-23 (user), before any pooled result.
 3. ~~TCGA held out entirely?~~ **Decided 2026-12-22 (user): yes**, never trained on or tuned on; applied once in paper B.
 4. ~~Helios budget?~~ **Approved 2026-12-22 (user):** ≈ 100–200 GPU-h, up to 350 with R3; ≈ 250 GB scratch.
 5. ~~One paper or two?~~ **Decided 2026-12-22 (user): two papers** (A pCR, B virtual biopsy) on one infrastructure; each

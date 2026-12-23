@@ -72,8 +72,8 @@ Both:
 1. **Does pooling help?** R1 trained on the training collections vs R1 trained on a single collection (ISPY2-only
    applied to DUKE; Duke-only applied to ISPY2).
 2. **Model comparisons (each vs R2, paired DeLong):** R1 (frozen MRI-CORE features + LR; key secondary), R1-mt,
-   the R2 initialisation not chosen by G-init, R2-seg (auxiliary segmentation head), R3 (fine-tuned MRI-CORE) and
-   R1-juno (frozen Juno features, only if its licence and pretraining data allow), **R2-2D** (same network in 2D on the
+   the R2 initialisation not chosen by G-init, R2-seg (auxiliary segmentation head), R3 (fine-tuned MRI-CORE),
+   **R2-2D** (same network in 2D on the
    largest-area mask slice and its neighbours: does 3D help?) and **RAD** (pooled PyRadiomics features from the lesion
    mask, one fixed parameter file, penalised LR: deep learning vs radiomics). For A also **RAD+T0** vs T0.
 3. **Lesion location:** Duke with box crops instead of masks.
