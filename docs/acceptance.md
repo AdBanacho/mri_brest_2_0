@@ -706,6 +706,9 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
   only (`test_mask_cache_threads.py`, `test_pooled_warmup.py`, `test_pooled_campaign.sh`). Planned total 381.9 GPU-h.
 * `test_mricore_memory.py::test_item_table_memory_does_not_grow_with_cohort[mask_channel-mask_all]` fails when the whole file
   runs on the login node, also before these changes, and passes alone; cause not examined.
+* Native slices/crops cached for 2D, `roi_crop` and `dual_stream` (`imaging/native_cache.py`): bit-identical to the uncached
+  path in unit tests and on one real Duke study (2D, 2 phases). Not run on the cluster: C03 epoch time and disk use
+  (estimate ~24 GB, ~16,000 files for the campaign) are to be measured.
 * Limits: starting `segment_mri_core.slurm` or `pooled_features.slurm` by hand skips the completeness check; study runs
   never do. The login node allows 2 CPUs and 6 GB per user, so the full Python suite was not run there in one go.
 * Open: no real batch was downloaded, converted or deleted, and no job ran on an x86_64 CPU node.
