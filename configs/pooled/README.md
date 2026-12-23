@@ -154,6 +154,8 @@ It varies initialisation, sampling and augmentation but not the inner split, so 
 ## MedicalNet weights
 
 `MEDICALNET_WEIGHTS`, default `$SCRATCH/weights/medicalnet/resnet_18_23dataset.pth`. Source: Tencent MedicalNet,
-`https://huggingface.co/TencentMedicalNet/MedicalNet-Resnet18`, file `resnet_18_23dataset.pth`; licence MIT according to
-the design document (check it on the page when you download). Copy it there yourself: no job or test downloads it. Without
+`https://huggingface.co/TencentMedicalNet/MedicalNet-Resnet18`, file `resnet_18_23dataset.pth`; the page states the MIT
+licence and credits a volunteer for the upload (the original is a zip linked from `https://github.com/Tencent/MedicalNet`; not
+compared). Downloaded 2026-12-23 at revision `47a2b8bf9d562a8e3d8630d33470780e90f06857`, 131,992,196 bytes, SHA-256
+`61224f9317fcce873366deb3703183e92cc47325b726b69691b33536244e10f4`. No job or test downloads it. Without
 the file G02 waits, and with it everything after G-init.

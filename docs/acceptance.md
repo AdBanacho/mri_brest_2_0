@@ -709,6 +709,8 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
 * Native slices/crops cached for 2D, `roi_crop` and `dual_stream` (`imaging/native_cache.py`): bit-identical to the uncached
   path in unit tests and on one real Duke study (2D, 2 phases). Not run on the cluster: C03 epoch time and disk use
   (estimate ~24 GB, ~16,000 files for the campaign) are to be measured.
+* MedicalNet ResNet18 weights (source and SHA-256: `configs/pooled/README.md`): `load_medicalnet` filled all 102 tensors, none
+  unused, and a random 4-channel 96³ volume gives finite outputs. CPU only; no training.
 * Limits: starting `segment_mri_core.slurm` or `pooled_features.slurm` by hand skips the completeness check; study runs
   never do. The full Python suite (unit, parity, review, e2e)
   ran on the login node in chunks (2 CPUs, 6 GB per user), CPU only: 1,321 passed, 69 skipped, 10 not passing (8 from
