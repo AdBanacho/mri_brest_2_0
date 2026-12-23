@@ -121,7 +121,8 @@ whitelist (`--qos --constraint --reservation --nice --mail-type --mail-user`,
 `feature_model=mlp`, `mri_model` without the image branch) fail when inert in
 every row and warn when inert in some. **Python is authoritative**: on the
 compute node `schema.resolve` re-validates everything and the task fails within
-seconds of starting; the login node never runs Python.
+seconds of starting; the controller never runs Python on the login node (the `prepare_*.slurm`
+fetch/download stages do, in their own venv).
 
 **Paths.** Relative `PATHS` resolve against the configuration file's directory.
 The 12 legacy keys are required; `density_file`, `allowed_predictors_file`,
@@ -388,7 +389,10 @@ DATASET=duke STAGE=check CHECK_ARGS="--audit_only --download_root <dicom dir> --
   AFTER` (`SELECTION`: another selection file for select/check/download, e.g. the Duke full cohort; `AFTER`: Slurm
   dependency of the first submitted stage). Venv
   `$VENV_ROOT/<arch>/prepare-external-v1` (pandas, openpyxl, xlrd, pydicom, nibabel, filelock, scipy,
-  scikit-learn, synapseclient; ML-bundle NumPy/Torch as constraints), built once under `flock`.
+  scikit-learn, synapseclient), built once under `flock`.
+* **Module:** chosen by architecture unless `MODULES` is set. On GH200 nodes (aarch64) `ML-bundle`, whose NumPy/Torch
+  are pip constraints. On the x86_64 login node `Python/3.11.5`, because `ML-bundle` does not load there; that module
+  has no NumPy, so pip installs it into the venv. The same holds for the other `prepare_*.slurm` scripts.
 * **Account/partition:** optional `ACCOUNT`/`PARTITION`; empty = Slurm's default. Only the GH200 grant is
   verified and these jobs need no GPU, so pass the CPU grant Helios accepts.
 * **Internet:** `fetch` runs on the login node. Outbound HTTPS from compute nodes is unverified; if the download

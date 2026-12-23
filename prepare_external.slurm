@@ -51,7 +51,9 @@ ACCOUNT=${ACCOUNT:-}
 PARTITION=${PARTITION:-}
 LOG_DIR=${LOG_DIR:-$SCRATCH/slurm}
 VENV_ROOT=${VENV_ROOT:-$SCRATCH/.venvs}
-MODULES=${MODULES-ML-bundle}
+# ML-bundle exists only for aarch64 (GH200 nodes). The x86_64 login node, where fetch/download run, gets plain Python.
+if [[ "$(uname -m)" == x86_64 ]]; then DEFAULT_MODULE=Python/3.11.5; else DEFAULT_MODULE=ML-bundle; fi
+MODULES=${MODULES-$DEFAULT_MODULE}
 REORIENT_TO=${REORIENT_TO-LPS}   # cohort stage: lossless reorientation to the Duke axis codes; empty = skip
 BASE_PYTHON=${BASE_PYTHON:-python3}
 DOWNLOAD_TASKS=${DOWNLOAD_TASKS:-8}
@@ -102,7 +104,8 @@ python_env() {
   fi
   if [[ ! -f "$ENV_DIR/.ready" ]]; then
     "$BASE_PYTHON" -m venv --system-site-packages --clear "$ENV_DIR"
-    "$BASE_PYTHON" -m pip show numpy torch | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
+    # Plain x86_64 Python has neither package (pip show exits 1): no constraints, pip installs numpy itself.
+    { "$BASE_PYTHON" -m pip show numpy torch || [[ "$(uname -m)" == x86_64 ]]; } | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
     PIP_CONFIG_FILE=/dev/null PIP_USER=false PIP_NO_CACHE_DIR=1 "$ENV_DIR/bin/python" -m pip install --constraint "$ENV_DIR/constraints.txt" \
       'pandas>=2.0,<2.3' 'openpyxl>=3.1' 'xlrd>=2.0' 'pydicom>=2.4' 'nibabel>=5.0' 'filelock>=3.12' \
       'scipy>=1.10' 'scikit-learn>=1.3,<1.8' 'synapseclient>=4.4'

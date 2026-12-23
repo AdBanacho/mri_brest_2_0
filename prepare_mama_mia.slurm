@@ -58,7 +58,9 @@ IMAGE_ROOT=${IMAGE_ROOT:-data/duke/nifti}
 BOXES=${BOXES:-data/duke/Annotation_Boxes.xlsx}
 METADATA=${METADATA:-data/duke/Duke-Breast-Cancer-MRI_v2_20220609-nbia-digest.xlsx}
 PYTHON_BIN=${PYTHON_BIN:-python3}
-MODULE_NAME=${MODULE_NAME:-ML-bundle}
+# ML-bundle exists only for aarch64 (GH200 nodes). The x86_64 login node, where fetch/download run, gets plain Python.
+if [[ "$(uname -m)" == x86_64 ]]; then DEFAULT_MODULE=Python/3.11.5; else DEFAULT_MODULE=ML-bundle; fi
+MODULE_NAME=${MODULE_NAME:-$DEFAULT_MODULE}
 POOLED_ROOT=${POOLED_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/pooled}
 TCGA_ROOT=${TCGA_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/external/tcga_breast}
 PHASE_SOURCES=${PHASE_SOURCES:-mama_mia tcga_breast duke}
@@ -97,7 +99,8 @@ exec {LOCK_FD}>"$ENV_DIR.lock"
 if command -v flock >/dev/null 2>&1; then flock -x "$LOCK_FD"; fi   # always present on Helios
 if [[ ! -f "$ENV_DIR/.ready" ]]; then
   "$PYTHON_BIN" -m venv --system-site-packages --clear "$ENV_DIR"
-  "$PYTHON_BIN" -m pip show numpy torch | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
+  # Plain x86_64 Python has neither package (pip show exits 1): no constraints, pip installs numpy itself.
+  { "$PYTHON_BIN" -m pip show numpy torch || [[ "$(uname -m)" == x86_64 ]]; } | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
   PIP_CONFIG_FILE=/dev/null PIP_USER=false PIP_NO_CACHE_DIR=1 "$ENV_DIR/bin/python" -m pip install --constraint "$ENV_DIR/constraints.txt" \
     'pandas>=2.0,<2.3' 'nibabel>=5.0' 'openpyxl>=3.1' 'filelock>=3.12' 'synapseclient>=4.4'
   touch "$ENV_DIR/.ready"

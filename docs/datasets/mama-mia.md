@@ -266,7 +266,7 @@ sbatch -A <cpu-account> -p <cpu-partition> --export=ALL,STAGE=convert prepare_ma
 
 Overridable: `STAGE OUT_ROOT COLLECTIONS PARTS LIMIT AXCODES TOKEN_ENV IMAGE_ROOT BOXES METADATA VENV_ROOT
 PYTHON_BIN MODULE_NAME`. The venv is `$VENV_ROOT/<arch>/mama-mia-v1` (pandas, nibabel, openpyxl, filelock and synapseclient
-under the module's numpy/torch constraints), built once under `flock`. Compute-node internet access is **unverified**, so run
+under the module's numpy/torch constraints on GH200; plain `Python/3.11.5` on the x86_64 login node), built once under `flock`. Compute-node internet access is **unverified**, so run
 the fetch stage on a login node. Without credentials the box check can be rerun anywhere with
 `mama-mia-fetch --source medvision-plan` or `--source lite-masks --collections DUKE` (masks only), then
 `mama-mia-box-check --medvision_plan …` / `--masks_root …`.

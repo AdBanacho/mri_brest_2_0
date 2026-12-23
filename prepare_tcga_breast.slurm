@@ -33,7 +33,7 @@
 #SBATCH --error=/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/slurm/tcga_breast-%A_%a.err
 set -euo pipefail
 
-SCRATCH=${SCRATCH:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0}
+SCRATCH=/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0   # fixed, as in the other scripts: Helios itself exports $SCRATCH (the user root)
 if [[ -n "${SLURM_JOB_ID:-}" && -n "${SLURM_SUBMIT_DIR:-}" ]]; then ROOT=$SLURM_SUBMIT_DIR; else ROOT=$(cd "$(dirname "$0")" && pwd); fi
 cd "$ROOT"
 STAGE=${1:-${STAGE:-submit}}
@@ -42,7 +42,9 @@ RAW_DIR=${RAW_DIR:-data/external/tcga_breast_radiogenomics/raw}
 GDC_PATIENT=${GDC_PATIENT:-data/external/tcga_breast_radiogenomics/gdc/nationwidechildrens.org_clinical_patient_brca.txt}
 LOG_DIR=${LOG_DIR:-$SCRATCH/slurm}
 VENV_ROOT=${VENV_ROOT:-$SCRATCH/.venvs}
-MODULES=${MODULES-ML-bundle}
+# ML-bundle exists only for aarch64 (GH200 nodes). The x86_64 login node, where fetch/download run, gets plain Python.
+if [[ "$(uname -m)" == x86_64 ]]; then DEFAULT_MODULE=Python/3.11.5; else DEFAULT_MODULE=ML-bundle; fi
+MODULES=${MODULES-$DEFAULT_MODULE}
 BASE_PYTHON=${BASE_PYTHON:-python3}
 LIMIT=${LIMIT:-0}
 FULL_COLLECTION=${FULL_COLLECTION:-0}
@@ -97,7 +99,8 @@ exec {LOCK_FD}>"$ENV_DIR.lock"
 if command -v flock >/dev/null 2>&1; then flock -x "$LOCK_FD"; fi
 if [[ ! -f "$ENV_DIR/.ready" ]]; then
   "$BASE_PYTHON" -m venv --system-site-packages --clear "$ENV_DIR"
-  "$BASE_PYTHON" -m pip show numpy torch | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
+  # Plain x86_64 Python has neither package (pip show exits 1): no constraints, pip installs numpy itself.
+  { "$BASE_PYTHON" -m pip show numpy torch || [[ "$(uname -m)" == x86_64 ]]; } | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
   PIP_CONFIG_FILE=/dev/null PIP_USER=false PIP_NO_CACHE_DIR=1 "$ENV_DIR/bin/python" -m pip install --constraint "$ENV_DIR/constraints.txt" \
     'pandas>=2.0,<2.3' 'openpyxl>=3.1' 'xlrd>=2.0' 'pydicom>=2.4' 'nibabel>=5.0'
   touch "$ENV_DIR/.ready"

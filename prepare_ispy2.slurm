@@ -44,7 +44,9 @@ CONVERT_TASKS=${CONVERT_TASKS:-16}
 MAX_GB_PER_TASK=${MAX_GB_PER_TASK:-200}
 PILOT_SIZE=${PILOT_SIZE:-100}
 VENV_ROOT=${VENV_ROOT:-$SCRATCH/.venvs}
-MODULES=${MODULES:-ML-bundle}
+# ML-bundle exists only for aarch64 (GH200 nodes). The x86_64 login node, where fetch/download run, gets plain Python.
+if [[ "$(uname -m)" == x86_64 ]]; then DEFAULT_MODULE=Python/3.11.5; else DEFAULT_MODULE=ML-bundle; fi
+MODULES=${MODULES:-$DEFAULT_MODULE}
 BASE_PYTHON=${BASE_PYTHON:-python3}
 NBIA=${NBIA:-https://services.cancerimagingarchive.net/nbia-api/services/v1}
 TCIA_FILES=${TCIA_FILES:-https://www.cancerimagingarchive.net/wp-content/uploads}
@@ -127,7 +129,8 @@ python_env() {
   fi
   if [[ ! -f "$ENV_DIR/.ready" ]]; then
     "$BASE_PYTHON" -m venv --system-site-packages --clear "$ENV_DIR"
-    "$BASE_PYTHON" -m pip show numpy torch | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
+    # Plain x86_64 Python has neither package (pip show exits 1): no constraints, pip installs numpy itself.
+    { "$BASE_PYTHON" -m pip show numpy torch || [[ "$(uname -m)" == x86_64 ]]; } | awk '$1 == "Name:" {n = tolower($2)} $1 == "Version:" {print n "==" $2}' > "$ENV_DIR/constraints.txt"
     PIP_CONFIG_FILE=/dev/null PIP_USER=false PIP_NO_CACHE_DIR=1 "$ENV_DIR/bin/python" -m pip install --constraint "$ENV_DIR/constraints.txt" \
       'pandas>=2.0,<2.3' 'nibabel>=5.0' 'pydicom>=2.4' 'openpyxl>=3.1'
     touch "$ENV_DIR/.ready"
