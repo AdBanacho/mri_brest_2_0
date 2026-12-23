@@ -55,10 +55,34 @@ damaged or old-schema entry is rebuilt from the read-only sources; other read er
 `PermissionError`) are raised, never rebuilt. Disk: 16.8 MB per phase at 256x256x64, i.e. ~84 MB per
 5-phase study (~22 GB for 257 studies, ~170 GB for 2000).
 
-**Only the target grid is cached.** Native-grid volumes (2D slicing, `roi_crop` / `dual_stream`
-crops) are z-scored from the source on every load: a native float32 entry is ~2x the int16 source
-(~180 MB per Duke phase, ~1.8 TB for 2000 studies) and reading it (3.6 s) was slower than recomputing
-(2.0 s per 512x512x170 phase). Schema-1 `.nii.gz` entries are ignored and can be deleted.
+**Whole native volumes are never cached**: a native float32 entry is ~2x the int16 source (~180 MB per
+Duke phase, ~1.8 TB for 2000 studies) and reading it (3.6 s) was slower than recomputing (2.0 s per
+512x512x170 phase). Schema-1 `.nii.gz` entries are ignored and can be deleted.
+
+**Native slices and crops are cached** (`imaging/native_cache.py`, since 2026-12-23), because an item uses only
+that small region and used to decode every phase (and the mask) of the study in every epoch. An entry is the
+region after z-score / subtraction, before any resize or augmentation, so the network input is bit-identical to
+the uncached path (`tests/unit/test_imaging_native_cache.py`). It lives in `prepared_root`, or in
+`subtraction_root` for subtraction modes; without that root nothing is cached.
+
+| Kind | One entry per | Key besides sources, channels, subtraction, normalisation, rule `native-v1` |
+| --- | --- | --- |
+| `native_slice` | (study, slice), `[C, H, W]` | slice axis and index, mask identity |
+| `native_crop`, annotation box (`box_mode=roi_crop`, `dual_stream` local) | (study, crop), `[C, *crop]` | crop start/end voxels (= box, convention and margin) |
+| `native_crop`, 3D `mask_mode=roi_crop` | (study, crop) | mask identity, ROI classes, `roi_margin` |
+
+* With a mask, the entry has one more plane with the mask class codes, and a hit decodes neither images nor the mask.
+  Mask identity = provider fingerprint (sha256 of the mask file) + mask geometry + class codes, resolved when the item
+  table is built (every fold). A mask without fingerprint is not cached. Output sizes, model and mask mode are not in
+  the key: C02 reuses the slices of C03, and `roi_crop` / `dual_stream` with one margin share their crops.
+* The first miss of a 2D study decodes it once and stores all its slices of the item table.
+* Entries are built with one torch thread, as DataLoader workers run: the float32 mean of a volume depends on the
+  thread count in its last bits.
+* Still uncached: the `dual_stream` fallback without a box (`box_missing_policy=full_image`: the whole native volume),
+  and mask decoding in the 3D `mask_channel` / `foreground_only` modes.
+* Size (estimate from NIfTI headers and the v1 MRI-CORE masks, 257 Duke studies, 4 phases; 3 files per entry): C03
+  4,663 slices, ~22 GB, ~14,000 files; C02 adds nothing; C01 ~1 GB, 771 files; box crops ~0.4 GB, 771 files per
+  subtraction mode and margin. The pooled study (`dce4`, section 9c) does not use these entries.
 
 Concurrency: readers take a shared lock (`fcntl.flock` / Windows `LockFileEx`; fallback
 `filelock.FileLock`, exclusive). A miss or corrupt entry takes the exclusive lock, re-checks, removes
@@ -70,7 +94,10 @@ becomes a no-op with one warning. Either way readers only see complete entries; 
 built twice. Augmentations are never cached.
 
 `python -m mribreast prepare` (`run_experiment.sh --prepare`) warms the cache once for the whole
-cohort (`ImageBranch.warm_cache`, `num_workers` threads), so training tasks only read it. The pooled crops have the
+cohort (`ImageBranch.warm_cache`, `num_workers` threads), so training tasks only read it. For 2D, `roi_crop` and
+`dual_stream` configurations it also stores the native slices/crops (`num_workers` processes, one study each); a run
+that was not warmed builds them in its first epoch.
+The pooled crops have the
 same step (`MultiTaskImageBranch.warm_cache`), which `configs/pooled/submit.sh` queues before the trainings. Its threads
 share the mask provider: `MaskArrayCache` is locked, decodes files outside the lock and each file once at a time, and holds
 at most `cache_size` masks plus one per loading thread.
@@ -82,7 +109,7 @@ is used. Per item, channels are prepared one at a time into one preallocated arr
 (`box_mode=roi_crop|dual_stream`, 3D `mask_mode=roi_crop`) load the native grid one phase at a time
 and keep only the crop, so peak memory is one native phase plus the crop (it was all phases twice, ~1.8 GB
 per worker for a 5-phase Duke study). `roi_crop` with a box no longer reads the target volume. The 3D
-dataset keeps no study memo (the 2D one keeps one study for consecutive slices). Item tables keep
+dataset keeps no study memo (the 2D one keeps one study for consecutive slices, only when slices are not cached). Item tables keep
 mask decisions for audits without their voxel arrays (`datasets.audit_copy`), so RAM no longer grows
 with the cohort (before: one int64 native mask per study, ~0.3 GB each). Estimate for the 3D baseline
 (5 x 256x256x64, batch 4, 4 workers, prefetch 2): batch 335 MB; in-flight batches ~2.7 GB; workers
@@ -263,8 +290,8 @@ side, joint crop then joint resize), `mask_channel` (binary ROI appended), and
 ROI geometry is always computed on the **native mask grid** (2D and 3D):
 
 * `roi_crop`: bbox on the native grid; image and mask are cropped at native
-  resolution and then resized to the target (3D uses an uncached native
-  volume, loaded only inside the ROI bbox, i.e. phases z-scored / differences built on the original grid, then
+  resolution and then resized to the target (3D uses the native
+  volume, cached as a crop (section 3) and loaded only inside the ROI bbox, i.e. phases z-scored / differences built on the original grid, then
   crop+resize; cannot be combined with `use_annotation_boxes`).
 * `mask_channel` / `foreground_only`: the binary ROI is resampled to the target
   grid with the image's own interpolation (bilinear/trilinear, `align_corners=False`)

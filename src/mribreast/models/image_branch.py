@@ -35,7 +35,7 @@ from mribreast.contracts import SERIES_UIDS, STUDY_ID, FoldData, MaskProvider
 from mribreast.imaging.annotations import annotation_coverage, load_annotation_boxes
 from mribreast.imaging.boxes import box_audit_frame, coverage_counts
 from mribreast.imaging.cache import CACHE_SCHEMA_VERSION
-from mribreast.imaging.datasets import (ImageDataset, ItemBuilder, ItemTable, aggregate_study_probs,
+from mribreast.imaging.datasets import (ImageDataset, ItemBuilder, ItemTable, NativeWarmup, aggregate_study_probs,
                                         expected_channels, load_manifest_for)
 from mribreast.imaging.masks.policies import audit_frame, summarize_mask_audit
 from mribreast.imaging.geometry import parse_series_uids
@@ -217,10 +217,43 @@ class ImageBranch:
         """Build every missing ``[*target_size]`` cache entry of ``frame`` once (``prepare`` stage).
 
         Entries are content-keyed and shared by every run/config with the same preparation (target size,
-        subtraction, normalisation), whatever its model, box/mask mode or margins. Native-grid volumes
-        (2D slicing, ``roi_crop`` / ``dual_stream`` crops) are not cached (see ``StudyVolumeLoader``), so
-        2D settings have nothing to warm. One channel per thread is held in memory at a time.
+        subtraction, normalisation), whatever its model, box/mask mode or margins. Settings that read the
+        native grid (2D slices, ``roi_crop`` / ``dual_stream`` crops) also get their slices/crops stored
+        (``native_entries_built``, see :mod:`mribreast.imaging.native_cache`). One channel per thread is held
+        in memory at a time.
         """
+        s = self.settings
+        workers = max(1, int(threads if threads is not None else self.cfg.get("num_workers", 0) or 1))
+        return {**self._warm_target(frame, workers), **self._warm_native(frame, workers)}
+
+    def _warm_native(self, frame: pd.DataFrame, workers: int) -> dict[str, int]:
+        """Native slices/crops of every item of ``frame`` (per mask fold), one study per worker process at a time."""
+        s = self.settings
+        root = s.prepared_root if s.subtraction_mode == "none" else s.subtraction_root
+        if s.image_source != "nifti" or not root or not len(frame) or not (
+                s.image_dim == "2d" or s.mask_mode == "roi_crop" or s.box_mode in ("roi_crop", "dual_stream")):
+            return {}
+        frame = frame.reset_index(drop=True)
+        describe = self.mask_provider.describe() if self.mask_provider is not None else {}
+        folds: list[int | None] = [int(f) for f in describe.get("folds", []) or []] or [None]
+        built, errors = 0, []
+        for fold in folds:
+            # policy "error" excludes the study here; training reports it
+            table = ItemBuilder(s, self.mask_provider, None, raise_errors=False,
+                                annotation_boxes=self._input_boxes()).build(frame, fold)
+            if not len(table.items):
+                continue
+            dataset = ImageDataset(table.items, s, channels=expected_channels(s), provider=self.mask_provider, fold=fold)
+            for count, error in DataLoader(NativeWarmup(dataset), batch_size=None, num_workers=workers):
+                built += int(count)
+                if error:
+                    errors.append(error)
+        print(f"prepare: native slices/crops ready for {len(frame)} studies, {built} entries built")
+        if errors:
+            raise RuntimeError(f"native cache warm-up failed for {len(errors)} studies, e.g. {errors[:3]}")
+        return {"native_entries_built": built}
+
+    def _warm_target(self, frame: pd.DataFrame, workers: int) -> dict[str, int]:
         s = self.settings
         summary = {"studies": 0, "entries_built": 0, "failed": 0}
         if s.image_source != "nifti" or s.image_dim != "3d" or not (s.prepared_root or s.subtraction_root):
@@ -230,7 +263,6 @@ class ImageBranch:
                                    subtraction_root=s.subtraction_root or None)
         studies = [(str(getattr(row, STUDY_ID)), parse_series_uids(getattr(row, SERIES_UIDS)))
                    for row in frame.itertuples(index=False)]
-        workers = max(1, int(threads if threads is not None else self.cfg.get("num_workers", 0) or 1))
         errors: list[str] = []
 
         def warm(study: tuple[str, list[str]]) -> int:

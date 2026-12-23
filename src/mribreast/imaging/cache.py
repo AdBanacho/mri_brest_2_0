@@ -195,6 +195,16 @@ class VolumeCache:
                 raise RuntimeError(f"cannot read MRI cache {path}") from error
             return None, error
 
+    def get(self, kind: str, payload: Mapping[str, Any]) -> CacheResult | None:
+        """The entry if it is there and readable, else ``None`` (:meth:`get_or_build` then repairs it)."""
+        key = cache_key(payload)
+        path = self.entry_path(kind, key)
+        if not path.exists():
+            return None
+        with ReadWriteFileLock(path.with_name(f"{key}.lock")).shared():
+            loaded, _ = self._try_load(path)
+        return None if loaded is None else CacheResult(loaded[0], loaded[1], key, path, False)
+
     def get_or_build(self, kind: str, payload: Mapping[str, Any],
                      build: Callable[[], tuple[np.ndarray, np.ndarray]], *, source: str = "") -> CacheResult:
         key = cache_key(payload)

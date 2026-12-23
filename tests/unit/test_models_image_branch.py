@@ -184,7 +184,7 @@ def test_probabilities_are_float64_and_do_not_saturate(synthetic):
 
 
 def test_warm_cache_builds_each_entry_once_and_training_reuses_it(synthetic, tmp_path):
-    """prepare stage: the [*target_size] entries are built once and shared (the 2D path has nothing to warm)."""
+    """prepare stage: the [*target_size] entries are built once and shared (the 2D path uses native slices)."""
     root, studies, _, _ = synthetic
     prepared = tmp_path / "prep"
     cfg = _cfg(root, prepared_root=str(prepared), num_workers=2)

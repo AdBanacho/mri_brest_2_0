@@ -258,8 +258,9 @@ subtraction_mode, normalisation, resize backend}`. Fingerprint of a `.nii.gz` so
 and last 64 KiB (the gzip trailer carries the CRC32 of the whole stream), without mtime, so copying or restoring
 scratch keeps the cache valid; uncompressed sources also use mtime. Settings that do not change the array
 (`image_root`, `box_mode`, margins, model, `phase_count`) are not in the key: all configurations share one entry
-per series and target size. Only target-grid volumes are cached; native-grid volumes (box/mask crops) are
-recomputed per item, one phase at a time, keeping only the crop (cheaper than caching them). Entries are
+per series and target size. Whole native-grid volumes are never cached; the native slice (2D) or box/mask crop an
+item uses is (kinds `native_slice`, `native_crop`; the key adds the region, mask identity, channels and a rule
+version; docs/imaging.md section 3). Entries are
 uncompressed `.npz` (schema 2; the v1 `.nii.gz` entries are ignored and can be deleted), fsynced, written to a temp
 file on the same filesystem and published with `os.replace` under a shared/exclusive file lock; where `flock` is
 unsupported (some Lustre/NFS mounts) the build runs unlocked with one warning, publication stays atomic. Temp

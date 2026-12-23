@@ -42,6 +42,7 @@ class StudyVolumeLoader:
     (after their z-score). Native-grid volumes are NOT cached by default (``cache_native``):
     a native float32 entry is ~2x the int16 source (~180 MB per Duke phase, ~1.8 TB for 2000
     studies x 5 phases) and reading it was slower than recomputing the z-score from the source.
+    The slice or crop an item uses is cached instead (:mod:`.native_cache`).
 
     Memory: channels are prepared one at a time and written into one preallocated array; with
     ``crop`` each channel is cropped right after preparation, so a native-grid crop never holds
