@@ -17,7 +17,7 @@ nsub() { local n; n=$(grep -c '^--parsable$' "$FAKE_SBATCH_LOG.all" 2>/dev/null)
 cat > "$TMP/bin/sbatch" <<'FAKE'
 #!/usr/bin/env bash
 echo --parsable >> "$FAKE_SBATCH_LOG.all"; printf '%s\n' "$@" > "$FAKE_SBATCH_LOG.last"
-echo $((100 + $(wc -l < "$FAKE_SBATCH_LOG.all")))
+id=$((100 + $(wc -l < "$FAKE_SBATCH_LOG.all"))); printf '%s\n' "$@" > "$FAKE_SBATCH_LOG.$id"; echo "$id"
 FAKE
 # Slurm state: $TMP/live lists "id reason" of jobs in the queue, $TMP/ended lists "id|elapsed seconds|state"
 : > "$TMP/live"; : > "$TMP/ended"; export FAKE_LIVE=$TMP/live FAKE_ENDED=$TMP/ended FAKE_CANCEL=$TMP/cancelled
@@ -38,6 +38,7 @@ decision() { mkdir -p "$(dirname "$DEC")"; printf '{\n  "r2_init": "%s",\n  "g_h
 fixed() { printf '# Analysis plan\n\n**Fixed on 2027-01-05, before any pooled result was seen.**\n' > "$PLAN"; }
 submit() { bash "$SUBMIT" "$@"; }
 nothing() { assert_eq "$(nsub)" 0 "$1"; }
+export POOLED_WARMUP=0      # crop warm-ups have their own section below
 
 cp "$TMP/shipped-plan.md" "$PLAN"
 assert_contains "$(submit)" 'WAITING: gate G-S not evaluated'
@@ -161,6 +162,68 @@ assert_contains "$(cat "$FAKE_SBATCH_LOG.last")" "--dependency=afterok:$((first 
 assert_eq "$(($(nsub) - before))" 3 'two training jobs and one validation'
 cp "$TMP/ledger" "$L"
 pass 'budget: ledger with measured hours, hard limit, deferred runs refused, long runs split over jobs'
+
+# ---- crop warm-up: one job per distinct cache, before the trainings
+unset POOLED_WARMUP; mv "$V" "$TMP/old_validation"; rm -- "$L"; : > "$TMP/live"; : > "$TMP/ended"; : > "$TMP/cancelled"
+C=$SCR/pooled_v1
+warm_job() { awk -F'\t' '$2 == "warm" {id = $4} END {print id}' "$L"; }
+warm_name() { awk -F'\t' '$2 == "warm" {id = $3} END {print id}' "$L"; }
+args_of() { cat "$FAKE_SBATCH_LOG.$1"; }
+before=$(nsub)
+gs fail; assert_not_contains "$(submit G01)" 'warm-up'
+expect_fail_msg "gate G-S is 'fail'" bash "$P/run_experiment.sh" --prepare --config "$P/configs/pooled/G01_R2-scratch__init.conf"
+gs pass; expect_fail_msg 'start it with bash configs/pooled/submit.sh' bash "$P/run_experiment.sh" --prepare --config "$P/configs/pooled/G01_R2-scratch__init.conf"
+out=$(submit --dry-run G01 G02); assert_eq "$(grep -c 'would submit warm-up' <<< "$out")" 1 'G01 and G02 read the same crops'
+assert_eq "$(nsub)" "$before" 'closed gate, call by hand and dry run'; [[ ! -e $P/runs/pooled/warmup ]] || die 'a dry run wrote a configuration'
+out=$(submit G01 G02); W=$(warm_job); assert_eq "$W" $((101 + before)) 'the warm-up comes first'
+assert_eq "$(($(nsub) - before))" 5 'one warm-up, two trainings, two validations'
+assert_contains "$out" "train $((W + 1)) -> validate $((W + 2)) (after warm-up $W)"                   # the format pipeline.sh reads
+assert_contains "$out" "train $((W + 3)) -> validate $((W + 4)) (after warm-up $W)"
+for k in 1 3; do assert_contains "$(args_of $((W + k)))" "--dependency=afterok:$W"; done
+out=$(args_of "$W"); for a in --job-name=pool_prepare --gres=gpu:1 '--array=0-0%4'; do assert_contains "$out" "$a"; done
+assert_not_contains "$out" '--dependency'
+assert_contains "$(cat "$L")" $'\twarm\t'"$(warm_name)"$'\t'"$W"$'\t1\t1.5\topen'
+out=$(bash "$P/run_experiment.sh" --prepare --dry-run --config "$P/runs/pooled/warmup/$(warm_name).conf")
+for a in "--experiment_id $(warm_name)" "--checkpoint_root $C/warmup" "--prepared_root $C/prepared" '--num_workers 16' "--clinical_features_file $P/data/duke/"; do
+  assert_contains "${out#*Example task}" "$a"; done
+pass 'one GPU warm-up for all runs with the same crops, in the ledger, behind the guard; trainings depend on it'
+
+# the warm-up failed: the waiting jobs are cancelled and everything is submitted again
+printf '%s DependencyNeverSatisfied\n%s Dependency\n' $((W + 1)) $((W + 2)) > "$TMP/live"; printf '%s|1800|FAILED\n' "$W" > "$TMP/ended"
+out=$(submit --dry-run G01); assert_contains "$out" "training job $((W + 1)) can never start"; assert_contains "$out" "warm-up job $W ended as FAILED"
+[[ ! -s $TMP/cancelled ]] || die 'a dry run cancelled a job'
+out=$(submit G01); assert_eq "$(sort "$TMP/cancelled" | paste -sd' ')" "$((W + 1)) $((W + 2))" 'only the jobs of this run'
+W2=$(warm_job); assert_eq "$W2" $((W + 5)) 'a new warm-up'; assert_contains "$out" "train $((W2 + 1)) -> validate $((W2 + 2)) (after warm-up $W2)"
+assert_contains "$(cat "$L")" $'\tFAILED\t0.50'
+printf '%s None\n' "$W2" > "$TMP/live"; before=$(nsub)                                                # still running: reused
+assert_contains "$(submit --force G02)" "after warm-up $W2"; assert_eq "$(($(nsub) - before))" 2 'no second warm-up'
+pass 'a failed warm-up is repeated, its waiting trainings are cancelled; a running one is reused'
+
+# finished: no job and no dependency; the study runs read more collections than the gate runs
+finish() { mkdir -p "$C/prepared/dce4" "$C/warmup/_prepare/tr-$1"; printf '{\n  "config": {\n    "experiment_id": "%s"\n  }\n}\n' "$1" > "$C/warmup/_prepare/tr-$1/prepare_manifest.json"; }
+finish "$(warm_name)"; : > "$TMP/live"; before=$(nsub)
+out=$(submit --force G02); assert_not_contains "$out" 'warm-up'; assert_not_contains "$(args_of $((101 + before)))" '--dependency'
+submit --set-hours-3d=3.0 > /dev/null; before=$(nsub); out=$(submit P01 O07); W=$(warm_job)
+assert_eq "$W $(($(nsub) - before))" "$((101 + before)) 7" 'P01 and O07 share one new warm-up (45 h each: two jobs in a row)'
+assert_contains "$(submit --dry-run O10)" 'would submit warm-up'; assert_contains "$(submit --dry-run S03)" 'would submit warm-up'
+finish "$(warm_name)"; rm -- "$P/runs/pooled/hours_3d"
+assert_not_contains "$(submit --dry-run O14)" 'warm-up'                                               # Duke is part of it
+echo x >> "$SCR/mama_mia/converted/cohort.csv"; before=$(nsub); submit O14 > /dev/null; W=$(warm_job)
+assert_eq "$W $(($(nsub) - before))" "$((101 + before)) 4" 'another cohort file: another warm-up'
+assert_contains "$(args_of $((W + 1)))" "--dependency=afterok:$W"
+assert_contains "$(args_of $((W + 2)))" "--dependency=afterok:$W,afterany:$((W + 1))"                 # both jobs in a row
+: > "$SCR/mama_mia/converted/cohort.csv"; mv "$C/prepared" "$C/purged"
+assert_contains "$(submit --dry-run P02)" 'would submit warm-up'; mv "$C/purged" "$C/prepared"        # scratch was purged
+assert_not_contains "$(submit --dry-run P03)" 'warm-up'                                               # frozen features read no image
+pass 'finished warm-ups are skipped, also for a part of their collections; new inputs, other crops or a lost cache need one'
+
+expect_fail_msg 'needs a CPU grant' env POOLED_WARMUP=cpu bash "$SUBMIT" P01
+expect_fail_msg 'needs a CPU grant' env POOLED_WARMUP=cpu ACCOUNT=plgx-gpu-gh200 bash "$SUBMIT" P01
+before=$(nsub); POOLED_WARMUP=cpu ACCOUNT=plgx-cpu PARTITION=plgrid bash "$SUBMIT" S03 > /dev/null; out=$(args_of $((101 + before)))
+assert_contains "$out" '--account=plgx-cpu'; assert_contains "$out" '--partition=plgrid'; assert_not_contains "$out" '--gres'
+assert_contains "$(args_of $((102 + before)))" '--gres=gpu:1'; assert_contains "$(grep -P '\twarm\t' "$L" | tail -n 1)" $'\t0\t0\topen'
+cp "$TMP/ledger" "$L"; rm -rf -- "$V"; mv "$TMP/old_validation" "$V"
+pass 'no CPU-only warm-up without a CPU account of its own'
 
 if command -v git > /dev/null; then
   git -C "$P" init -q; assert_contains "$(submit --dry-run S03)" 'not committed'

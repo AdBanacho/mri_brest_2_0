@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from collections import Counter, OrderedDict
+from concurrent.futures import Future
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -134,30 +136,60 @@ class _CacheEntry:
 
 
 class MaskArrayCache:
-    """Bounded LRU of decoded mask files (the only place mask voxels are held by the provider)."""
+    """Bounded LRU of decoded mask files (the only place mask voxels are held by the provider).
+
+    Thread-safe (``warm_cache`` loads studies in threads). Files are decoded outside the lock, so different files load
+    in parallel; threads that ask for a file which is being decoded wait for that one result. Held at most:
+    ``capacity`` entries plus one file per loading thread. A failed load is not stored: every waiting thread tries itself.
+    """
 
     def __init__(self, capacity: int = 2):
         self.capacity = max(1, int(capacity))
         self._entries: OrderedDict[tuple[Any, ...], _CacheEntry] = OrderedDict()
+        self._loading: dict[tuple[Any, ...], Future[_CacheEntry | None]] = {}
+        self._lock = threading.Lock()       # guards _entries, _loading and loads; never held while a file is read
         self.loads = 0
 
+    def __getstate__(self) -> dict[str, Any]:       # locks cannot be pickled, voxels should not be: a copy starts empty
+        return {"capacity": self.capacity}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__init__(state["capacity"])  # type: ignore[misc]
+
     def entry(self, key: tuple[Any, ...], load: Callable[[], np.ndarray]) -> _CacheEntry:
-        found = self._entries.get(key)
-        if found is not None:
-            self._entries.move_to_end(key)
+        while True:
+            with self._lock:
+                found = self._entries.get(key)
+                if found is not None:
+                    self._entries.move_to_end(key)
+                    return found
+                pending = self._loading.get(key)
+                if pending is None:
+                    mine = self._loading[key] = Future()
+                    break
+            found = pending.result()
+            if found is not None:
+                return found
+        found = None
+        try:
+            found = _CacheEntry(load())
             return found
-        found = _CacheEntry(load())
-        self.loads += 1
-        self._entries[key] = found
-        while len(self._entries) > self.capacity:
-            self._entries.popitem(last=False)
-        return found
+        finally:                                    # also after an error: nobody may wait for ever
+            with self._lock:
+                del self._loading[key]
+                if found is not None:
+                    self.loads += 1
+                    self._entries[key] = found
+                    while len(self._entries) > self.capacity:
+                        self._entries.popitem(last=False)
+            mine.set_result(found)
 
     def __len__(self) -> int:
         return len(self._entries)
 
     def nbytes(self) -> int:
-        return int(sum(e.array.nbytes for e in self._entries.values()))
+        with self._lock:
+            return int(sum(e.array.nbytes for e in self._entries.values()))
 
 
 class LazyMaskRecord(MaskRecord):

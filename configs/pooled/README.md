@@ -20,7 +20,7 @@ because it would miss the ledger.
 | `guard.sh` | the hard guard, used by `submit.sh` and by the controller itself |
 | `gates.py` | reads the gate evaluations only, writes `runs/pooled/gates/decision.json` |
 | `budget.sh` | the 400 GPU-h limit, hours per kind of run, the job ledger |
-| `submit.sh` | tiers, budget list, skips finished and queued runs, finds changed inputs and stuck validations |
+| `submit.sh` | crop warm-up, tiers, budget list, skips finished and queued runs, finds changed inputs and stuck validations |
 | `<slot>_<model id>__<what>.conf` | one run; the file name is its `experiment_id` |
 
 **Names.** `reporting/pooled_runs.py` takes the model id from the token between `_`: `R1 R1-mt R2 R2-pre R2-scratch R2-seg
@@ -100,9 +100,10 @@ decoder, 0.5 h in 2D, 3.5 h for R3; 0.05 h (3D) to evaluate one trained member f
 | primary | 60 | 65.8 | P01 pCR (R2, T0, F); P02 TN and five heads (R2, AGE, AGE+R2); R1-mt; on CPU: R1, single-collection R1, RAD |
 | secondary | 60 | 85.8 | S03/S04 R2-2D; F01 TCGA; O14 inside Duke with grade 3 |
 | optional | 45 | 92.2 | O07 strict pCR; O10/O11 Duke box crops |
+| crop warm-ups | – | 7.5 | 5 distinct caches (gate runs; all collections; Duke box; 2D; with TCGA), 1.5 h each |
 | segmentation + embeddings | – | 70 | upper estimate, counted in full from the start |
 | rerun reserve | – | 40 | failed or repeated jobs |
-| **planned total** | **175** | **374.4** | 25.6 GPU-h below the limit |
+| **planned total** | **175** | **381.9** | 18.1 GPU-h below the limit |
 | deferred | 295 | 677 | below |
 
 **Deferred: pre-specified, does not fit.** In the order in which they should return if G01 measures less than 2 h:
@@ -129,6 +130,21 @@ provisional; dropping it needs a change of the plan text **before** the plan is 
   `submit.sh --set-hours-3d=<hours>`; all estimates scale with it, and deferred runs that then fit become available;
 * one array task may need more than the 48 h job limit (O14, R3): the same training is then queued twice in a row. Finished
   ensemble members are kept, so the second job continues.
+
+**Crop warm-up.** The lesion crops are cached per study (`$SCRATCH/pooled_v1/prepared/dce4`). Without a warm-up, runs that
+start together ask for the same crops in a similar order: the file locks let one job build a crop while the others wait for
+it on their GPUs. `submit.sh` therefore puts one job (`run_experiment.sh --prepare`, `pool_prepare`) before the trainings:
+
+* one per distinct cache: crop settings, collections and the content of the cohort, phase, mask and box files. G01 and G02
+  share one; so do all 3D runs on masks (P01, P02, O07, O14, ...). Runs on frozen features need none;
+* trainings wait for it (`afterok`). If it fails, they can never start: the next `submit.sh` cancels them, repeats the
+  warm-up (finished crops are kept) and submits them again;
+* it is submitted only together with a run that the guard, the inputs and the budget allow, and is in the ledger (`warm`);
+* it is finished when `$SCRATCH/pooled_v1/warmup/_prepare/*/prepare_manifest.json` names it and the cache directory exists.
+  Crops missing after that (for example images converted again) are built by the training, as before;
+* `POOLED_WARMUP=gpu` (default): one GPU for work that uses only CPUs, because CPU-only jobs do not go to the GPU account.
+  `POOLED_WARMUP=cpu ACCOUNT=<CPU grant> PARTITION=<name>`: no GPU hours; the Python module and packages on CPU nodes are
+  unverified. `POOLED_WARMUP=0`: no warm-up.
 
 Jobs started outside these scripts (for example `segment_mri_core.slurm` by hand) are not in the ledger.
 

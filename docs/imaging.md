@@ -70,7 +70,10 @@ becomes a no-op with one warning. Either way readers only see complete entries; 
 built twice. Augmentations are never cached.
 
 `python -m mribreast prepare` (`run_experiment.sh --prepare`) warms the cache once for the whole
-cohort (`ImageBranch.warm_cache`, `num_workers` threads), so training tasks only read it.
+cohort (`ImageBranch.warm_cache`, `num_workers` threads), so training tasks only read it. The pooled crops have the
+same step (`MultiTaskImageBranch.warm_cache`), which `configs/pooled/submit.sh` queues before the trainings. Its threads
+share the mask provider: `MaskArrayCache` is locked, decodes files outside the lock and each file once at a time, and holds
+at most `cache_size` masks plus one per loading thread.
 
 ### Memory (verified 2026-12-22 with unit tests; no cluster measurement)
 

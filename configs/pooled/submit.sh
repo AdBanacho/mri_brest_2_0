@@ -14,11 +14,14 @@
 #          --force             train again although the run is finished, or its inputs changed since it finished
 # Environment: POOLED_FINAL=1  allow the final model on TCGA (F01): the last step, after every other choice is final
 #   POOLED_ACCEPT_GS_INCOMPLETE=1  gate G-S without its nnU-Net comparison counts as passed (never a failed one)
+#   POOLED_WARMUP=gpu|cpu|0  crop warm-up as a GPU job (default) | as a CPU job on ACCOUNT / PARTITION (a CPU grant) | none
 #   MEDICALNET_WEIGHTS=FILE  GATES_PYTHON=python3 (gates.py: standard library only)
 #
 # Budget (budget.sh): at most 400 GPU-h for the whole study; nothing raises it. Every submitted job goes into the ledger
 # runs/pooled/ledger.tsv with its Slurm id and estimated hours, which sacct replaces by measured ones. Deferred runs also
 # have to leave room for every other run that is still to come and for the rerun reserve.
+# Warm-up: the image crops of a run are built once per distinct cache by one job (run_experiment.sh --prepare) before its
+# trainings start (afterok); runs with the same crops share it. Submitted only together with a run that may start.
 # A run waits while its gates or the analysis plan are open (guard.sh). Re-run this script when they are settled.
 # Do not edit or switch the checkout while jobs are queued (tasks run src/ as it is when they start).
 set -euo pipefail
@@ -36,7 +39,7 @@ for arg in "$@"; do
     --force) force=true;;
     --tier=*) tiers=${arg#*=};;
     --skip=*) skip=${arg#*=};;
-    -h|--help) sed -n '2,31p' "$0"; exit 0;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0;;
     -*) echo "Unknown option: $arg (see --help)" >&2; exit 2;;
     *) filters+=("$arg");;
   esac
@@ -47,6 +50,11 @@ if [[ -z $tiers ]]; then ((${#filters[@]})) && tiers=all || tiers=gates,primary;
 for t in ${tiers//,/ }; do
   case $t in gates|primary|secondary|optional|deferred) ;; *) echo "Unknown tier: $t (gates primary secondary optional deferred all)" >&2; exit 2;; esac
 done
+
+WARMUP=${POOLED_WARMUP:-gpu}
+case $WARMUP in gpu|cpu|0) ;; *) echo "POOLED_WARMUP must be gpu, cpu or 0, got '$WARMUP'" >&2; exit 2;; esac
+if [[ $WARMUP == cpu && ( -z ${ACCOUNT:-} || $ACCOUNT == *-gpu-* ) ]]; then
+  echo "POOLED_WARMUP=cpu needs a CPU grant in ACCOUNT, got '${ACCOUNT:-}': no CPU-only jobs on the GPU account" >&2; exit 2; fi
 
 source "$HERE/budget.sh"
 if [[ -n $set_hours ]]; then
@@ -85,6 +93,15 @@ describe() { # file -> R
     fitted=$((fitted * rows / ${#v[@]} * TRAIN[ensemble_seeds]))
     printf '%s\n' "tier=$TIER" "id=${TRAIN[experiment_id]}" "rows=$rows" "evals=$((rows * evals))" "kind=$kind" "trainings=$fitted" \
       "members=$((fitted * evals))" "limit_h=${JOB_TRAIN[time]%%:*}"
+    case $kind in 3d|seg|2d|r3)   # everything that selects or shapes the cached crops, except the files (warm_keys)
+      v="${TRAIN[image_dim]} mm=${TRAIN[crop_spacing]} phases=${TRAIN[phase_selection]} duke=${TRAIN[duke_lesion_source]:-mask}"
+      if [[ ${TRAIN[image_dim]} == 2d ]]; then v+=" size=${TRAIN[target_size_2d]} slices=${TRAIN[slice_selection]}:${TRAIN[slices_per_study]}"
+      else v+=" size=${TRAIN[target_size]}"; fi
+      for k in mask_kind mask_roi_classes mask_origin_filter mask_qc_filter; do [[ -z ${TRAIN[$k]:-} ]] || v+=" $k=${TRAIN[$k]}"; done
+      printf 'crops=%s\n' "$v"
+      if [[ ${TRAIN[split_scheme]} == final ]]; then echo scope=final; else echo "scope=${TRAIN[collection_filter]:-all}"; fi ;;
+    esac
+    printf '%s\n' "prepared=${PATHS[prepared_root]}" "warm_gpus=${JOB_PREPARE[gpus]}"
     v=${PATHS[validation_root]}; [[ $v == /* ]] || v=$POOLED_DIR/$v
     printf '%s\n' "validation=$v" "checkpoints=${PATHS[checkpoint_root]}"
     for k in "${!PATHS[@]}"; do   # files whose content is part of the training's identity (cli._input_fingerprints)
@@ -129,6 +146,49 @@ evaluated() { # of the described run -> FRESH: complete evaluations whose traini
     [[ $ok == false ]] || FRESH=$((FRESH + 1))
   done
 }
+# ---------------------------------------------------------------- crop warm-up
+declare -A WARM_ID=()   # warm-ups submitted (or planned) by this call
+warm_keys() { # of the described run -> WARM: its warm-up; WARM_ALL: the one with the same crops of every collection
+  local k v files=
+  WARM= WARM_ALL=
+  [[ -n ${R[crops]:-} && $WARMUP != 0 ]] || return 0
+  for k in clinical_features_file mama_mia_cohort_file tcga_cohort_file phase_records_file mask_manifest_file annotation_boxes_file; do
+    v=${R[input:$k]:-}
+    [[ -n $v && ( $k != annotation_boxes_file || ${R[crops]} == *duke=annotation_box* ) ]] || continue
+    if [[ -f $v ]]; then sha_of "$v"; files+="$k=${SHA[$v]} "; else files+="$k=absent "; fi
+  done
+  WARM=$(printf '%s|%s|%s' "${R[crops]}" "${R[scope]}" "$files" | sha256sum); WARM=warm_${WARM:0:12}
+  [[ ${R[scope]} == all || ${R[scope]} == final ]] && return 0
+  WARM_ALL=$(printf '%s|%s|%s' "${R[crops]}" all "$files" | sha256sum); WARM_ALL=warm_${WARM_ALL:0:12}
+}
+warm_done() { # warm-up -> finished for the current files (they are part of its name), and the cache is still there
+  [[ -d ${R[prepared]}/dce4 ]] && grep -qs "\"experiment_id\": \"$1\"" "${R[prepared]%/*}"/warmup/_prepare/*/prepare_manifest.json
+}
+warm_check() { # of the described run -> WARM_JOB: unfinished warm-up to wait for; WARM_TODO: one must be submitted
+  local k id
+  WARM_JOB= WARM_TODO=false WARM_NOTE=
+  warm_keys; [[ -n $WARM ]] || return 0
+  for k in $WARM $WARM_ALL; do if warm_done "$k"; then return 0; fi; done
+  for k in $WARM $WARM_ALL; do
+    id=${WARM_ID[$k]:-$(ledger_job warm "$k")}
+    if [[ -n ${WARM_ID[$k]:-} ]] || job_live "$id"; then WARM_JOB=$id; return 0; fi
+  done
+  WARM_TODO=true; id=$(ledger_job warm "$WARM")
+  [[ -z $id ]] || WARM_NOTE="warm-up job $id ended as $(job_states "$id") without a finished cache; it runs again and keeps the crops that exist"
+}
+warm_config() { # run file -> its configuration as one warm-up task: first grid row, every collection of the grid
+  local file=$POOLED_PROJECT/runs/pooled/warmup/$WARM.conf
+  mkdir -p -- "$(dirname -- "$file")"
+  {
+    printf '# Generated by configs/pooled/submit.sh. Source of truth: %s\nsource %q\n' "$1" "$1"
+    printf 'for _k in "${!PATHS[@]}"; do\n  _v=${PATHS[$_k]}\n  [[ -z $_v || $_v == /* || $_v =~ ^[A-Za-z]:[/\\] ]] || PATHS[$_k]=%q/$_v\ndone\n' "$HERE"
+    printf 'for _k in "${!TRAIN_GRID[@]}"; do [[ $_k == collection_filter ]] || TRAIN[$_k]=${TRAIN_GRID[$_k]%%%%|*}; done\n'
+    printf 'unset _k _v; TRAIN_GRID=()\nTRAIN[experiment_id]=%s TRAIN[num_workers]=${JOB_PREPARE[cpus]}\n' "$WARM"
+    printf 'PATHS[checkpoint_root]=%q   # only for the manifest of the warm-up\n' "${R[prepared]%/*}/warmup"
+  } > "$file"
+  printf '%s' "$file"
+}
+
 hours_of() { run_hours "${R[kind]}" "${R[trainings]}" "${R[members]}"; }
 
 files=()
@@ -145,12 +205,15 @@ done
 ((${#files[@]})) || { echo "No run files to submit${filters[*]:+ for: ${filters[*]}} in tiers $tiers" >&2; exit 1; }
 
 if [[ $list == true ]]; then
-  for f in "${files[@]}"; do describe "$f"; echo "${R[tier]} $(basename "$f" .conf) ${R[rows]} ${R[evals]} ${R[trainings]} ${R[kind]} $(hours_of)"; done |
-    awk -v prep="$POOLED_PREP_HOURS" -v reserve="$POOLED_RERUN_RESERVE" -v limit="$POOLED_GPU_LIMIT" -v h3="$(hours_3d)" '
+  for f in "${files[@]}"; do
+    describe "$f"; warm_keys; [[ ${R[warm_gpus]} != 0 ]] || WARM= WARM_ALL=
+    echo "${R[tier]} $(basename "$f" .conf) ${R[rows]} ${R[evals]} ${R[trainings]} ${R[kind]} $(hours_of) $([[ ${R[tier]} == gates ]] && echo "$WARM" || echo "${WARM_ALL:-$WARM}")"; done |
+    awk -v warm="$WARM_HOURS" -v prep="$POOLED_PREP_HOURS" -v reserve="$POOLED_RERUN_RESERVE" -v limit="$POOLED_GPU_LIMIT" -v h3="$(hours_3d)" '
          BEGIN {printf "%-10s %-28s %5s %6s %10s %-5s %7s\n", "tier", "run", "rows", "evals", "trainings", "kind", "GPU-h"; split("gates primary secondary optional deferred", T, " ")}
-         {printf "%-10s %-28s %5d %6d %10d %-5s %7.1f\n", $1, $2, $3, $4, $5, $6, $7; n[$1] += ($6 == "cpu" ? 0 : $5); c[$1] += ($6 == "cpu" ? $5 : 0); h[$1] += $7}
+         {printf "%-10s %-28s %5d %6d %10d %-5s %7.1f\n", $1, $2, $3, $4, $5, $6, $7; n[$1] += ($6 == "cpu" ? 0 : $5); c[$1] += ($6 == "cpu" ? $5 : 0); h[$1] += $7
+          if (NF > 7 && $1 != "deferred" && !($8 in crops)) {crops[$8]; w += warm}}
          END {for (i = 1; i <= 5; i++) if (T[i] in h) {printf "total %-10s %4d GPU trainings, %3d CPU fits, %7.1f GPU-h\n", T[i], n[T[i]], c[T[i]], h[T[i]]; if (T[i] != "deferred") s += h[T[i]]}
-              printf "total %-10s %7.1f GPU-h = %.1f runs above without deferred + %.1f segmentation and embeddings + %.1f rerun reserve; limit %.1f\n", "planned", s + prep + reserve, s, prep, reserve, limit
+              printf "total %-10s %7.1f GPU-h = %.1f runs above without deferred + %.1f crop warm-ups + %.1f segmentation and embeddings + %.1f rerun reserve; limit %.1f\n", "planned", s + w + prep + reserve, s, w, prep, reserve, limit
               printf "(estimates: %s h per 3D training)\n", h3}'
   exit 0
 fi
@@ -179,11 +242,12 @@ if [[ $dry == true ]]; then   # a preview reads sacct too, but leaves the ledger
 else ledger_refresh; fi
 planned= # GPU-h of runs outside the deferred tier that were never submitted; computed when a deferred run asks for it
 PLANNED() {
-  local f name; planned=0
+  local f name; local -A seen=(); planned=0
   for f in "$HERE"/[GPSFO][0-9][0-9]_*.conf; do
     name=$(basename "$f" .conf); grep -q '^TIER=deferred' "$f" && continue
     [[ -z $(ledger_job train "$name") ]] || continue
     describe "$f"; evaluated; ((FRESH >= R[evals])) || planned=$(calc "$planned + $(hours_of)")
+    warm_check; [[ $WARM_TODO == false || -n ${seen[$WARM]:-} || ${R[warm_gpus]} == 0 ]] || { seen[$WARM]=1; planned=$(calc "$planned + $WARM_HOURS"); }
   done
 }
 budget_open() { # tier hours -> prints why the run does not fit; nothing when it does
@@ -198,8 +262,18 @@ budget_open() { # tier hours -> prints why the run does not fit; nothing when it
 # ---------------------------------------------------------------- one run
 QUEUE= NOTE= TRAINED=false
 job_check() { # name -> QUEUE (live jobs), NOTE (what went wrong before), TRAINED (training finished, evaluation missing)
-  local t v s; QUEUE= NOTE= TRAINED=false
+  local t v s id; QUEUE= NOTE= TRAINED=false
   t=$(ledger_job train "$1") v=$(ledger_job validate "$1")
+  if job_live "$t" && job_never "$t"; then   # every training job of the run waits for the warm-up itself
+    NOTE="training job $t can never start: its crop warm-up failed (log: slurm/pool_prepare-*)"
+    if [[ $dry == false ]] && command -v scancel > /dev/null 2>&1; then   # only this run's own waiting jobs
+      for id in $(awk -F'\t' -v n="$1" '$3 == n && ($2 == "train" || $2 == "validate") {print $4}' "$POOLED_LEDGER"); do
+        [[ $(squeue -h -j "$id" -o %T 2> /dev/null) != PENDING ]] || scancel "$id" 2> /dev/null || NOTE+=" (cancel it: scancel $id)"
+      done
+      ledger_refresh
+    fi
+    return
+  fi
   if job_live "$t"; then QUEUE="train $t${v:+, validate $v}"; return; fi
   s=$(job_states "$t")
   if job_live "$v"; then
@@ -236,25 +310,38 @@ for f in "${files[@]}"; do
   fi
   if [[ $TRAINED == true ]]; then t_h=0; else t_h=$(run_hours "${R[kind]}" "${R[trainings]}" 0); fi
   v_h=$(run_hours "${R[kind]}" 0 "${R[members]}"); gpus=1; [[ ${R[kind]} != cpu ]] || gpus=0
+  w_h=0 WARM= WARM_JOB= WARM_TODO=false WARM_NOTE=
   if [[ -z $reason && $gpus == 1 ]]; then
     if [[ ${R[tier]} == deferred && -z $planned ]]; then PLANNED; describe "$f"; fi
-    reason=$(budget_open "${R[tier]}" "$(calc "$t_h + $v_h")")
+    if [[ $TRAINED == false ]]; then warm_check; [[ $WARM_TODO == false || ${R[warm_gpus]} == 0 ]] || w_h=$WARM_HOURS; fi
+    reason=$(budget_open "${R[tier]}" "$(calc "$t_h + $v_h + $w_h")")
   fi
   if [[ -n $reason ]]; then row "$reason"; continue; fi
+  [[ -z $WARM_NOTE ]] || row "NOTE: $WARM_NOTE"
   # One array task trains one row. If a row may need longer than the job limit, the same job is queued again behind it:
   # every finished ensemble member is kept, so the next job continues and a finished training returns at once.
   links=$(awk -v h="$(calc "$(run_hours "${R[kind]}" "${R[trainings]}" 0) / ${R[rows]}")" -v l="${R[limit_h]}" 'BEGIN {n = int(1.25 * h / l); print n + 1}')
   if [[ $dry == true ]]; then
-    if [[ $status == true ]]; then row "not submitted (may start: $(calc "$t_h + $v_h") GPU-h)"; continue; fi
+    if [[ $status == true ]]; then row "not submitted (may start: $(calc "$t_h + $v_h + $w_h") GPU-h)"; continue; fi
+    if [[ $WARM_TODO == true ]]; then
+      WARM_ID[$WARM]=$WARM WARM_JOB=$WARM
+      row "would submit warm-up $WARM (crops ${R[crops]}, collections ${R[scope]}; $w_h GPU-h)"; fi
     plan=$(bash run_experiment.sh --train --config "$f" --dry-run | sed -n 's/^train: //p')
-    row "would submit train ($plan; ${R[trainings]} trainings, $(calc "$t_h + $v_h") GPU-h$( ((links == 1)) || echo ", $links jobs in a row")) -> validate (${R[evals]} evaluations)"; continue
+    row "would submit train ($plan; ${R[trainings]} trainings, $(calc "$t_h + $v_h") GPU-h$( ((links == 1)) || echo ", $links jobs in a row")) -> validate (${R[evals]} evaluations)${WARM_JOB:+ (after warm-up $WARM_JOB)}"; continue
   fi
   export POOLED_VIA_SUBMIT=$name   # guard in base.conf
+  if [[ $WARM_TODO == true ]]; then
+    cfg=$(warm_config "$f")
+    WARM_JOB=$(bash run_experiment.sh --prepare --config "$cfg" | slurm_id); [[ -n $WARM_JOB ]] || { echo "$name: warm-up submit failed" >&2; exit 1; }
+    WARM_ID[$WARM]=$WARM_JOB; ledger_add warm "$WARM" "$WARM_JOB" "${R[warm_gpus]}" "$w_h"
+    row "warm-up $WARM_JOB ($WARM: crops ${R[crops]}, collections ${R[scope]})"
+  fi
   if [[ $TRAINED == true ]]; then dep=()
   else
     t= all=
     for ((k = 1; k <= links; k++)); do
-      dep=(); [[ -z $t ]] || dep=(--dependency "afterany:$t")
+      after=${WARM_JOB:+afterok:$WARM_JOB}; [[ -z $t ]] || after=${after:+$after,}afterany:$t
+      dep=(); [[ -z $after ]] || dep=(--dependency "$after")
       t=$(bash run_experiment.sh --train --config "$f" "${dep[@]+"${dep[@]}"}" | slurm_id); [[ -n $t ]] || { echo "$name: train submit failed" >&2; exit 1; }
       ledger_add train "$name" "$t" "$gpus" "$(calc "$t_h / $links")"; all=${all:+$all }$t
     done
@@ -264,8 +351,11 @@ for f in "${files[@]}"; do
   [[ -n $v ]] || { echo "$name: validate submit failed" >&2; exit 1; }
   ledger_add validate "$name" "$v" "$gpus" "$v_h"
   if [[ $TRAINED == true ]]; then row "validate $v (training finished earlier)"
-  else row "train $t -> validate $v$( ((links == 1)) || echo " (training jobs in a row: $all)")"; fi
+  else row "train $t -> validate $v$( ((links == 1)) || echo " (training jobs in a row: $all)")${WARM_JOB:+ (after warm-up $WARM_JOB)}"; fi
 done
+if [[ $status == true && -s $POOLED_LEDGER ]]; then
+  awk -F'\t' '$2 == "warm" {printf "%-26s job %s, %s\n", $3, $4, $7 == "open" ? "queued or running" : $7}' "$POOLED_LEDGER"
+fi
 measured=$(ledger_job train G01_R2-scratch__init)
 if [[ ! -f $POOLED_HOURS_FILE && -n $measured && $(job_states "$measured") == COMPLETED ]]; then
   s=$(sacct -n -X -P -j "$measured" -o ElapsedRaw 2> /dev/null | awk '{s += $1} END {if (s > 0) printf "%.2f", s / 3600 / 5}')

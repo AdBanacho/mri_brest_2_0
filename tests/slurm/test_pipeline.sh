@@ -498,10 +498,12 @@ assert_eq "$(nsub)" "$before" 'plan submits nothing'
 out=$(bash "$PIPE" submit --only pooled)              # G01 only: G02 needs the MedicalNet file
 assert_contains "$out" 'WAITING: missing'
 assert_contains "$out" 'WAITING: gate G-init not decided'
-assert_eq "$(($(nsub) - before))" 2 'G01 train + validate'
+assert_eq "$(($(nsub) - before))" 3 'crop warm-up, G01 train + validate'
+warm=$(awk -F'\t' '$2 == "warm" {print $4}' "$P/runs/pooled/ledger.tsv")
 g01=$(job_of pooled.train.G01_R2-scratch__init)
+assert_eq "$(dep_of "$g01")" "afterok:$warm" 'training after the crop warm-up'
 assert_eq "$(dep_of "$(job_of pooled.validate.G01_R2-scratch__init)")" "afterok:$g01" 'gate validation after its training'
-cut -f3 "$JOBS" > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
+{ cut -f3 "$JOBS"; echo "$warm"; } > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
 sed -i "/^$(job_of pooled.seg.predict)\$/d; /^$(job_of pooled.phases)\$/d" "$FAKE_SQUEUE_ACTIVE"
 mkdir -p "$SCR/weights/medicalnet"; touch "$SCR/weights/medicalnet/resnet_18_23dataset.pth"
 out=$(bash "$PIPE" submit --only pooled)
@@ -517,7 +519,7 @@ assert_contains "$out" 'WAITING: the analysis plan is a draft'
 assert_eq "$(nsub)" "$before" 'no study run on a draft plan'
 printf '# Analysis plan\n\nFixed on 2027-01-05, before any pooled result was seen.\n' > "$P/docs/article/analysis-plan-pooled.md"
 out=$(POOLED_RUNS=P01 bash "$PIPE" submit --only pooled)
-assert_eq "$(($(nsub) - before))" 2 'P01 train + validate'
+assert_eq "$(($(nsub) - before))" 3 'crop warm-up of all collections, P01 train + validate'
 [[ -n "$(job_of pooled.train.P01_R2__pcr)" ]] || die 'P01 not recorded'
 out=$(bash "$PIPE" status)
 assert_contains "$out" 'G-init done (scratch), G-HR pass, G-R3 pending'

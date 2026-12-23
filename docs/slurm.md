@@ -534,6 +534,9 @@ pipeline stage runs it; see step 10 of `docs/pooled-runbook.md`.
   refused.
 * **Budget**: a job that would take the committed hours above 400 is refused. Segmentation and embeddings count with their
   full 70 GPU-h allowance from the start. Tier `deferred` also has to leave room for all planned runs and a 40 GPU-h reserve.
+* **Crop warm-up**: before the first training of every distinct crop cache, `submit.sh` queues one `--prepare` job
+  (`pool_prepare`, 1 GPU, 16 CPUs, 64 GB, 6 h limit, estimated 1.5 h; ledger kind `warm`); trainings that read these crops
+  depend on it (`afterok`). Rules, `POOLED_WARMUP=gpu|cpu|0`: `configs/pooled/README.md`, "Crop warm-up".
 * **Changed inputs**: `submit.sh` compares the SHA-256 of the cohort, phase, mask, box, feature and weight files with
   `input_fingerprints` in the `train_manifest.json` of every finished run and reports `CHANGED INPUTS` instead of `done`. It
   needs the checkpoint directory; if scratch was purged, the run counts as done unchecked. Images are not compared here.

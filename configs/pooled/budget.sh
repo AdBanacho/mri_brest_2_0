@@ -1,7 +1,7 @@
 # GPU budget and job ledger of the pooled study (sourced by submit.sh and pipeline.sh). The limit covers everything:
 # segmentation, embeddings, gates, trainings, evaluations and reruns. There is no switch that raises it.
 #
-# Ledger (tab separated, git-ignored below runs/): time, kind (train|validate|prep), name, Slurm id, GPUs, estimated
+# Ledger (tab separated, git-ignored below runs/): time, kind (train|validate|warm|prep), name, Slurm id, GPUs, estimated
 # GPU-h, state, GPU-h so far (sacct). A job counts with its estimate, or with what it already used if that is more;
 # once Slurm says that all its tasks ended it counts with the measured hours. Without sacct the estimates stay.
 POOLED_PROJECT=${POOLED_PROJECT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)}
@@ -15,6 +15,7 @@ POOLED_PREP_HOURS=70      # upper estimate of segmentation + embeddings; counted
 declare -A PREP_HOURS=([items]=1 [train]=50 [eval]=5 [predict]=7 [mricore]=7)
 # Hours of one training (one fold, one seed) on a GH200 if a 3D training takes 2 h; and of one evaluated fold member.
 declare -A HOURS=([3d]=2.0 [seg]=2.6 [2d]=0.5 [r3]=3.5 [mlp]=0.02 [cpu]=0)
+WARM_HOURS=1.5            # one crop warm-up (submit.sh); an estimate like the others, does not scale with the 3D time
 declare -A VALIDATE_HOURS=([3d]=0.05 [seg]=0.05 [2d]=0.02 [r3]=0.1 [mlp]=0 [cpu]=0)
 
 hours_3d() { # measured hours of one 3D training (gate G01), else the estimate
