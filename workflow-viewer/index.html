@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pipeline Workflow Viewer</title>
-  <meta name="description" content="Interactive explanation of the mribreast 2.0 MRI + tabular Oncotype DX pipeline, generated from workflow.json.">
+  <meta name="description" content="Interactive explanation of the mribreast 2.0 breast MRI pipeline (Oncotype study and pooled pCR / receptor study), generated from workflow.json.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -19,7 +19,7 @@
       <button type="button" role="tab" id="tab-configs" aria-controls="config-view" aria-selected="false" class="view-tab" tabindex="-1">Configurations</button>
       <button type="button" role="tab" id="tab-results" aria-controls="results-view" aria-selected="false" class="view-tab" tabindex="-1">Results</button>
       <button type="button" role="tab" id="tab-datasets" aria-controls="datasets-view" aria-selected="false" class="view-tab" tabindex="-1">Datasets</button>
-      <button type="button" role="tab" id="tab-proposals" aria-controls="proposals-view" aria-selected="false" class="view-tab" tabindex="-1">Propositions</button>
+      <button type="button" role="tab" id="tab-proposals" aria-controls="proposals-view" aria-selected="false" class="view-tab" tabindex="-1">Design status</button>
     </nav>
     <div class="top-actions">
       <button type="button" id="btn-overview" class="btn ghost" title="Show the overview in the side panel (O)">Overview</button>
@@ -39,6 +39,7 @@
           <span class="lg"><span class="sw sw-core"></span>Core step</span>
           <span class="lg"><span class="sw sw-optional"></span>Optional</span>
           <span class="lg"><span class="sw sw-alt"></span>Alternative</span>
+          <span class="lg"><span class="sw sw-gate"></span>Gate (can stop the study)</span>
           <span class="lg"><span class="sw-line"></span>Data flow</span>
           <span class="lg"><span class="sw-line loop"></span>Loop (per fold)</span>
           <span class="lg"><span class="sw-q">?</span>Uncertain / unverified</span>
@@ -83,10 +84,12 @@
     <div class="subtabs" role="tablist" aria-label="Configuration views">
       <button type="button" role="tab" class="subtab" data-sub="explorer" aria-selected="true">All valid configurations</button>
       <button type="button" role="tab" class="subtab" data-sub="options" aria-selected="false" tabindex="-1">Every option (fields.tsv)</button>
+      <button type="button" role="tab" class="subtab" data-sub="pooled" aria-selected="false" tabindex="-1">Pooled study runs</button>
       <button type="button" role="tab" class="subtab" data-sub="shipped" aria-selected="false" tabindex="-1">Shipped config files</button>
     </div>
     <section id="sub-explorer" class="sub" aria-label="All valid configurations"></section>
     <section id="sub-options" class="sub" aria-label="Every option" hidden></section>
+    <section id="sub-pooled" class="sub" aria-label="Pooled study runs" hidden></section>
     <section id="sub-shipped" class="sub" aria-label="Shipped config files" hidden></section>
   </main>
 
@@ -109,14 +112,18 @@
   </main>
 
   <main id="proposals-view" class="config-view proposals-view" role="tabpanel" aria-labelledby="tab-proposals" hidden>
-    <div class="subtabs" role="tablist" aria-label="Proposition views">
-      <button type="button" role="tab" class="subtab" data-sub="plan" aria-selected="true">Plan &amp; gates</button>
+    <div class="subtabs" role="tablist" aria-label="Design status views">
+      <button type="button" role="tab" class="subtab" data-sub="pooled" aria-selected="true">Pooled study: status</button>
+      <button type="button" role="tab" class="subtab" data-sub="models" aria-selected="false" tabindex="-1">Pooled models</button>
+      <button type="button" role="tab" class="subtab" data-sub="plan" aria-selected="false" tabindex="-1">Multi-target: plan &amp; gates</button>
       <button type="button" role="tab" class="subtab" data-sub="targets" aria-selected="false" tabindex="-1">Targets</button>
       <button type="button" role="tab" class="subtab" data-sub="pipeline" aria-selected="false" tabindex="-1">Pipeline design</button>
       <button type="button" role="tab" class="subtab" data-sub="tests" aria-selected="false" tabindex="-1">Test design</button>
       <button type="button" role="tab" class="subtab" data-sub="evidence" aria-selected="false" tabindex="-1">Evidence</button>
     </div>
-    <section id="sub-prop-plan" class="sub" aria-label="Plan and gates"></section>
+    <section id="sub-prop-pooled" class="sub" aria-label="Pooled study status"></section>
+    <section id="sub-prop-models" class="sub" aria-label="Pooled models" hidden></section>
+    <section id="sub-prop-plan" class="sub" aria-label="Multi-target plan and gates" hidden></section>
     <section id="sub-prop-targets" class="sub" aria-label="Targets" hidden></section>
     <section id="sub-prop-pipeline" class="sub" aria-label="Pipeline design" hidden></section>
     <section id="sub-prop-tests" class="sub" aria-label="Test design" hidden></section>
@@ -148,7 +155,7 @@
         <tr><td><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></td><td>Zoom in / out / fit</td></tr>
         <tr><td><kbd>D</kbd></td><td>Expand / collapse technical details</td></tr>
         <tr><td><kbd>O</kbd></td><td>Overview</td></tr>
-        <tr><td><kbd>V</kbd></td><td>Switch view: Pipeline → Configurations → Results → Datasets → Propositions</td></tr>
+        <tr><td><kbd>V</kbd></td><td>Switch view: Pipeline → Configurations → Results → Datasets → Design status</td></tr>
         <tr><td><kbd>T</kbd></td><td>Light / dark theme</td></tr>
         <tr><td><kbd>Esc</kbd></td><td>Close this dialog / clear selection</td></tr>
       </tbody>
@@ -159,6 +166,7 @@
   <script src="workflow-data.js"></script>
   <script src="config-data.js"></script>
   <script src="app.js"></script>
+  <script src="pooled.js"></script>
   <script src="configs.js"></script>
   <script src="results-data.js" onerror="window.CAMPAIGN_RESULTS = null"></script>
   <script src="results.js"></script>

@@ -7,7 +7,9 @@
 * config-data.js    <- the configuration space, computed by config_space.py with the project's
                        own fields.tsv, schema.validate_combinations, cli.required_inputs and the
                        shipped experiment.conf / configs/*.conf / configs/campaign/*.conf /
-                       configs/targets/T*.conf. Re-run after changing any of them.
+                       configs/targets/T*.conf / configs/pooled/*.conf, plus the tiers and
+                       estimated hours of configs/pooled/submit.sh --list, the gate and decision tables of
+                       configs/pooled/README.md and docs/pooled-runbook.md, and data/targets.tsv. Re-run after changing any of them.
 
 Never edit the generated .js files by hand. Standard library only (mribreast.config.schema and
 mribreast.cli need only the standard library at import time).

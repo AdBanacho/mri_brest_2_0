@@ -189,10 +189,10 @@ plane are **never** predictors.
 | P5 models and features | implemented | `cfc4aa4` (multi-task models, ensemble, inner α, final split), `f081ecb` and `b687e00` (embeddings, radiomics), `bd7c6b4` (recalibration, single-collection transfer, Duke box crops) |
 | P6 reporting | implemented | `42b4ee2` |
 | P7 campaign, gates, guard, stage | implemented | `23526d3` (R1-juno dropped in `ba421c7`) |
-| P8 tests across tasks | in progress | – |
-| P9 documentation | this update | – |
-| P7b one R2 evaluated on all its heads; 400 GPU-h budget with ledger; I-SPY2 treatment arm; TCGA `.les` masks; checkpoint ties | implemented 2026-12-23, tested on synthetic data and fake Slurm only | – |
-| P10 viewer | not started | – |
+| P8 tests across tasks | implemented 2026-12-23, synthetic data only | `3d97507` |
+| P9 documentation | done 2026-12-23 | `ef3a183` |
+| P7b one R2 evaluated on all its heads; 400 GPU-h budget with ledger; I-SPY2 treatment arm; TCGA `.les` masks; checkpoint ties | implemented 2026-12-23, tested on synthetic data and fake Slurm only | `f526eaf` |
+| P10 viewer | implemented 2026-12-23; checked in headless Edge (light, dark, desktop, narrow) | – |
 
 **Where the code differs from this design**
 
@@ -391,8 +391,9 @@ per stratum and true/false class, so cases are not cherry-picked).
    above); R1 is the key secondary; R2-pre/R2-scratch, R2-seg and R3 are secondary. R1-juno was dropped on 2026-12-23 (user), before any pooled result.
 3. ~~TCGA held out entirely?~~ **Decided 2026-12-22 (user): yes**, never trained on or tuned on; applied once in paper B.
 4. ~~Helios budget?~~ **Decided 2026-12-23 (user): at most 400 GPU-h in total**, including segmentation, embeddings, gates
-   and R3. This replaces the figure approved on 2026-12-22 (≈ 100–200 GPU-h, up to 350 with R3). Scratch: ≈ 250 GB
-   (approved 2026-12-22, unchanged).
+   and R3. This replaces the figure approved on 2026-12-22 (≈ 100–200 GPU-h, up to 350 with R3). Scratch:
+   roughly 600–700 GB if nothing is deleted (estimate). The 350 GB of temporary Duke DICOM was accepted on 2026-12-23;
+   check the free space first (runbook, step 0).
 5. ~~One paper or two?~~ **Decided 2026-12-22 (user): two papers** (A pCR, B virtual biopsy) on one infrastructure; each
    has its own primary hypothesis at α = 0.05 (no Holm across papers).
 6. **One model, all targets. Decided 2026-12-23 (user): yes.** One trained multi-task R2 is evaluated on all of its heads,

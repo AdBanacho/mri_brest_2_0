@@ -12,11 +12,16 @@
   }
 
   // ------------------------------------------------------------------ geometry
-  const G = { padX: 24, pitch: 210, nodeW: 152, nodeH: 66, rowPitch: 100, top: 84, bottomPad: 26 };
+  const G = { padX: 24, pitch: 210, nodeW: 152, nodeH: 66, rowPitch: 100, top: 84, bottomPad: 26, tierGap: 92, gutter: 10 };
   const maxCol = Math.max(...WF.stages.map((s) => s.col));
   const maxRow = Math.max(...WF.stages.map((s) => s.row));
   const W = G.padX * 2 + maxCol * G.pitch + G.nodeW;
-  const H = G.top + maxRow * G.rowPitch + G.nodeH + G.bottomPad;
+  // A lane with "row" starts a second tier below the columns (the pooled study); its nodes use rows >= that row.
+  const tierRow = Math.min(...WF.lanes.map((l) => l.row || Infinity));
+  const rowY = (row) => G.top + row * G.rowPitch + (row >= tierRow ? G.tierGap : 0);
+  const tierTop = (row) => (row >= tierRow ? rowY(tierRow) : G.top);
+  const H = rowY(maxRow) + G.nodeH + G.bottomPad;
+  const columnsBottom = tierRow === Infinity ? H - 4 : rowY(tierRow - 1) + G.nodeH + G.bottomPad - 4;
 
   const stageById = new Map(WF.stages.map((s) => [s.id, s]));
   const laneById = new Map(WF.lanes.map((l) => [l.id, l]));
@@ -26,7 +31,7 @@
 
   function box(s) {
     const x = G.padX + s.col * G.pitch;
-    const y = G.top + s.row * G.rowPitch;
+    const y = rowY(s.row);
     return { x, y, w: G.nodeW, h: G.nodeH, r: x + G.nodeW, b: y + G.nodeH, cx: x + G.nodeW / 2, cy: y + G.nodeH / 2 };
   }
   WF.stages.forEach((s) => { s._box = box(s); });
@@ -49,6 +54,7 @@
   function routeType(e) {
     const a = stageById.get(e.from), b = stageById.get(e.to);
     if (e.kind === "loop") return "loop";
+    if (a.row < tierRow && b.row >= tierRow) return "gutter"; // from the columns down to the second tier, left margin
     if (a.col === b.col && b.row > a.row) return "down";
     if (b.col > a.col + 1) return "over";
     return "curve";
@@ -62,13 +68,20 @@
       if (!sides.has(k)) sides.set(k, []);
       sides.get(k).push(entry);
     };
+    const overCount = {};
     WF.edges.forEach((e) => {
       const t = routeType(e);
       e._route = t;
+      if (t === "over") { // edges that run above a tier get their own height, so they do not lie on one line
+        const top = tierTop(stageById.get(e.to).row);
+        overCount[top] = (overCount[top] || 0) + 1;
+        e._overY = top - 14 - ((overCount[top] - 1) % 3) * 7;
+      }
       const a = stageById.get(e.from), b = stageById.get(e.to);
       if (t === "down") { add(a.id, "bottom", { e, end: "from", other: b._box.cx }); add(b.id, "top", { e, end: "to", other: a._box.cx }); }
       if (t === "curve") { add(a.id, "right", { e, end: "from", other: b._box.cy }); add(b.id, "left", { e, end: "to", other: a._box.cy }); }
       if (t === "over") { add(a.id, "right", { e, end: "from", other: b._box.cy }); add(b.id, "top", { e, end: "to", other: a._box.cx }); }
+      if (t === "gutter") { add(a.id, "left", { e, end: "from", other: -1 }); add(b.id, "left", { e, end: "to", other: -1 }); }
       if (t === "loop") { add(a.id, "right", { e, end: "from", loop: true }); add(b.id, "right", { e, end: "to", loop: true }); }
     });
     sides.forEach((list, key) => {
@@ -122,9 +135,11 @@
       }
       case "over": {
         const gx = a._box.r + (G.pitch - G.nodeW) / 2;
-        const ty = G.top - 16;
+        const ty = e._overY;
         return roundedPolyline([p1, { x: gx, y: p1.y }, { x: gx, y: ty }, { x: p2.x, y: ty }, { x: p2.x, y: p2.y - 2 }], 10);
       }
+      case "gutter":
+        return roundedPolyline([p1, { x: G.gutter, y: p1.y }, { x: G.gutter, y: p2.y }, { x: p2.x - 2, y: p2.y }], 8);
       case "loop": {
         const bx = a._box.r + 22;
         return roundedPolyline([p1, { x: bx, y: p1.y }, { x: bx, y: p2.y }, { x: p2.x + 2, y: p2.y }], 10);
@@ -151,10 +166,11 @@
   WF.lanes.forEach((l) => {
     const x = G.padX + l.col * G.pitch - 12;
     const w = (l.span - 1) * G.pitch + G.nodeW + 24;
-    el("rect", { class: "lane-band", x, y: 4, width: w, height: H - 8, rx: 12, style: `fill:${laneColor(l.id)}` }, gBands);
-    const t = el("text", { class: "lane-title", x: x + 12, y: 28, style: `fill:${laneColor(l.id)}` }, gBands);
+    const y0 = l.row ? rowY(l.row) - 80 : 4;
+    el("rect", { class: "lane-band", x, y: y0, width: w, height: (l.row ? H - 4 : columnsBottom) - y0, rx: 12, style: `fill:${laneColor(l.id)}` }, gBands);
+    const t = el("text", { class: "lane-title", x: x + 12, y: y0 + 24, style: `fill:${laneColor(l.id)}` }, gBands);
     t.textContent = l.title;
-    const st = el("text", { class: "lane-sub", x: x + 12, y: 45 }, gBands);
+    const st = el("text", { class: "lane-sub", x: x + 12, y: y0 + 41 }, gBands);
     st.textContent = l.subtitle || "";
   });
 
@@ -233,7 +249,7 @@
       txt.textContent = e.label;
       const len = path.getTotalLength();
       const tw = txt.getComputedTextLength() + 8, th = 15;
-      const isLoop = e._route === "loop";
+      const isLoop = e._route === "loop" || e._route === "gutter"; // vertical label
       const tries = isLoop ? [0.5] : [0.5, 0.38, 0.62, 0.28, 0.72, 0.2, 0.8];
       let chosen = null;
       for (const t of tries) {
@@ -310,11 +326,13 @@
 
   // Configuration overlay (set from the Configurations view): stage id -> "off: ..." | "changed: ..." | "on: ...".
   let overlay = null;
-  function isOff(id) { return !!(overlay && overlay.notes[id] && overlay.notes[id].startsWith("off:")); }
+  // The enumerated configurations are Oncotype / Duke pipelines: the pooled tier is never part of them.
+  const isPooled = (id) => stageById.get(id).lane === "pooled";
+  function isOff(id) { return !!overlay && (isPooled(id) || !!(overlay.notes[id] && overlay.notes[id].startsWith("off:"))); }
   function applyOverlayClasses() {
     gNodes.querySelectorAll(".node").forEach((n) => {
       const note = overlay && overlay.notes[n.getAttribute("data-id")];
-      n.classList.toggle("off", !!note && note.startsWith("off:"));
+      n.classList.toggle("off", isOff(n.getAttribute("data-id")));
       n.classList.toggle("changed", !!note && !note.startsWith("off:"));
     });
     edgeEls.forEach((x) => {
@@ -325,7 +343,7 @@
     if (overlay) {
       const offCount = Object.values(overlay.notes).filter((v) => v.startsWith("off:")).length;
       banner.hidden = false;
-      banner.innerHTML = `<span><b>Showing configuration:</b> ${esc(overlay.label)} <span class="muted">· ${offCount} stage(s) not used (faded); stages that behave differently are marked with a dot</span></span>
+      banner.innerHTML = `<span><b>Showing configuration:</b> ${esc(overlay.label)} <span class="muted">· ${offCount} stage(s) not used and the separate pooled study are faded; stages that behave differently are marked with a dot</span></span>
         <span class="ov-actions"><button type="button" class="btn" id="ov-back">Back to configuration</button> <button type="button" class="btn" id="ov-clear">Clear</button></span>`;
       $("#ov-clear").addEventListener("click", () => setOverlay(null));
       $("#ov-back").addEventListener("click", () => { const back = overlay && overlay.onBack; showView("configs"); if (back) back(); });
@@ -403,6 +421,7 @@
       ${window.CONFIG_SPACE ? `<p><button type="button" class="btn primary" data-view="configs">Explore all ${Number(window.CONFIG_SPACE.valid).toLocaleString("en-US")} valid configurations &rarr;</button></p>` : ""}
       <p><button type="button" class="btn ghost" data-view="results">Campaign results and paper tables &amp; figures &rarr;</button></p>
       <p><button type="button" class="btn ghost" data-view="datasets">Datasets used and not used, and why &rarr;</button></p>
+      <p><button type="button" class="btn ghost" data-view="proposals">Pooled study: status, open decisions and models &rarr;</button></p>
       <h3>Stages in order</h3>
       <div class="links">${order.map(stageLink).join("")}</div>
       <h3>Branches, options and loops</h3>
@@ -709,9 +728,9 @@
     onShowConfigs: null, onShowOptions: null, onShowResults: null, onShowDatasets: null, onShowProposals: null,
   };
 
-  // Deep links: #stage=<id>, #step=<1..N>, #theme=light|dark, #view=configs[&sub=options|shipped],
-  // #view=results[&sub=paper][&run=<train_id/eval_id>], #view=datasets[&sub=notused][&ds=duke|ispy2|tcga_breast|mama_mia],
-  // #view=proposals[&sub=targets|pipeline|tests|evidence] (combine with &).
+  // Deep links: #stage=<id>, #step=<1..N>, #theme=light|dark, #view=configs[&sub=options|pooled|shipped],
+  // #view=results[&sub=paper][&run=<train_id/eval_id>], #view=datasets[&sub=notused][&ds=pooled|duke|ispy2|tcga_breast|mama_mia],
+  // #view=proposals[&sub=pooled|models|plan|targets|pipeline|tests|evidence] (combine with &).
   const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
   if (hash.get("theme") === "light" || hash.get("theme") === "dark") root.setAttribute("data-theme", hash.get("theme")), updateThemeLabel();
   if (hash.get("step")) setStep(parseInt(hash.get("step"), 10) - 1);

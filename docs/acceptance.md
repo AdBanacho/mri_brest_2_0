@@ -670,6 +670,17 @@ Open limits:
 * Heads other than the main target use checkpoints selected on the main target, which may cost them performance.
 * Until the deferred runs exist or leave the plan, their rows stay pending and the q values provisional.
 
+## 4aa. Workflow viewer, P10 (executed 2026-12-23, local PC)
+
+The viewer shows the pooled pipeline (12 stages, four gates, plan guard, TCGA last), the use of each collection, the 29
+pooled run files with estimated GPU hours, models, open decisions and task status. It shows no pooled result.
+
+Verified: `sync_data.py --check` and `node --check` pass. Headless Edge loaded 19 views in light and dark at 1440 and
+420 px without console errors. After the last CSS fix only 4 of the 19 views were loaded again. One label in the
+Results tab is 15 px too wide.
+
+Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and must be kept in step with the docs.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

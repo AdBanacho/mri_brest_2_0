@@ -27,7 +27,7 @@
   let detailId = null;
   let sub = "explorer";
   let built = false;
-  const optState = { query: "", group: "", stage: null, structuralOnly: false };
+  const optState = { query: "", group: "", stage: null, structuralOnly: false, pooledOnly: false };
 
   // which shipped config rows map to each structural row
   const usedBy = new Map();
@@ -84,7 +84,7 @@
           <details class="tech" id="cx-rejected">
             <summary>Why ${fmt(CS.enumerated - CS.valid)} of ${fmt(CS.enumerated)} combinations are invalid</summary>
             <div class="inner">
-              <p class="muted">Each combination was checked by <code>schema.validate_combinations</code> (<code>src/mribreast/config/schema.py:214</code>), the same function the CLI runs. First error per combination:</p>
+              <p class="muted">Each combination was checked by <code>schema.validate_combinations</code> (<code>src/mribreast/config/schema.py</code>), the same function the CLI runs. First error per combination:</p>
               <table class="params"><thead><tr><th>Rule message (from the code)</th><th>Combinations</th></tr></thead>
               <tbody>${CS.rejected.map((r) => `<tr><td>${esc(r.message)}</td><td>${fmt(r.count)}</td></tr>`).join("")}</tbody></table>
             </div>
@@ -289,14 +289,16 @@
           <select id="opt-group"><option value="">All groups</option>${groups.map((g) => `<option>${esc(g)}</option>`).join("")}</select>
         </label>
         <label class="check"><input type="checkbox" id="opt-struct"> Only settings that change the pipeline's shape</label>
+        <label class="check"><input type="checkbox" id="opt-pooled"> Only fields added for the pooled study (${CS.fields.filter((f) => f.pooled).length})</label>
         <span id="opt-stage"></span>
         <span id="opt-count" class="muted small" aria-live="polite"></span>
       </div>
-      <p class="muted small">All ${CS.fields.length} keys of <code>src/mribreast/config/fields.tsv</code>. Every key is accepted as <code>--key value</code> by <code>python -m mribreast</code> and as an entry in <code>experiment.conf</code>. <span class="badge id">train_id</span> = part of the experiment identity (changing it means a new training run); <span class="badge st">shape</span> = enumerated in “All valid configurations”.</p>
+      <p class="muted small">All ${CS.fields.length} keys of <code>src/mribreast/config/fields.tsv</code>. Every key is accepted as <code>--key value</code> by <code>python -m mribreast</code> and as an entry in <code>experiment.conf</code>. <span class="badge id">train_id</span> = part of the experiment identity (changing it means a new training run); <span class="badge st">shape</span> = enumerated in “All valid configurations”; <span class="badge pl-new">pooled</span> = added for the pooled study (at its default it leaves every Oncotype run and id unchanged).</p>
       <div id="opt-list"></div>`;
     $("#opt-q").addEventListener("input", (e) => { optState.query = e.target.value.trim().toLowerCase(); renderOptions(); });
     $("#opt-group").addEventListener("change", (e) => { optState.group = e.target.value; renderOptions(); });
     $("#opt-struct").addEventListener("change", (e) => { optState.structuralOnly = e.target.checked; renderOptions(); });
+    $("#opt-pooled").addEventListener("change", (e) => { optState.pooledOnly = e.target.checked; renderOptions(); });
     root.addEventListener("click", (ev) => {
       const s = ev.target.closest("[data-stage]");
       if (s) { W.showStage(s.getAttribute("data-stage")); return; }
@@ -309,6 +311,7 @@
     const list = CS.fields.filter((f) => (!optState.group || f.group === optState.group)
       && (!optState.stage || f.stage === optState.stage)
       && (!optState.structuralOnly || f.structural)
+      && (!optState.pooledOnly || f.pooled)
       && (!q || f.key.toLowerCase().includes(q) || (f.help || "").toLowerCase().includes(q) || f.choices.some((c) => c.toLowerCase().includes(q))));
     const st = optState.stage && W.stages.get(optState.stage);
     $("#opt-stage").innerHTML = st ? `<span class="chip">Stage: ${esc(st.name)} <button type="button" class="linkbtn" id="opt-stage-clear" aria-label="Remove stage filter">&times;</button></span>` : "";
@@ -321,7 +324,7 @@
         <div class="table-wrap"><table class="params opt-table">
           <thead><tr><th>Key</th><th>Type</th><th>Default</th><th>Possible values</th><th>Meaning</th></tr></thead>
           <tbody>${l.map((f) => `<tr>
-            <td><code>${esc(f.key)}</code><br>${f.identity ? '<span class="badge id">train_id</span>' : ""}${f.structural ? ' <span class="badge st">shape</span>' : ""}</td>
+            <td><code>${esc(f.key)}</code><br>${f.identity ? '<span class="badge id">train_id</span>' : ""}${f.structural ? ' <span class="badge st">shape</span>' : ""}${f.pooled ? ' <span class="badge pl-new">pooled</span>' : ""}</td>
             <td>${esc(f.type)}</td>
             <td>${f.default === "" ? '<span class="muted">(empty)</span>' : `<code>${esc(f.default)}</code>`}</td>
             <td>${choiceText(f)}</td>
@@ -343,11 +346,11 @@
   function buildShipped() {
     const root = $("#sub-shipped");
     root.innerHTML = `
-      <p class="muted small">Each file is read the way the controller reads it: <code>TRAIN</code> fixed values plus every combination of <code>TRAIN_GRID</code> (keys sorted, last key varies fastest), and validation tasks = training rows &times; <code>VALIDATE_GRID</code>. Every row was resolved with <code>schema.resolve</code>.</p>
+      <p class="muted small">Each file is read the way the controller reads it: <code>TRAIN</code> fixed values plus every combination of <code>TRAIN_GRID</code> (keys sorted, last key varies fastest), and validation tasks = training rows &times; <code>VALIDATE_GRID</code>. Every row was resolved with <code>schema.resolve</code>. The files of the pooled study (<code>configs/pooled/</code>) are valid too, but they are not part of the enumerated Oncotype configurations; tiers and hours are under <button type="button" class="linkbtn" data-sub-go="pooled">Pooled study runs</button>.</p>
       ${CS.shipped.map((f, fi) => `
         <section class="shipped">
           <h3><code>${esc(f.file)}</code></h3>
-          <p class="small">${fmt(f.trainTasks)} training task(s) · ${fmt(f.validateTasks)} validation task(s) · <b>${new Set(f.rows.map((r) => r.structural)).size} distinct pipeline configuration(s)</b>${Object.keys(f.validateGrid).length ? ` · validate grid: ${Object.entries(f.validateGrid).map(([k, v]) => `<code>${esc(k)}</code> = ${v.map(esc).join(" | ")}`).join(", ")}` : ""}</p>
+          <p class="small">${fmt(f.trainTasks)} training task(s) · ${fmt(f.validateTasks)} validation task(s) · <b>${f.pooled ? "pooled study design" : `${new Set(f.rows.map((r) => r.structural)).size} distinct pipeline configuration(s)`}</b>${Object.keys(f.validateGrid).length ? ` · validate grid: ${Object.entries(f.validateGrid).map(([k, v]) => `<code>${esc(k)}</code> = ${v.map(esc).join(" | ")}`).join(", ")}` : ""}</p>
           <p class="small"><b>Fixed:</b> ${Object.entries(f.fixed).map(([k, v]) => `<code>${esc(k)}=${esc(v)}</code>`).join(" ") || '<span class="muted">defaults</span>'}</p>
           <div class="table-wrap"><table class="params">
             <thead><tr><th>Row</th>${f.axes.map((a) => `<th><code>${esc(a)}</code></th>`).join("")}<th>Valid?</th><th>Configuration</th></tr></thead>
@@ -359,6 +362,7 @@
           </table></div>
         </section>`).join("")}`;
     root.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-sub-go]")) { setSub("pooled"); return; }
       const o = ev.target.closest("[data-open]");
       if (o) { setSub("explorer"); openDetail(Number(o.getAttribute("data-open"))); }
     });
@@ -372,7 +376,7 @@
       t.setAttribute("aria-selected", String(on));
       t.tabIndex = on ? 0 : -1;
     });
-    ["explorer", "options", "shipped"].forEach((n) => { $(`#sub-${n}`).hidden = n !== name; });
+    ["explorer", "options", "pooled", "shipped"].forEach((n) => { $(`#sub-${n}`).hidden = n !== name; });
     if (name === "options") renderOptions();
   }
   const tabs = Array.from(document.querySelectorAll("#config-view .subtab"));
@@ -391,9 +395,10 @@
     if (built) return;
     built = true;
     buildExplorer(); buildOptions(); buildShipped();
+    W.buildPooledRuns($("#sub-pooled")); // pooled.js
     updateExplorer();
     const h = new URLSearchParams(location.hash.replace(/^#/, ""));
-    if (["options", "shipped"].includes(h.get("sub"))) setSub(h.get("sub"));
+    if (["options", "pooled", "shipped"].includes(h.get("sub"))) setSub(h.get("sub"));
     if (h.get("config")) openDetail(Math.max(0, Math.min(rows.length - 1, Number(h.get("config")) - 1)));
   }
   W.onShowConfigs = ensureBuilt;

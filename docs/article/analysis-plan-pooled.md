@@ -124,7 +124,7 @@ Gates may look only at quantities that are not primary or secondary outcomes on 
 | ISPY2 | 980 (316) | ±0.04 | 980 (358) |
 | DUKE | 280 (≈ 76) | ±0.07 | ≈ 900 (≈ 160) |
 | UCSF-sagittal | 231 (60) | ±0.08 | ≈ 210 (≈ 50) |
-| TCGA | – | – | 91 (≈ 15), descriptive |
+| TCGA | – | – | 91 (11), descriptive |
 
 ## 8. Relation to the Oncotype analysis
 

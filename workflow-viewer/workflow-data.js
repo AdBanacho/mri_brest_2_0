@@ -2,16 +2,16 @@
 window.WORKFLOW = {
  "meta": {
   "project": "mribreast 2.0 (folder mri_brest_2_0)",
-  "title": "MRI breast pipeline: Oncotype DX risk from MRI + tabular data",
-  "analysedOn": "2026-12-22",
+  "title": "MRI breast pipeline: Oncotype DX, pCR and receptor status from MRI",
+  "analysedOn": "2026-12-23",
   "schemaVersion": 1,
-  "oneLiner": "Predicts whether a breast cancer patient's Oncotype DX recurrence score is high (>18) or low (<=18) from DCE-MRI images and tabular features, using patient-grouped nested cross-validation and late fusion of an image model and a tabular model.",
-  "howToRead": "Read the columns from left to right. On Helios, pipeline.sh runs every stage from one login-node command: it fetches the non-image files, downloads and converts the Duke images, computes MRI-CORE masks and embeddings, warms the image cache, then submits the screening campaign and the multi-target campaign (targets_v1). The controller turns each campaign config into one command per experiment. Train fits one image model and one tabular model per cross-validation fold. Validate scores the held-out patients, fuses the two models and tunes decision thresholds. The external-cohort column prepares I-SPY2, TCGA and MAMA-MIA and applies a finished Duke image model to them unchanged. Summarize ranks all configurations and lists external checks apart.",
+  "oneLiner": "Two studies on one code base. Oncotype study: high (>18) or low (<=18) Oncotype DX recurrence score from DCE-MRI and tabular features on Duke, with patient-grouped nested cross-validation and late fusion. Pooled study: pCR and receptor status from pre-treatment DCE-MRI, trained on several public collections and tested on a collection the model has never seen.",
+  "howToRead": "Top part, left to right: the Oncotype study. On Helios, pipeline.sh fetches the non-image files, downloads and converts the Duke images, computes MRI-CORE masks and embeddings, warms the image cache, then submits the screening campaign and the multi-target campaign (targets_v1). The controller turns each campaign config into one command per experiment. Train fits one image model and one tabular model per cross-validation fold. Validate scores the held-out patients, fuses the two models and tunes decision thresholds. The external-cohort column prepares I-SPY2, TCGA and MAMA-MIA and applies a finished Duke image model to them unchanged. Summarize ranks all configurations and lists external checks apart. Bottom part: the pooled study (pCR paper and Virtual biopsy). It adds its own data, segmentation and feature stages, stops at gates and at a guard on the analysis plan, and then uses the same controller, train and validate code as the top part. TCGA is its last step. Nothing in the bottom part has run on Helios or on real images yet; its hours are estimates.",
   "entryPoints": [
    {
     "command": "bash pipeline.sh plan | submit | status [--from STAGE] [--only a,b] [--datasets ...] [--runs ...]",
     "file": "pipeline.sh",
-    "role": "One entry point on the Helios login node (inside tmux): env -> fetch -> duke -> mricore -> warmup -> campaign -> targets -> external -> extcheck. Each stage is skipped when its outputs exist; re-run to resume"
+    "role": "One entry point on the Helios login node (inside tmux): env -> fetch -> duke -> mricore -> warmup -> campaign -> targets -> external -> pooled_data -> pooled_seg -> pooled_features -> pooled -> extcheck. Each stage is skipped when its outputs exist; re-run to resume"
    },
    {
     "command": "bash run_experiment.sh --train|--validate|--summarize|--prepare [--local] [--config FILE]",
@@ -24,7 +24,7 @@ window.WORKFLOW = {
     "role": "Python composition root; the only place that builds concrete sources, mask providers and branch trainers"
    },
    {
-    "command": "python -m mribreast prepare-data {nbia-download,dicom-to-nifti,nifti-info,mama-mia-*,segment-mri-core,mricore-embed}  |  python -m mribreast.prepare.external {external-fetch,-select,-check,-download,-reorient,-cohort}",
+    "command": "python -m mribreast prepare-data {nbia-download,dicom-to-nifti,nifti-info,mama-mia-*,segment-mri-core,mricore-embed,pooled-phases,pooled-seg-*,radiomics,tcga-les-*}  |  python -m mribreast.prepare.external {external-fetch,-select,-check,-download,-reorient,-cohort}",
     "file": "src/mribreast/prepare/cli.py",
     "role": "Separate data-preparation tools with their own optional dependencies (.[prepare], .[segment])"
    },
@@ -44,6 +44,16 @@ window.WORKFLOW = {
     "role": "Multi-target campaign W1 (roots runs/targets_v1, $SCRATCH/targets_v1, split_scheme=master): train -> validate per run file T01-T05, one summarize (per-target tables, Table S6). T03 (image) only with FULL_COHORT_IMAGES=1. pipeline.sh stage targets"
    },
    {
+    "command": "bash configs/pooled/submit.sh [--list | --status | --dry-run] [--tier=...] [--set-hours-3d=X] [P01 ...]",
+    "file": "configs/pooled/README.md",
+    "role": "Pooled study: train -> validate per run file, one job ledger and a hard limit of 400 GPU-h. Runs wait while a gate or the analysis plan is open. pipeline.sh stage pooled"
+   },
+   {
+    "command": "python -m mribreast paper --study pcr|receptor --journal radiology-ai|eur-radiol",
+    "file": "src/mribreast/reporting/pooled.py",
+    "role": "Tables and figures of the two pooled papers from finished evaluations"
+   },
+   {
     "command": "src/mribreast/config/fields.tsv",
     "file": "src/mribreast/config/fields.tsv",
     "role": "Single field registry read by both Bash and Python (key, section, type, default, choices, identity)"
@@ -59,9 +69,13 @@ window.WORKFLOW = {
     "role": "Copies a results tree with a SHA-256 manifest and writes FROZEN; every stage refuses to write below a FROZEN file"
    }
   ],
-  "labelNote": "Label: Oncotype DX recurrence score <=18 -> class 0, >18 -> class 1 (optional 3-class <=18 / (18,31] / >31). These cut-offs are research definitions of this project, not clinical guidance. oncotype_score is never used as a predictor.",
+  "labelNote": "Label: Oncotype DX recurrence score <=18 -> class 0, >18 -> class 1 (optional 3-class <=18 / (18,31] / >31). These cut-offs are research definitions of this project, not clinical guidance. oncotype_score is never used as a predictor. Pooled study: pCR = ypT0/is ypN0; triple-negative = HR- and HER2-. Collection and scanner are never predictors.",
   "placeholderNote": "All examples in this viewer are illustrative placeholders (IDs such as PLACEHOLDER-P001). No real patient data is shown or was read to build it.",
   "sources": [
+   "docs/research/pooled-design.md",
+   "docs/pooled-runbook.md",
+   "configs/pooled/**",
+   "docs/article/analysis-plan-pooled.md",
    "configs/targets/README.md",
    "src/mribreast/data/targets.tsv",
    "src/mribreast/data/allowed_predictors_v2.json",
@@ -128,6 +142,15 @@ window.WORKFLOW = {
    "subtitle": "across runs",
    "col": 6,
    "span": 1
+  },
+  {
+   "id": "pooled",
+   "title": "7. Pooled study: pCR paper and Virtual biopsy",
+   "subtitle": "separate from Oncotype; tested on synthetic data only, not run on Helios or on real images yet; all hours are estimates",
+   "col": 0,
+   "span": 7,
+   "row": 7,
+   "rowSpan": 2
   }
  ],
  "stages": [
@@ -199,7 +222,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/cli.py",
      "symbol": "cmd_make_synthetic",
-     "line": 192
+     "line": 439
     },
     {
      "file": "src/mribreast/synthetic/dataset.py",
@@ -208,11 +231,13 @@ window.WORKFLOW = {
     },
     {
      "file": "src/mribreast/synthetic/duke.py",
-     "symbol": "write_duke_tables"
+     "symbol": "write_duke_tables",
+     "line": 143
     },
     {
      "file": "src/mribreast/synthetic/imaging.py",
-     "symbol": "write_nifti_series / write_2d_dataset / write_masks"
+     "symbol": "write_nifti_series / write_2d_dataset / write_masks",
+     "line": 107
     }
    ],
    "details": [
@@ -279,27 +304,27 @@ window.WORKFLOW = {
     {
      "file": "pipeline.sh",
      "symbol": "stage_duke",
-     "line": 332
+     "line": 381
     },
     {
      "file": "src/mribreast/prepare/external.py",
      "symbol": "select",
-     "line": 549
+     "line": 564
     },
     {
      "file": "src/mribreast/prepare/external.py",
      "symbol": "check",
-     "line": 576
+     "line": 591
     },
     {
      "file": "src/mribreast/prepare/external.py",
      "symbol": "download",
-     "line": 632
+     "line": 647
     },
     {
      "file": "src/mribreast/prepare/nbia.py",
      "symbol": "download_studies",
-     "line": 190
+     "line": 194
     }
    ],
    "details": [
@@ -367,22 +392,22 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/prepare/cli.py",
      "symbol": "_dicom_to_nifti",
-     "line": 46
+     "line": 57
     },
     {
      "file": "src/mribreast/prepare/dicom_to_nifti.py",
      "symbol": "convert_tree",
-     "line": 236
+     "line": 270
     },
     {
      "file": "src/mribreast/prepare/dicom_to_nifti.py",
      "symbol": "inspect_series",
-     "line": 100
+     "line": 102
     },
     {
      "file": "pipeline.sh",
      "symbol": "stage_duke",
-     "line": 332
+     "line": 381
     }
    ],
    "details": [
@@ -486,17 +511,17 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/prepare/cli.py",
      "symbol": "_segment",
-     "line": 142
+     "line": 153
     },
     {
      "file": "src/mribreast/prepare/segmentation/pipeline.py",
      "symbol": "run_nifti",
-     "line": 326
+     "line": 352
     },
     {
      "file": "src/mribreast/prepare/segmentation/pipeline.py",
      "symbol": "segment_volume",
-     "line": 162
+     "line": 176
     },
     {
      "file": "src/mribreast/prepare/segmentation/mri_core.py",
@@ -606,22 +631,22 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/prepare/mricore_embed.py",
      "symbol": "run",
-     "line": 288
+     "line": 420
     },
     {
      "file": "src/mribreast/prepare/mricore_embed.py",
      "symbol": "study_embedding",
-     "line": 233
+     "line": 252
     },
     {
      "file": "src/mribreast/prepare/mricore_embed.py",
      "symbol": "map_backbone_state / load_encoder",
-     "line": 122
+     "line": 141
     },
     {
      "file": "src/mribreast/data/mricore.py",
      "symbol": "merge_mricore",
-     "line": 56
+     "line": 67
     },
     {
      "file": "run_mricore_embed.slurm",
@@ -731,12 +756,12 @@ window.WORKFLOW = {
     {
      "file": "run_experiment.slurm",
      "symbol": "build_command",
-     "line": 484
+     "line": 485
     },
     {
      "file": "run_experiment.slurm",
      "symbol": "run_task",
-     "line": 596
+     "line": 597
     },
     {
      "file": "experiment.conf",
@@ -816,27 +841,27 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/cli.py",
      "symbol": "required_inputs",
-     "line": 50
+     "line": 60
     },
     {
      "file": "src/mribreast/config/schema.py",
      "symbol": "resolve",
-     "line": 189
+     "line": 190
     },
     {
      "file": "src/mribreast/config/schema.py",
      "symbol": "validate_combinations",
-     "line": 214
+     "line": 215
     },
     {
      "file": "src/mribreast/config/schema.py",
      "symbol": "train_id",
-     "line": 357
+     "line": 783
     },
     {
      "file": "src/mribreast/config/schema.py",
      "symbol": "eval_id",
-     "line": 369
+     "line": 853
     }
    ],
    "details": [
@@ -896,17 +921,17 @@ window.WORKFLOW = {
     {
      "file": "pipeline.sh",
      "symbol": "stage_warmup",
-     "line": 400
+     "line": 449
     },
     {
      "file": "src/mribreast/cli.py",
      "symbol": "cmd_prepare",
-     "line": 124
+     "line": 220
     },
     {
      "file": "src/mribreast/imaging/cache.py",
      "symbol": "VolumeCache",
-     "line": 143
+     "line": 177
     }
    ],
    "details": [
@@ -986,22 +1011,22 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/cli.py",
      "symbol": "build_cohort",
-     "line": 80
+     "line": 136
     },
     {
      "file": "src/mribreast/data/duke.py",
      "symbol": "DukeCohortSource.load",
-     "line": 424
+     "line": 516
     },
     {
      "file": "src/mribreast/data/duke.py",
      "symbol": "select_studies_legacy",
-     "line": 253
+     "line": 308
     },
     {
      "file": "src/mribreast/data/duke.py",
      "symbol": "select_studies_general",
-     "line": 286
+     "line": 345
     }
    ],
    "details": [
@@ -1090,7 +1115,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/data/duke.py",
      "symbol": "add_tabular_groups",
-     "line": 376
+     "line": 437
     },
     {
      "file": "src/mribreast/data/imaging_features.py",
@@ -1100,7 +1125,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/data/predictor_policy.py",
      "symbol": "PredictorPolicy / check_label_leakage",
-     "line": 150
+     "line": 63
     }
    ],
    "details": [
@@ -1177,27 +1202,27 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/protocol/train.py",
      "symbol": "run_training",
-     "line": 108
+     "line": 120
     },
     {
      "file": "src/mribreast/protocol/splits.py",
      "symbol": "make_split_plan",
-     "line": 140
+     "line": 230
     },
     {
      "file": "src/mribreast/protocol/splits.py",
      "symbol": "make_inner_calibration_split",
-     "line": 49
+     "line": 87
     },
     {
      "file": "src/mribreast/protocol/splits.py",
      "symbol": "validate_split_plan",
-     "line": 205
+     "line": 586
     },
     {
      "file": "src/mribreast/protocol/splits.py",
      "symbol": "make_master_table",
-     "line": 221
+     "line": 526
     }
    ],
    "details": [
@@ -1205,7 +1230,8 @@ window.WORKFLOW = {
     "separate: calibration patients are split again (seed + fold + 1000) into selection and threshold.",
     "outer (historical image-only): the outer fold selects the checkpoint and is evaluated - optimistic, flagged as selection_uses_outer_eval.",
     "Frozen: an existing split_manifest.csv is reused and verified, never regenerated. An existing train dir with different identity raises ArtifactMismatch.",
-    "Leakage checks live in tests/review/test_review_splits_leakage.py."
+    "Leakage checks live in tests/review/test_review_splits_leakage.py.",
+    "Pooled study: split_scheme=leave_collection_out makes one outer fold per collection group (ISPY2, DUKE, UCSF-sagittal); final trains on all of them for the single TCGA test."
    ],
    "example": "PLACEHOLDER: fold 1 -> fit: 60% of patients, calibration: 20%, outer_eval: 20%",
    "uncertain": []
@@ -1296,17 +1322,17 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/imaging/datasets.py",
      "symbol": "ItemBuilder",
-     "line": 72
+     "line": 92
     },
     {
      "file": "src/mribreast/imaging/datasets.py",
      "symbol": "ImageDataset",
-     "line": 249
+     "line": 273
     },
     {
      "file": "src/mribreast/imaging/loader.py",
      "symbol": "StudyVolumeLoader",
-     "line": 27
+     "line": 37
     },
     {
      "file": "src/mribreast/imaging/volume.py",
@@ -1316,7 +1342,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/imaging/masks/policies.py",
      "symbol": "resolve_mask / apply_mask_mode",
-     "line": 91
+     "line": 122
     },
     {
      "file": "src/mribreast/imaging/boxes/policies.py",
@@ -1326,7 +1352,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/imaging/annotations.py",
      "symbol": "erase_background_box",
-     "line": 143
+     "line": 230
     }
    ],
    "details": [
@@ -1430,7 +1456,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/models/image_branch.py",
      "symbol": "ImageBranch.fit",
-     "line": 263
+     "line": 309
     },
     {
      "file": "src/mribreast/models/classifier.py",
@@ -1457,7 +1483,8 @@ window.WORKFLOW = {
     "Class weights: total / (K * max(count, 1)), positive class multiplied by positive_boost.",
     "ModelCheckpoint(monitor=val_auc_roc, mode=max, save_top_k=1, save_last=True). Metrics are computed per study.",
     "Training loader is not shuffled (legacy); a trailing batch of exactly one sample is dropped (BatchNorm).",
-    "Probabilities use a float64 softmax to avoid artificial ROC-AUC ties."
+    "Probabilities use a float64 softmax to avoid artificial ROC-AUC ties.",
+    "Pooled study: one multi-task network with one head per target, five seeds averaged (models/multitask.py, protocol/ensemble.py)."
    ],
    "example": "PLACEHOLDER: best epoch 12 of 30, val_auc_roc = PLACEHOLDER",
    "uncertain": []
@@ -1526,7 +1553,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/tabular/branch.py",
      "symbol": "TabularBranch.fit",
-     "line": 176
+     "line": 175
     },
     {
      "file": "src/mribreast/tabular/preprocessing.py",
@@ -1536,17 +1563,17 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/tabular/lasso.py",
      "symbol": "LassoFeatureSelector",
-     "line": 75
+     "line": 77
     },
     {
      "file": "src/mribreast/tabular/models.py",
      "symbol": "make_tabular_model",
-     "line": 103
+     "line": 105
     },
     {
      "file": "src/mribreast/tabular/models.py",
      "symbol": "balanced_sample_weights",
-     "line": 31
+     "line": 33
     }
    ],
    "details": [
@@ -1603,22 +1630,22 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/protocol/train.py",
      "symbol": "run_training (fold loop)",
-     "line": 182
+     "line": 120
     },
     {
      "file": "src/mribreast/artifacts/core.py",
      "symbol": "atomic_dir",
-     "line": 146
+     "line": 242
     },
     {
      "file": "src/mribreast/artifacts/core.py",
      "symbol": "mark_complete",
-     "line": 139
+     "line": 235
     },
     {
      "file": "src/mribreast/protocol/train.py",
      "symbol": "aggregate_lasso_stability",
-     "line": 79
+     "line": 91
     }
    ],
    "details": [
@@ -1677,12 +1704,12 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/cli.py",
      "symbol": "cmd_validate",
-     "line": 166
+     "line": 315
     },
     {
      "file": "src/mribreast/protocol/validate.py",
      "symbol": "run_validation",
-     "line": 90
+     "line": 193
     },
     {
      "file": "src/mribreast/protocol/manifests.py",
@@ -1754,17 +1781,17 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/protocol/validate.py",
      "symbol": "_predict",
-     "line": 61
+     "line": 71
     },
     {
      "file": "src/mribreast/protocol/validate.py",
      "symbol": "_units",
-     "line": 42
+     "line": 52
     },
     {
      "file": "src/mribreast/imaging/datasets.py",
      "symbol": "aggregate_study_probs",
-     "line": 434
+     "line": 480
     }
    ],
    "details": [
@@ -1811,23 +1838,24 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/protocol/fusion.py",
      "symbol": "fuse_probabilities",
-     "line": 68
+     "line": 69
     },
     {
      "file": "src/mribreast/protocol/fusion.py",
      "symbol": "fuse_aligned",
-     "line": 95
+     "line": 118
     },
     {
      "file": "src/mribreast/protocol/fusion.py",
      "symbol": "align_to_reference",
-     "line": 37
+     "line": 38
     }
    ],
    "details": [
     "alpha = 1 or 0 returns the single branch unchanged (avoids float noise changing ROC-AUC ties).",
     "Alignment rejects missing, duplicate or unexpected studies and rows that are not distributions.",
-    "Skipped when only one branch is configured (branches=image or branches=tabular)."
+    "Skipped when only one branch is configured (branches=image or branches=tabular).",
+    "Pooled study: fusion_alpha_selection=inner chooses alpha from 0.25, 0.5 and 0.75 on inner patients of each fold; Oncotype runs keep a fixed alpha."
    ],
    "example": "PLACEHOLDER: 0.5 * 0.62 + 0.5 * 0.48 = 0.55",
    "uncertain": []
@@ -1951,7 +1979,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/protocol/validate.py",
      "symbol": "run_validation (publish block)",
-     "line": 274
+     "line": 193
     },
     {
      "file": "src/mribreast/reporting/tables.py",
@@ -1961,11 +1989,12 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/reporting/report.py",
      "symbol": "validation_report",
-     "line": 48
+     "line": 60
     },
     {
      "file": "src/mribreast/reporting/plots.py",
-     "symbol": "save_roc / save_confusion"
+     "symbol": "save_roc / save_confusion",
+     "line": 35
     }
    ],
    "details": [
@@ -2049,22 +2078,22 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/cli.py",
      "symbol": "cmd_summarize",
-     "line": 180
+     "line": 350
     },
     {
      "file": "src/mribreast/reporting/summarize.py",
      "symbol": "summarize",
-     "line": 201
+     "line": 209
     },
     {
      "file": "src/mribreast/reporting/summarize.py",
      "symbol": "collect_results",
-     "line": 97
+     "line": 104
     },
     {
      "file": "src/mribreast/reporting/summarize.py",
      "symbol": "rank_configurations",
-     "line": 173
+     "line": 181
     },
     {
      "file": "src/mribreast/reporting/targets.py",
@@ -2091,7 +2120,7 @@ window.WORKFLOW = {
    "row": 0,
    "kind": "core",
    "command": "bash pipeline.sh plan | submit | status",
-   "summary": "A single command on the Helios login node that runs or submits every stage in order: environment check, file fetch, Duke images, MRI-CORE, cache warm-up, campaign, multi-target campaign, external cohorts and external checks. It skips whatever is already done, so running it again resumes.",
+   "summary": "A single command on the Helios login node that runs or submits every stage in order: environment check, file fetch, Duke images, MRI-CORE, cache warm-up, campaign, multi-target campaign, external cohorts, the pooled study and external checks. It skips whatever is already done, so running it again resumes.",
    "purpose": "Drive the whole pipeline on Helios with dependencies between Slurm jobs and resume from outputs.",
    "inputs": [
     {
@@ -2147,12 +2176,12 @@ window.WORKFLOW = {
     {
      "file": "pipeline.sh",
      "symbol": "STAGES",
-     "line": 46
+     "line": 63
     },
     {
      "file": "pipeline.sh",
      "symbol": "stage_env",
-     "line": 291
+     "line": 330
     },
     {
      "file": "docs/slurm.md",
@@ -2161,14 +2190,14 @@ window.WORKFLOW = {
     }
    ],
    "details": [
-    "Stage order: env -> fetch -> duke -> mricore -> warmup -> campaign -> targets -> external -> extcheck. external runs after campaign and targets so the GPU work is queued before login-node downloads start. targets is skipped when configs/targets is absent or runs/targets_v1/summary/targets/target_summary.csv exists.",
+    "Stage order: env -> fetch -> duke -> mricore -> warmup -> campaign -> targets -> external -> pooled_data -> pooled_seg -> pooled_features -> pooled -> extcheck. external runs after campaign and targets so the GPU work is queued before login-node downloads start. targets is skipped when configs/targets is absent or runs/targets_v1/summary/targets/target_summary.csv exists.",
     "env (login node, no Python): Bash/sbatch, checkout state, run_experiment.sh --dry-run on the campaign base.",
     "Must exist beforehand: the checkout, Slurm, module load ML-bundle, and the MRI-CORE checkpoint (copied with scp). Everything else is fetched.",
     "Durations from the docs, not measured end to end: Duke images ~85-104 GB, I-SPY2 pilot 14.9 GB, TCGA 16.1 GB, MAMA-MIA 2.7 GB; one full 3D training ~8-10 h."
    ],
    "example": "PLACEHOLDER: bash pipeline.sh plan -> env done, fetch done, duke queued (job PLACEHOLDER-JOB-ID), ...",
    "uncertain": [
-    "Fake-Slurm tested only (tests/slurm/test_pipeline.sh, 10 checks); not yet run on Helios (docs/acceptance.md §4k)."
+    "Fake-Slurm tested only (tests/slurm/test_pipeline.sh); not yet run on Helios (docs/acceptance.md §4k)."
    ]
   },
   {
@@ -2225,7 +2254,7 @@ window.WORKFLOW = {
     {
      "file": "pipeline.sh",
      "symbol": "stage_fetch",
-     "line": 318
+     "line": 367
     },
     {
      "file": "docs/datasets/external-contract.md",
@@ -2304,7 +2333,7 @@ window.WORKFLOW = {
     {
      "file": "pipeline.sh",
      "symbol": "stage_campaign",
-     "line": 427
+     "line": 466
     }
    ],
    "details": [
@@ -2404,7 +2433,7 @@ window.WORKFLOW = {
     {
      "file": "pipeline.sh",
      "symbol": "stage_targets",
-     "line": 470
+     "line": 509
     },
     {
      "file": "src/mribreast/data/targets.tsv",
@@ -2413,7 +2442,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/protocol/splits.py",
      "symbol": "make_master_table",
-     "line": 221
+     "line": 526
     },
     {
      "file": "src/mribreast/reporting/targets.py",
@@ -2633,17 +2662,17 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/prepare/external.py",
      "symbol": "select",
-     "line": 549
+     "line": 564
     },
     {
      "file": "src/mribreast/prepare/external.py",
      "symbol": "check",
-     "line": 576
+     "line": 591
     },
     {
      "file": "pipeline.sh",
      "symbol": "stage_external",
-     "line": 460
+     "line": 532
     }
    ],
    "details": [
@@ -2700,7 +2729,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/prepare/external.py",
      "symbol": "download",
-     "line": 632
+     "line": 647
     }
    ],
    "details": [
@@ -2762,7 +2791,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/prepare/mama_mia.py",
      "symbol": "convert_cases",
-     "line": 666
+     "line": 688
     }
    ],
    "details": [
@@ -2814,12 +2843,12 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/prepare/external.py",
      "symbol": "reorient_tree",
-     "line": 1017
+     "line": 1032
     },
     {
      "file": "prepare_external.slurm",
      "symbol": "REORIENT_TO",
-     "line": 52
+     "line": 55
     }
    ],
    "details": [
@@ -2875,7 +2904,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/prepare/external.py",
      "symbol": "_cmd_cohort",
-     "line": 1040
+     "line": 1055
     },
     {
      "file": "docs/datasets/external-contract.md",
@@ -2884,7 +2913,7 @@ window.WORKFLOW = {
    ],
    "details": [
     "rs_research is the TCGA research recurrence score, not Oncotype; oncotype_score exists for Duke only and is never a predictor.",
-    "TCGA: no masks_manifest.csv yet (.les box coordinates unverified), mask_available = 0."
+    "TCGA: no masks_manifest.csv yet, mask_available = 0. For the pooled study the masks come from tcga-les-check and tcga-les-convert once a convention is chosen on real images."
    ],
    "example": "PLACEHOLDER: PLACEHOLDER-P001, PLACEHOLDER-STUDY, ispy2, ..._ph0|..._ph1|..., 7",
    "uncertain": [
@@ -2953,7 +2982,7 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/protocol/external.py",
      "symbol": "run_external_evaluation",
-     "line": 131
+     "line": 138
     },
     {
      "file": "src/mribreast/reporting/external.py",
@@ -2963,12 +2992,12 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/cli.py",
      "symbol": "build_external",
-     "line": 182
+     "line": 270
     },
     {
      "file": "pipeline.sh",
      "symbol": "stage_extcheck",
-     "line": 534
+     "line": 833
     },
     {
      "file": "docs/protocol.md",
@@ -3026,27 +3055,887 @@ window.WORKFLOW = {
     {
      "file": "src/mribreast/artifacts/core.py",
      "symbol": "archive_tree",
-     "line": 65
+     "line": 66
     },
     {
      "file": "src/mribreast/artifacts/core.py",
      "symbol": "frozen_marker",
-     "line": 39
+     "line": 40
     },
     {
      "file": "src/mribreast/cli.py",
      "symbol": "cmd_archive",
-     "line": 388
+     "line": 490
     }
    ],
    "details": [
     "A FROZEN file in a directory or any ancestor makes prepare/train/validate/summarize/paper refuse to write there (FrozenArtifactError) and the controller refuse CLEAN_BEFORE_*.",
     "v1 (2026-12-22, local PC): 2,064 files, 56.6 MB archived to runs/archive/oncotype_v1 and the external disk; both verify intact.",
-    "box_convention=legacy reproduces the v1 train_ids."
+    "box_convention=legacy reproduces the v1 train_ids.",
+    "No pooled result is stored in or taken from the v1 archive."
    ],
    "example": "PLACEHOLDER: runs/archive/oncotype_v1/FROZEN",
    "uncertain": [
     "Not yet done on Helios (same freeze, and an archive of the v1 checkpoints on scratch; docs/acceptance.md §4e)."
+   ]
+  },
+  {
+   "id": "pooled_data",
+   "name": "Pooled images & phases",
+   "lane": "pooled",
+   "col": 0,
+   "row": 7,
+   "kind": "core",
+   "command": "pipeline.sh (stage pooled_data) -> prepare_mama_mia.slurm, prepare_external.slurm (Duke full cohort) -> prepare-data pooled-phases",
+   "summary": "Collects the pre-treatment scans of five public collections and picks the same three moments for every patient: before contrast, early after contrast and late after contrast. The moments are chosen by the time of the scan, not by its position in the list, because hospitals scan at different intervals.",
+   "purpose": "Images of all pooled collections, one phase record per study (rule pooled-phases-v1) and one harmonised cohort table.",
+   "inputs": [
+    {
+     "name": "MAMA-MIA images",
+     "description": "ISPY1, ISPY2 and NACT from Synapse (needs a token in the login shell). DUKE images are never fetched"
+    },
+    {
+     "name": "Duke full cohort",
+     "description": "all 922 patients, about 350 GB of DICOM until it is deleted (estimate)"
+    },
+    {
+     "name": "TCGA cohort.csv + NIfTI",
+     "description": "from the external-cohorts stage"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "phase_records.csv",
+     "description": "pre / early / late series per study, by time and by index"
+    },
+    {
+     "name": "phase_audit.csv, phase_summary.json",
+     "description": "excluded studies and why"
+    },
+    {
+     "name": "mama_mia/converted/cohort.csv",
+     "description": "harmonised labels"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "POOLED_DUKE_FULL",
+     "default": "1",
+     "note": "0 = only Duke series already converted; not for the final study"
+    },
+    {
+     "key": "phase_selection",
+     "default": "time",
+     "note": "index = sensitivity runs O08/O09 (deferred)"
+    }
+   ],
+   "libraries": [
+    "nibabel",
+    "pydicom",
+    "pandas",
+    "synapseclient"
+   ],
+   "source": [
+    {
+     "file": "pipeline.sh",
+     "symbol": "stage_pooled_data",
+     "line": 585
+    },
+    {
+     "file": "src/mribreast/prepare/phases.py",
+     "symbol": "rule pooled-phases-v1"
+    },
+    {
+     "file": "src/mribreast/data/pooled.py",
+     "symbol": "PooledCohortSource",
+     "line": 324
+    },
+    {
+     "file": "docs/pooled-runbook.md",
+     "symbol": "Step 0 and step 1"
+    }
+   ],
+   "details": [
+    "Early = the post-contrast phase at 120-180 s nearest 150 s, else the first one. Late = after the early one, at 450-600 s nearest 525 s, else the last one. Studies without usable times use phases 0, 1, 2.",
+    "Every patient has one canonical key; MAMA-MIA DUKE cases are our own Duke patients and are dropped.",
+    "Check the free scratch space on Helios first: the parts add up to roughly 600-700 GB if nothing is deleted (estimate)."
+   ],
+   "example": "PLACEHOLDER: PLACEHOLDER-P001 -> pre 0 s, early PLACEHOLDER s, late PLACEHOLDER s",
+   "uncertain": [
+    "Not run on Helios or on real images yet (docs/acceptance.md §4p).",
+    "Acquisition times in real Duke and TCGA DICOM are unverified."
+   ]
+  },
+  {
+   "id": "pooled_seg",
+   "name": "Lesion masks, all collections",
+   "lane": "pooled",
+   "col": 0,
+   "row": 8,
+   "kind": "core",
+   "command": "pipeline.sh (stage pooled_seg) -> segment_mri_core.slurm STAGE=train | eval | predict -> prepare-data pooled-seg-*",
+   "summary": "Every collection must show the tumour in the same way. Experts outlined it for part of the patients. A segmentation model learns from those outlines, is tested on a collection it has not seen, and then outlines the remaining Duke patients.",
+   "purpose": "Fine-tune MRI-CORE for lesion segmentation, measure Dice on held-out collections, predict masks for Duke patients without an expert mask, write one mask manifest.",
+   "inputs": [
+    {
+     "name": "Expert masks",
+     "description": "MAMA-MIA, 1,506 cases including 291 Duke patients"
+    },
+    {
+     "name": "Duke annotation boxes",
+     "description": "prompts"
+    },
+    {
+     "name": "MRI-CORE checkpoint",
+     "description": "must be copied to Helios by hand"
+    },
+    {
+     "name": "TCGA lesion masks",
+     "description": "made from the .les files with tcga-les-check and tcga-les-convert; a person chooses the coordinate convention"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "evaluation/gate_g_s.json",
+     "description": "result of gate G-S"
+    },
+    {
+     "name": "predict/qc_sheet/*.png",
+     "description": "30 predicted masks for visual review"
+    },
+    {
+     "name": "unified/mask_manifest.csv",
+     "description": "expert and predicted masks of all collections"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "NNUNET_DUKE_MASKS",
+     "default": "(unset)",
+     "note": "published nnU-Net masks for the comparison in gate G-S"
+    },
+    {
+     "key": "TCGA_MASK_MANIFEST",
+     "default": "(unset)",
+     "note": "without it every TCGA patient is dropped"
+    }
+   ],
+   "libraries": [
+    "torch",
+    "mri_foundation (external)",
+    "nibabel"
+   ],
+   "source": [
+    {
+     "file": "pipeline.sh",
+     "symbol": "stage_pooled_seg",
+     "line": 676
+    },
+    {
+     "file": "src/mribreast/prepare/segmentation/train.py",
+     "symbol": "pooled-seg-train"
+    },
+    {
+     "file": "src/mribreast/prepare/segmentation/evaluate.py",
+     "symbol": "pooled-seg-eval"
+    },
+    {
+     "file": "src/mribreast/prepare/tcga_lesions.py",
+     "symbol": "tcga-les-*"
+    },
+    {
+     "file": "docs/segmentation-mri-core.md",
+     "symbol": "pooled segmentation"
+    }
+   ],
+   "details": [
+    "Four leave-one-collection-out folds plus one final model. Adapters, prompt encoder and decoder are trained; the rest of MRI-CORE stays frozen.",
+    "The segmenter sees images and masks only, never a target label. Which collections trained it is recorded.",
+    "The content of the mask manifest is part of every train_id: supply the TCGA masks before the study starts."
+   ],
+   "example": "PLACEHOLDER: PLACEHOLDER-P001, mask_origin=predicted_mri_core, qc_flag=0",
+   "uncertain": [
+    "Not run on Helios or on real images yet (docs/acceptance.md §4r).",
+    "The coordinate convention of the TCGA .les files is unknown until it is checked on the real images."
+   ]
+  },
+  {
+   "id": "gate_gs",
+   "name": "Gate G-S: segmentation",
+   "lane": "pooled",
+   "col": 1,
+   "row": 7,
+   "kind": "gate",
+   "command": "prepare-data pooled-seg-eval -> evaluation/gate_g_s.json; read by configs/pooled/guard.sh",
+   "summary": "A stop sign. The automatic tumour outlines must be good enough before any model may use them.",
+   "purpose": "Block every pooled run until the segmentation is good enough.",
+   "inputs": [
+    {
+     "name": "dice_per_case.csv",
+     "description": "held-out Duke cases with an expert mask"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "status",
+     "description": "pass | incomplete | fail"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "POOLED_ACCEPT_GS_INCOMPLETE",
+     "default": "0",
+     "note": "1 accepts a missing nnU-Net comparison (must be reported); a fail always blocks"
+    }
+   ],
+   "libraries": [],
+   "source": [
+    {
+     "file": "configs/pooled/guard.sh",
+     "symbol": "pooled_segmentation_open",
+     "line": 28
+    },
+    {
+     "file": "docs/pooled-runbook.md",
+     "symbol": "4. Gates"
+    }
+   ],
+   "details": [
+    "Passes when the median Dice on held-out Duke is at least 0.75 and at least the nnU-Net result minus 0.05 on the same cases.",
+    "incomplete = the nnU-Net masks are missing. The nnU-Net was trained on these patients, so it is an optimistic comparator."
+   ],
+   "example": "PLACEHOLDER: status = PLACEHOLDER",
+   "uncertain": [
+    "Not evaluated yet."
+   ]
+  },
+  {
+   "id": "pooled_features",
+   "name": "Frozen features",
+   "lane": "pooled",
+   "col": 1,
+   "row": 8,
+   "kind": "core",
+   "command": "pipeline.sh (stage pooled_features) -> pooled_features.slurm -> prepare-data mricore-embed --roi mask | radiomics",
+   "summary": "Turns each tumour into a list of numbers in two ways: with a pretrained MRI model that is not trained further, and with classical shape and texture measurements. Simple models can then be trained on these numbers.",
+   "purpose": "Per-study feature tables for R1, R1-mt (MRI-CORE) and RAD (PyRadiomics), same definition in every collection.",
+   "inputs": [
+    {
+     "name": "unified/mask_manifest.csv",
+     "description": "lesion masks"
+    },
+    {
+     "name": "phase_records.csv",
+     "description": "pre, early and late phase"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "mricore/mricore_pooled.csv",
+     "description": "MRI-CORE embeddings (GPU job)"
+    },
+    {
+     "name": "radiomics/radiomics_pooled.csv",
+     "description": "PyRadiomics features (CPU array)"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "RADIOMICS_SHARDS",
+     "default": "20",
+     "note": "array tasks"
+    },
+    {
+     "key": "--intensity",
+     "default": "pre-contrast percentiles",
+     "note": "open decision 3: early_clipped_fraction must be checked on real data"
+    }
+   ],
+   "libraries": [
+    "torch",
+    "PyRadiomics",
+    "mri_foundation (external)"
+   ],
+   "source": [
+    {
+     "file": "pipeline.sh",
+     "symbol": "stage_pooled_features",
+     "line": 729
+    },
+    {
+     "file": "src/mribreast/prepare/mricore_pooled.py",
+     "symbol": "mask-ROI embeddings"
+    },
+    {
+     "file": "src/mribreast/prepare/radiomics.py",
+     "symbol": "radiomics"
+    },
+    {
+     "file": "docs/radiomics.md",
+     "symbol": "PyRadiomics extraction"
+    }
+   ],
+   "details": [
+    "Inputs: pre, early, late and the enhancement map. No label is read.",
+    "Run a 3-study test first (runbook, step 4)."
+   ],
+   "example": "PLACEHOLDER: PLACEHOLDER-P001, mricore_000=PLACEHOLDER ...",
+   "uncertain": [
+    "Not run on Helios or on real images yet (docs/acceptance.md §4s).",
+    "PyRadiomics has not been built on Helios. Strongly enhancing lesions may be clipped in the MRI-CORE input."
+   ]
+  },
+  {
+   "id": "pooled_gate_runs",
+   "name": "Gate runs G01, G02",
+   "lane": "pooled",
+   "col": 2,
+   "row": 7,
+   "kind": "core",
+   "command": "POOLED_RUNS=G01 bash pipeline.sh submit --only pooled; then bash pipeline.sh submit --only pooled (G02)",
+   "summary": "Two small test trainings on an easy, known target (hormone receptor status). They check that the pipeline can learn at all and decide which network is used. I-SPY2 patients are not in them.",
+   "purpose": "R2 from scratch (G01) and with MedicalNet weights (G02): hr_pos, five-fold CV inside DUKE + UCSF-sagittal, one head, one seed.",
+   "inputs": [
+    {
+     "name": "Gate G-S",
+     "description": "must pass first"
+    },
+    {
+     "name": "MedicalNet ResNet18 weights",
+     "description": "copied by hand; needed for G02"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "runs/pooled/gates/validation/",
+     "description": "gate evaluations, apart from the study results"
+    },
+    {
+     "name": "measured hours of one 3D training",
+     "description": "from G01; entered once with --set-hours-3d, all estimates scale with it"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "target",
+     "default": "hr_pos",
+     "note": "control target, not an endpoint"
+    },
+    {
+     "key": "ensemble_seeds",
+     "default": "1",
+     "note": ""
+    }
+   ],
+   "libraries": [
+    "torch",
+    "MONAI"
+   ],
+   "source": [
+    {
+     "file": "configs/pooled/G01_R2-scratch__init.conf",
+     "symbol": "G01"
+    },
+    {
+     "file": "configs/pooled/G02_R2-pre__init.conf",
+     "symbol": "G02"
+    },
+    {
+     "file": "configs/pooled/base.conf",
+     "symbol": "gate_run"
+    }
+   ],
+   "details": [
+    "G01 runs alone first, to measure the GPU time.",
+    "G03 (pilot of R3) uses the same patients and folds, but is deferred."
+   ],
+   "example": "PLACEHOLDER: G01 -> 5 trainings, PLACEHOLDER h each",
+   "uncertain": [
+    "Not run on Helios or on real images yet (docs/acceptance.md §4w)."
+   ]
+  },
+  {
+   "id": "gate_init_hr",
+   "name": "Gates G-init and G-HR",
+   "lane": "pooled",
+   "col": 2,
+   "row": 8,
+   "kind": "gate",
+   "command": "configs/pooled/submit.sh -> gates.py -> runs/pooled/gates/decision.json",
+   "summary": "Two decisions from the gate runs. First: which of the two networks is used for everything that follows. Second: can it recognise hormone receptor status well enough? If not, the pipeline is debugged and nobody looks at the real questions.",
+   "purpose": "G-init chooses the R2 backbone; G-HR is the positive control.",
+   "inputs": [
+    {
+     "name": "G01 and G02 evaluations",
+     "description": "mean fold AUC for hr_pos"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "decision.json",
+     "description": "r2_init = scratch | pretrained; g_hr = pass or not"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "G-init",
+     "default": "higher mean fold AUC",
+     "note": "difference below 0.01: DenseNet121 from scratch"
+    },
+    {
+     "key": "G-HR",
+     "default": "AUC >= 0.60",
+     "note": "of the chosen network"
+    }
+   ],
+   "libraries": [
+    "Python standard library"
+   ],
+   "source": [
+    {
+     "file": "configs/pooled/gates.py",
+     "symbol": "decide",
+     "line": 107
+    },
+    {
+     "file": "docs/pooled-runbook.md",
+     "symbol": "4. Gates"
+    }
+   ],
+   "details": [
+    "gates.py refuses any run that is not a gate run, or that contains an I-SPY2 patient.",
+    "A decision that exists is never changed silently."
+   ],
+   "example": "PLACEHOLDER: r2_init = PLACEHOLDER, g_hr = PLACEHOLDER",
+   "uncertain": [
+    "Not evaluated yet."
+   ]
+  },
+  {
+   "id": "plan_guard",
+   "name": "Plan guard",
+   "lane": "pooled",
+   "col": 3,
+   "row": 7,
+   "kind": "gate",
+   "command": "configs/pooled/guard.sh (called by submit.sh and by the controller through base.conf)",
+   "summary": "A second stop sign. The written analysis plan must be finished, dated and saved in Git before the study may start, so that nobody can change the questions after seeing the answers.",
+   "purpose": "Refuse every study run while the analysis plan is a draft.",
+   "inputs": [
+    {
+     "name": "docs/article/analysis-plan-pooled.md",
+     "description": "still a DRAFT on 2026-12-23"
+    },
+    {
+     "name": "decision.json",
+     "description": "G-init decided, G-HR passed"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "runs may start",
+     "description": "or WAITING / BLOCKED with the reason"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "Fixed on <date>",
+     "default": "-",
+     "note": "must replace DRAFT in the first five lines"
+    },
+    {
+     "key": "[to fill ...]",
+     "default": "-",
+     "note": "no such bracket may remain"
+    }
+   ],
+   "libraries": [
+    "Bash"
+   ],
+   "source": [
+    {
+     "file": "configs/pooled/guard.sh",
+     "symbol": "pooled_guard",
+     "line": 40
+    },
+    {
+     "file": "docs/pooled-runbook.md",
+     "symbol": "5. How to fix the analysis plan"
+    }
+   ],
+   "details": [
+    "The plan must also be committed: the commit is its timestamp. Later changes are dated amendments.",
+    "The open decisions are listed in the Design status tab."
+   ],
+   "example": "PLACEHOLDER: P01_R2__pcr WAITING: the analysis plan is a draft",
+   "uncertain": [
+    "The plan is not fixed: open decisions remain (Design status tab)."
+   ]
+  },
+  {
+   "id": "gate_r3",
+   "name": "Gate G-R3: pilot G03",
+   "lane": "pooled",
+   "col": 3,
+   "row": 8,
+   "kind": "gate",
+   "command": "POOLED_RUNS=G03 bash pipeline.sh submit --only pooled",
+   "summary": "Checks with one small run whether the large pretrained model can be trained further without failing. Only then may the full version run. It is postponed because of the computing limit.",
+   "purpose": "Pilot G03 of the adapter-tuned MRI-CORE (R3) on hr_pos.",
+   "inputs": [
+    {
+     "name": "G03 evaluation and loss curves",
+     "description": "same patients and folds as G01"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "g_r3 in decision.json",
+     "description": "pass, or R3 stays out"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "rule",
+     "default": "five folds finished, loss finite and falling, mean AUC > 0.5",
+     "note": "a proposal: open decision 6"
+    }
+   ],
+   "libraries": [
+    "torch",
+    "mri_foundation (external)"
+   ],
+   "source": [
+    {
+     "file": "configs/pooled/G03_R3__pilot.conf",
+     "symbol": "G03"
+    },
+    {
+     "file": "configs/pooled/gates.py",
+     "symbol": "pilot_state",
+     "line": 94
+    }
+   ],
+   "details": [
+    "Deferred tier: it starts only if it fits under 400 GPU-h next to all planned runs."
+   ],
+   "example": "PLACEHOLDER: g_r3 = pending",
+   "uncertain": [
+    "Not evaluated yet; the rule still needs the user's decision."
+   ]
+  },
+  {
+   "id": "pooled_runs",
+   "name": "Pooled study runs",
+   "lane": "pooled",
+   "col": 4,
+   "row": 7,
+   "kind": "core",
+   "command": "bash pipeline.sh submit --only pooled -> configs/pooled/submit.sh -> run_experiment.sh --train / --validate",
+   "summary": "The study itself. The model learns from all collections except one and is then tested on the one left out. Each collection takes its turn. Several models are compared: the main 3D network, simpler image models, and models that see no image at all.",
+   "purpose": "Leave-one-collection-out training and evaluation of R2 and its comparators for pCR and receptor targets.",
+   "inputs": [
+    {
+     "name": "Crops: pre, early, late, enhancement",
+     "description": "96 mm cube around the lesion"
+    },
+    {
+     "name": "Feature tables",
+     "description": "for R1, R1-mt and RAD"
+    },
+    {
+     "name": "Receptors and age",
+     "description": "for the baselines T0 (pCR paper) and AGE (Virtual biopsy)"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "runs/pooled/validation/<train_id>/<eval_id>/",
+     "description": "one evaluation per run and head"
+    },
+    {
+     "name": "runs/pooled/ledger.tsv",
+     "description": "job ids and GPU hours"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "split_scheme",
+     "default": "leave_collection_out",
+     "note": "held out in turn: ISPY2, DUKE, UCSF-sagittal (ISPY1 + NACT)"
+    },
+    {
+     "key": "ensemble_seeds",
+     "default": "5",
+     "note": "prediction = mean probability of five seeds"
+    },
+    {
+     "key": "eval_head",
+     "default": "main | ...",
+     "note": "one training on TN also gives HR, HER2, ER, PR and subtype"
+    },
+    {
+     "key": "fusion_alpha_selection",
+     "default": "inner",
+     "note": "weight from inner patients, never from the held-out collection"
+    },
+    {
+     "key": "POOLED_TIERS",
+     "default": "gates,primary",
+     "note": "also secondary, optional, deferred"
+    }
+   ],
+   "libraries": [
+    "torch",
+    "MONAI",
+    "scikit-learn"
+   ],
+   "source": [
+    {
+     "file": "configs/pooled/submit.sh",
+     "symbol": "submit.sh"
+    },
+    {
+     "file": "configs/pooled/budget.sh",
+     "symbol": "POOLED_GPU_LIMIT",
+     "line": 10
+    },
+    {
+     "file": "src/mribreast/models/multitask.py",
+     "symbol": "multi-task models"
+    },
+    {
+     "file": "src/mribreast/protocol/ensemble.py",
+     "symbol": "seed ensemble"
+    },
+    {
+     "file": "src/mribreast/protocol/recalibration.py",
+     "symbol": "Platt recalibration"
+    },
+    {
+     "file": "docs/protocol.md",
+     "symbol": "leave-one-collection-out"
+    }
+   ],
+   "details": [
+    "Uses the same controller, train and validate stages as the Oncotype study (upper part of the diagram).",
+    "Hard limit: 400 GPU-h for the whole pooled study. A job that would pass it is refused; no option raises it.",
+    "Runs, tiers and estimated hours: Configurations tab, Pooled study runs. Models: Design status tab, Pooled models.",
+    "pCR has its own training because it is the primary endpoint of the pCR paper."
+   ],
+   "loop": "Held-out collections x five seeds; each evaluated head has its own thresholds, recalibration and fusion weight.",
+   "example": "PLACEHOLDER: P01_R2__pcr, held out ISPY2 -> AUC = PLACEHOLDER",
+   "uncertain": [
+    "Not run on Helios or on real images yet (docs/acceptance.md §4t-4w, §4z).",
+    "GPU memory and hours are estimates until G01 has run."
+   ]
+  },
+  {
+   "id": "pooled_r3",
+   "name": "R3 runs (deferred)",
+   "lane": "pooled",
+   "col": 4,
+   "row": 8,
+   "kind": "optional",
+   "command": "POOLED_RUNS=\"O23 O24\" bash pipeline.sh submit --only pooled",
+   "summary": "The large pretrained MRI model, trained further on our tumours. It answers a side question and costs a lot of computing time, so it is postponed.",
+   "purpose": "R3: MRI-CORE encoder with adapters on lesion slices, attention pooling, multi-task heads.",
+   "inputs": [
+    {
+     "name": "Gate G-R3",
+     "description": "must pass"
+    },
+    {
+     "name": "Plan guard",
+     "description": "must be open"
+    },
+    {
+     "name": "Budget",
+     "description": "must leave room for every planned run and the reserve"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "evaluations for ESM S1",
+     "description": "comparison with R2"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "image_arch",
+     "default": "mricore_adapter",
+     "note": ""
+    },
+    {
+     "key": "slices_per_study",
+     "default": "8",
+     "note": "192 x 192 at 0.5 mm"
+    }
+   ],
+   "libraries": [
+    "torch",
+    "mri_foundation (external)"
+   ],
+   "source": [
+    {
+     "file": "configs/pooled/O23_R3__pcr.conf",
+     "symbol": "O23"
+    },
+    {
+     "file": "configs/pooled/O24_R3__tn.conf",
+     "symbol": "O24"
+    }
+   ],
+   "details": [
+    "While a deferred run is missing, its table row says pending and the q values stay provisional. Dropping it needs a change of the plan text before the plan is fixed."
+   ],
+   "example": "PLACEHOLDER: O23_R3__pcr DEFERRED: GPU budget",
+   "uncertain": [
+    "Not run on Helios or on real images yet (docs/acceptance.md §4t)."
+   ]
+  },
+  {
+   "id": "pooled_tcga",
+   "name": "TCGA: final test, last step",
+   "lane": "pooled",
+   "col": 5,
+   "row": 7,
+   "kind": "core",
+   "command": "POOLED_RUNS=F01 POOLED_FINAL=1 bash pipeline.sh submit --only pooled",
+   "summary": "At the very end, one final model is trained on all other collections and applied once to TCGA, a set that no model of this study has used before.",
+   "purpose": "Virtual biopsy only: the only external test, on 91 patients, descriptive.",
+   "inputs": [
+    {
+     "name": "DUKE, ISPY1, ISPY2, NACT",
+     "description": "all of them train the final model"
+    },
+    {
+     "name": "TCGA images, labels and lesion masks",
+     "description": "the masks must be in the unified manifest"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "one evaluation per head",
+     "description": "TN, HR+, HER2+, ER+, PR+, subtype"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "POOLED_FINAL",
+     "default": "0",
+     "note": "must be 1; set it when every other choice is final"
+    },
+    {
+     "key": "split_scheme",
+     "default": "final",
+     "note": ""
+    }
+   ],
+   "libraries": [
+    "torch"
+   ],
+   "source": [
+    {
+     "file": "configs/pooled/F01_R2__tcga_tn.conf",
+     "symbol": "F01"
+    },
+    {
+     "file": "configs/pooled/guard.sh",
+     "symbol": "pooled_guard",
+     "line": 40
+    },
+    {
+     "file": "docs/pooled-runbook.md",
+     "symbol": "Step 9"
+    }
+   ],
+   "details": [
+    "Each head can be evaluated with one setting only; a second setting is refused.",
+    "TCGA patients are never in a fit, selection, threshold or calibration role.",
+    "No pCR: TCGA patients were not treated before surgery."
+   ],
+   "example": "PLACEHOLDER: F01_R2__tcga_tn WAITING: final model on TCGA, the last step",
+   "uncertain": [
+    "Needs TCGA lesion masks, which do not exist yet."
+   ]
+  },
+  {
+   "id": "pooled_paper",
+   "name": "Tables & figures, both papers",
+   "lane": "pooled",
+   "col": 6,
+   "row": 7,
+   "kind": "core",
+   "command": "python -m mribreast paper --study pcr|receptor --journal radiology-ai|eur-radiol",
+   "summary": "Writes the tables and figures of the two papers from the finished evaluations. A slot without its results says so instead of showing a number.",
+   "purpose": "pCR paper (Radiology: AI first, then European Radiology) and Virtual biopsy (European Radiology).",
+   "inputs": [
+    {
+     "name": "runs/pooled/validation/",
+     "description": "study evaluations"
+    },
+    {
+     "name": "segmentation evaluation",
+     "description": "Dice table"
+    },
+    {
+     "name": "runs/campaign_v2/validation",
+     "description": "Oncotype result for the Virtual biopsy paper; v1 is refused"
+    }
+   ],
+   "outputs": [
+    {
+     "name": "slots.csv, paper_report.md",
+     "description": "what is done, incomplete or pending; draft text"
+    },
+    {
+     "name": "tables, figures, source data",
+     "description": "private/ must never be shared"
+    }
+   ],
+   "parameters": [
+    {
+     "key": "--study",
+     "default": "-",
+     "note": "pcr | receptor"
+    },
+    {
+     "key": "--ispy2_clinical_file",
+     "default": "(unset)",
+     "note": "treatment-arm side analysis (Table S6)"
+    }
+   ],
+   "libraries": [
+    "pandas",
+    "matplotlib",
+    "scipy"
+   ],
+   "source": [
+    {
+     "file": "src/mribreast/reporting/pooled.py",
+     "symbol": "paper --study"
+    },
+    {
+     "file": "src/mribreast/reporting/treatment_arm.py",
+     "symbol": "T0+arm vs T0"
+    },
+    {
+     "file": "docs/article/figures-and-tables.md",
+     "symbol": "Pooled papers"
+    },
+    {
+     "file": "docs/article/README.md",
+     "symbol": "Paper names"
+    }
+   ],
+   "details": [
+    "Primary tests on held-out ISPY2: fused model against receptors and age (pCR paper); triple-negative AUC against 0.5 (Virtual biopsy).",
+    "Collections are reported one by one, never merged into one AUC."
+   ],
+   "example": "PLACEHOLDER: Table 3 -> pending",
+   "uncertain": [
+    "Tested on synthetic data only; no pooled result exists."
    ]
   }
  ],
@@ -3314,6 +4203,102 @@ window.WORKFLOW = {
    "to": "frozen_archive",
    "label": "finished results",
    "kind": "optional"
+  },
+  {
+   "from": "pipeline_sh",
+   "to": "pooled_data",
+   "label": "pooled stages",
+   "kind": "data"
+  },
+  {
+   "from": "pooled_data",
+   "to": "pooled_seg",
+   "label": "images, phases",
+   "kind": "data"
+  },
+  {
+   "from": "pooled_seg",
+   "to": "gate_gs",
+   "label": "Dice",
+   "kind": "data"
+  },
+  {
+   "from": "gate_gs",
+   "to": "pooled_features",
+   "label": "masks",
+   "kind": "data"
+  },
+  {
+   "from": "gate_gs",
+   "to": "pooled_gate_runs",
+   "label": "pass",
+   "kind": "data"
+  },
+  {
+   "from": "pooled_gate_runs",
+   "to": "gate_init_hr",
+   "label": "AUC for HR+",
+   "kind": "data"
+  },
+  {
+   "from": "gate_init_hr",
+   "to": "plan_guard",
+   "label": "backbone",
+   "kind": "data"
+  },
+  {
+   "from": "pooled_gate_runs",
+   "to": "gate_r3",
+   "label": "same folds",
+   "kind": "optional"
+  },
+  {
+   "from": "plan_guard",
+   "to": "pooled_runs",
+   "label": "plan fixed",
+   "kind": "data"
+  },
+  {
+   "from": "pooled_features",
+   "to": "pooled_runs",
+   "label": "feature tables",
+   "kind": "data"
+  },
+  {
+   "from": "plan_guard",
+   "to": "pooled_r3",
+   "label": "plan fixed",
+   "kind": "optional"
+  },
+  {
+   "from": "gate_r3",
+   "to": "pooled_r3",
+   "label": "pass",
+   "kind": "optional"
+  },
+  {
+   "from": "pooled_runs",
+   "to": "pooled_tcga",
+   "label": "all final",
+   "kind": "data"
+  },
+  {
+   "from": "pooled_tcga",
+   "to": "pooled_paper",
+   "label": "TCGA",
+   "kind": "data"
+  },
+  {
+   "from": "pooled_runs",
+   "to": "pooled_paper",
+   "label": "held-out results",
+   "kind": "data"
+  },
+  {
+   "from": "pooled_r3",
+   "to": "pooled_paper",
+   "label": "R3 vs R2",
+   "kind": "optional"
   }
  ],
  "playOrder": [
@@ -3350,7 +4335,19 @@ window.WORKFLOW = {
   "ext_cohort",
   "extcheck",
   "summarize",
-  "frozen_archive"
+  "frozen_archive",
+  "pooled_data",
+  "pooled_seg",
+  "gate_gs",
+  "pooled_features",
+  "pooled_gate_runs",
+  "gate_init_hr",
+  "plan_guard",
+  "pooled_runs",
+  "gate_r3",
+  "pooled_r3",
+  "pooled_tcga",
+  "pooled_paper"
  ],
  "branchesAndOptions": [
   {
@@ -3392,6 +4389,18 @@ window.WORKFLOW = {
   {
    "title": "Frozen results",
    "text": "v1 Oncotype results are archived read-only (runs/archive/oncotype_v1, runs/campaign/FROZEN); v2 writes to runs/campaign_v2 and $SCRATCH/campaign_v2."
+  },
+  {
+   "title": "Pooled study",
+   "text": "cohort_profile=pooled: Duke, ISPY1, ISPY2 and NACT train; each collection group is held out in turn; TCGA is tested once at the end. Separate configs, results and plan (configs/pooled, runs/pooled)."
+  },
+  {
+   "title": "Gates and plan guard",
+   "text": "G-S (segmentation), G-init (backbone), G-HR (positive control), G-R3 (fine-tuning pilot), then the fixed analysis plan. Without them submit prints WAITING or BLOCKED with the reason."
+  },
+  {
+   "title": "Computing limit",
+   "text": "400 GPU-h for the whole pooled study, enforced by a ledger. Deferred runs wait until they fit. All hours are estimates."
   }
  ],
  "sideTools": [
@@ -3427,6 +4436,18 @@ window.WORKFLOW = {
   }
  ],
  "uncertainties": [
+  {
+   "stage": "pooled_runs",
+   "text": "Nothing of the pooled study has run on Helios or on real images; no pooled result exists. All hours are estimates."
+  },
+  {
+   "stage": "plan_guard",
+   "text": "The pooled analysis plan is a draft; open decisions remain."
+  },
+  {
+   "stage": "pooled_tcga",
+   "text": "TCGA lesion masks do not exist yet; the .les coordinate convention must be checked on real images."
+  },
   {
    "stage": "pipeline_sh",
    "text": "pipeline.sh tested with fake Slurm only; not yet run on Helios."

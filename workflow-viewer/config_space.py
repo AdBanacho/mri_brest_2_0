@@ -13,16 +13,22 @@ What is enumerated
 * Independent categorical options (network type, optimizer, feature groups, ...) are not
   enumerated row by row; for each structural row we count how many valid choices they
   add (validated with the real code where a rule applies) -> ``variants``.
+* The pooled study (configs/pooled/, cohort_profile=pooled) is not enumerated: its few fixed designs are listed run
+  by run instead (``pooled_study``), with tiers and hours from ``configs/pooled/submit.sh --list``.
 * Free numeric / text fields (epochs, learning rate, sizes, paths, JSON) have unbounded
   ranges and are listed but not counted.
 """
 
 from __future__ import annotations
 
+import csv
 import itertools
 import json
+import math
 import os
 import re
+import shutil
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -173,13 +179,15 @@ def _variants(base: dict[str, Any], v: dict[str, str]) -> tuple[int, list[dict[s
         if v.get("box_mode", "none") != "none":
             part("box_missing_policy", len(schema.FIELDS["box_missing_policy"].choices))
     if tabular:
-        groups = list(schema.FIELDS["feature_groups"].choices)
+        # groups that only exist for a pooled cohort (radiomics_pooled) are rejected by the validator for Duke
+        groups = [g for g in schema.FIELDS["feature_groups"].choices
+                  if "pooled cohorts only" not in (_check(dict(cfg, feature_groups=(g,))) or "")]
         n_groups = 0
         for r in range(1, len(groups) + 1):
             for combo in itertools.combinations(groups, r):
                 n_groups += 2 if "clinical" in combo else 1  # include_sensitive only matters with clinical
         part("feature_groups x include_sensitive", n_groups, f"non-empty subsets of {len(groups)} groups; include_sensitive only with clinical")
-        n_model = sum(1 if m == "xgboost" else len(schema.FIELDS["mlp_early_stopping"].choices)
+        n_model = sum(len(schema.FIELDS["mlp_early_stopping"].choices) if m == "mlp" else 1
                       for m in schema.FIELDS["feature_model"].choices)
         part("feature_model x mlp_early_stopping", n_model, "mlp_early_stopping only for mlp")
         if v.get("feature_selector") == "lasso":
@@ -233,7 +241,16 @@ def stage_notes(v: dict[str, str]) -> dict[str, str]:
 
 
 # ----------------------------------------------------------------------------- field catalogue
+# Fields added for the pooled study (cohort_profile=pooled), marked in the catalogue.
+POOLED_TRAIN = ("cohort_profile", "collection_filter", "loco_train_groups", "phase_selection", "channel_set",
+                "crop_spacing", "augmentation", "image_arch", "image_feature_groups", "multitask_targets",
+                "seg_loss_weight", "batch_sampling", "ensemble_seeds", "checkpoint_tie_break", "mask_origin_filter",
+                "mask_qc_filter", "duke_lesion_source")
+POOLED_KEYS = {*POOLED_TRAIN, *schema.LOGREG_FIELDS, *schema.POOLED_PATH_FIELDS, *schema.POOLED_OPTIONAL_PATH_FIELDS,
+               *schema.WEIGHT_PATH_FIELDS, "mri_foundation_repo", "fusion_alpha_selection", "fusion_alpha_grid",
+               "recalibration", "eval_head"}
 GROUPS = [
+    ("Pooled study (cohort_profile=pooled)", "pooled_runs", lambda k: k in POOLED_TRAIN),
     ("Pipeline shape", "resolve_config", lambda k: k in ("branches", "profile", "label_scheme", "positive_class",
                                                          "target")),
     ("Cohort & data", "build_cohort", lambda k: k in ("phase_count", "phase_order", "seed", "experiment_id")),
@@ -250,7 +267,7 @@ GROUPS = [
                                                                  "optimizer", "lr", "weight_decay", "scheduler",
                                                                  "mri_extra_json", "trainer_extra_json")
      or k.startswith("early_stopping")),
-    ("Tabular", "tabular_branch_fit", lambda k: k.startswith(("feature_", "lasso_", "xgb_", "mlp_")) or k in (
+    ("Tabular", "tabular_branch_fit", lambda k: k.startswith(("feature_", "lasso_", "xgb_", "mlp_", "logreg_")) or k in (
         "imaging_patient_id_column", "allow_missing_imaging_features", "include_sensitive", "prediction_time",
         "selector_preprocessing")),
 ]
@@ -269,7 +286,7 @@ def field_catalogue() -> list[dict[str, Any]]:
             group, stage = next(((g, s) for g, s, test in GROUPS if test(f.key)), ("Other", "resolve_config"))
         out.append({"key": f.key, "section": f.section, "type": f.type, "default": f.default,
                     "choices": list(f.choices), "identity": bool(f.identity), "help": f.help,
-                    "group": group, "stage": stage, "structural": f.key in DIM_KEYS})
+                    "group": group, "stage": stage, "structural": f.key in DIM_KEYS, "pooled": f.key in POOLED_KEYS})
     return out
 
 
@@ -278,20 +295,26 @@ _ASSOC = re.compile(r"declare -A (\w+)=\((.*?)\)\s*(?:#.*)?$", re.S | re.M)
 _ENTRY = re.compile(r"\[(\w+)\]=('(?:[^']*)'|\"(?:[^\"]*)\"|[^\s#)]*)")
 
 
+#: No gate decision and no measured hours: the viewer shows the plan with its estimates, the same on every machine.
+BASH_ENV = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "POOLED_GATE_DECISION": "/nonexistent",
+            "POOLED_HOURS_FILE": "/nonexistent"}
+
+
+def _bash() -> str:
+    # shutil.which follows PATH; a bare "bash" on Windows resolves to System32\bash.exe (WSL) first,
+    # which does not receive "$1" and cannot read Windows paths.
+    return shutil.which("bash") or "bash"
+
+
 def _resolved_text(path: Path) -> str:
     """Config text; a file that sources another one (configs/campaign/) is resolved by Bash itself."""
     text = path.read_text(encoding="utf-8")
     if not re.search(r"^\s*(source|\.)\s", text, re.M):
         return text
-    import shutil
-    import subprocess
-
+    bash = _bash()
     script = 'source "$1" >/dev/null; declare -p TRAIN TRAIN_GRID VALIDATE VALIDATE_GRID PATHS 2>/dev/null; true'
-    # shutil.which follows PATH; a bare "bash" on Windows resolves to System32\bash.exe (WSL) first,
-    # which does not receive "$1" and cannot read Windows paths.
-    bash = shutil.which("bash") or "bash"
     return subprocess.run([bash, "-c", script, "bash", str(path)], cwd=path.parent, capture_output=True,
-                          text=True, check=True, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")}).stdout
+                          text=True, check=True, env=BASH_ENV).stdout
 
 
 def parse_conf(path: Path) -> dict[str, dict[str, str]]:
@@ -324,7 +347,8 @@ def shipped_configs(index_of: dict[tuple, int]) -> list[dict[str, Any]]:
     out = []
     files = [PROJECT / "experiment.conf", *sorted((PROJECT / "configs").glob("*.conf")),
              *sorted(f for f in (PROJECT / "configs" / "campaign").glob("*.conf") if f.name != "base.conf"),
-             *sorted((PROJECT / "configs" / "targets").glob("T*.conf"))]  # multi-target campaign W1
+             *sorted((PROJECT / "configs" / "targets").glob("T*.conf")),  # multi-target campaign W1
+             *sorted((PROJECT / "configs" / "pooled").glob("[A-Z][0-9][0-9]_*.conf"))]  # pooled study
     for path in files:
         b = parse_conf(path)
         train, grid = b.get("TRAIN", {}), b.get("TRAIN_GRID", {})
@@ -342,22 +366,94 @@ def shipped_configs(index_of: dict[tuple, int]) -> list[dict[str, Any]]:
             error, sidx = None, None
             try:
                 cfg = schema.resolve("validate", raw)
-                canon = {k: schema.format_value(schema.FIELDS[k], cfg[k]) for k in DIM_KEYS}
-                sidx = index_of.get(structural_key(canon))
+                for head in vgrid.get("eval_head", "main").split("|"):  # every evaluated head must be valid
+                    schema.resolve("validate", {**raw, "eval_head": head})
+                if cfg["cohort_profile"] != "pooled":  # pooled designs are not part of the enumeration
+                    canon = {k: schema.format_value(schema.FIELDS[k], cfg[k]) for k in DIM_KEYS}
+                    sidx = index_of.get(structural_key(canon))
             except schema.ConfigError as exc:
                 error = str(exc)
             rows.append({"values": row, "structural": sidx, "error": error})
         out.append({
             "file": path.relative_to(PROJECT).as_posix(),
             "fixed": {k: v for k, v in train.items() if k in DIM_KEYS or k in ("mri_model", "feature_groups", "feature_model",
-                                                                                  "target", "split_scheme", "prediction_time")},
+                                                                                  "target", "split_scheme", "prediction_time",
+                                                                                  *POOLED_TRAIN)},
+            "pooled": path.parent.name == "pooled",
             "axes": axes,
             "validateGrid": {k: v.split("|") for k, v in vgrid.items()},
             "rows": rows,
             "trainTasks": len(rows),
-            "validateTasks": len(rows) * max(1, len(vgrid.get("fusion_alpha", "x").split("|"))),
+            "validateTasks": len(rows) * math.prod(len(v.split("|")) for v in vgrid.values()),
         })
     return out
+
+
+# ----------------------------------------------------------------------------- pooled study
+def _md_table(path: Path, heading: str) -> list[list[str]]:
+    """Rows (without the header) of the first Markdown table after the line that starts with ``heading``."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(heading))
+    first = next(i for i in range(start, len(lines)) if lines[i].startswith("|"))
+    rows = []
+    for line in itertools.takewhile(lambda x: x.startswith("|"), lines[first + 2:]):
+        cells = [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", line.strip())[1:-1]]
+        rows.append([re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", c) for c in cells])
+    return rows
+
+
+def pooled_study() -> dict[str, Any]:
+    """The runs of configs/pooled with tiers and estimated GPU hours, as submit.sh, budget.sh and the docs give them."""
+    folder = PROJECT / "configs" / "pooled"
+    listing = subprocess.run([_bash(), "submit.sh", "--list"], cwd=folder, capture_output=True, text=True, check=True,
+                             env=BASH_ENV).stdout.splitlines()
+    runs, tiers = [], {}
+    for line in listing[1:]:
+        total = re.match(r"total (\w+) +(\d+) GPU trainings, +(\d+) CPU fits, +([\d.]+) GPU-h", line)
+        if total:
+            tiers[total[1]] = {"trainings": int(total[2]), "cpuFits": int(total[3]), "hours": float(total[4])}
+        planned = re.match(r"total planned +([\d.]+) GPU-h", line)
+        if planned:
+            planned_hours = float(planned[1])
+        if line.startswith(("total", "(")):
+            continue
+        tier, name, rows, evals, trainings, kind, hours = line.split()
+        path = folder / f"{name}.conf"
+        blocks = parse_conf(path)
+        train, grid, vgrid = (blocks.get(k, {}) for k in ("TRAIN", "TRAIN_GRID", "VALIDATE_GRID"))
+        about = " ".join(x[2:] for x in itertools.takewhile(lambda x: x.startswith("# "),
+                                                            path.read_text(encoding="utf-8").splitlines()))
+        runs.append({
+            "file": f"{name}.conf", "tier": tier, "model": name.split("__")[0].split("_", 1)[1], "about": about,
+            "target": grid.get("target", train.get("target", "")).split("|"),
+            "heads": [h for h in vgrid.get("eval_head", "").split("|") if h not in ("", "main")],
+            "split": train.get("split_scheme", ""),
+            "groups": grid.get("collection_filter", train.get("collection_filter", "")).replace("|", " / "),
+            "rows": int(rows), "evals": int(evals), "trainings": int(trainings), "kind": kind, "hours": float(hours)})
+    budget = (folder / "budget.sh").read_text(encoding="utf-8")
+
+    def constant(name: str) -> int:
+        return int(re.search(rf"^{name}=(\d+)", budget, re.M).group(1))
+
+    readme, runbook = folder / "README.md", PROJECT / "docs" / "pooled-runbook.md"
+    plan = (PROJECT / "docs" / "article" / "analysis-plan-pooled.md").read_text(encoding="utf-8").splitlines()[:5]
+    return {
+        "runs": runs, "tiers": tiers, "planned": planned_hours, "limit": constant("POOLED_GPU_LIMIT"), "reserve": constant("POOLED_RERUN_RESERVE"),
+        "prep": constant("POOLED_PREP_HOURS"),
+        "hours3d": float(re.search(r"\[3d\]=([\d.]+)", budget).group(1)),
+        "planDraft": any("DRAFT" in line for line in plan),
+        "settings": _md_table(readme, "## Settings of R2"),
+        "deferred": _md_table(readme, "**Deferred: pre-specified"),
+        "gates": _md_table(runbook, "## 4. Gates"),
+        "decisions": _md_table(runbook, "## 6. Open decisions"),
+    }
+
+
+def target_rows() -> list[list[str]]:
+    """key, status, kind, role, policy profile, external column of every row of data/targets.tsv."""
+    with (PROJECT / "src" / "mribreast" / "data" / "targets.tsv").open(encoding="utf-8", newline="") as handle:
+        return [[r[k] or "" for k in ("target", "status", "kind", "role", "profile", "external")]
+                for r in csv.DictReader(handle, delimiter="\t")]
 
 
 # ----------------------------------------------------------------------------- main
@@ -406,7 +502,7 @@ def build() -> dict[str, Any]:
     return {
         "source": ["src/mribreast/config/fields.tsv", "src/mribreast/config/schema.py:validate_combinations",
                    "src/mribreast/cli.py:required_inputs", "experiment.conf", "configs/*.conf", "configs/campaign/*.conf",
-                   "configs/targets/T*.conf"],
+                   "configs/targets/T*.conf", "configs/pooled/*.conf", "configs/pooled/submit.sh --list"],
         "dims": dims,
         "pathKeys": path_keys,
         "rowFormat": ["dimension value indexes (-1 = n/a)", "categorical variants", "shared[] index: variant parts",
@@ -420,12 +516,16 @@ def build() -> dict[str, Any]:
         "numericFields": numeric,
         "fields": field_catalogue(),
         "shipped": shipped_configs(index_of),
+        "pooled": pooled_study(),
+        "targets": target_rows(),
         "notes": [
             "Validity of every combination is decided by schema.validate_combinations (the code the CLI runs).",
             "A dimension shown as 'n/a' has no effect in that configuration and is not multiplied.",
             "Required inputs are computed by cli.required_inputs with feature_groups=clinical; kinetic/morphology/"
             "heterogeneity add imaging_features_file, density adds density_file and mricore adds "
             "mricore_features_file.",
+            "Pooled study fields (cohort_profile=pooled) stay at their defaults here; its runs are listed one by one under "
+            "'Pooled study runs'.",
             "annotation_boxes_file is assumed to be configured (box_mode needs it).",
         ],
     }

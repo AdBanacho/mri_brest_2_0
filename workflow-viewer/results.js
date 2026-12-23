@@ -162,6 +162,7 @@
     const labels = Array.from(new Set(evals.map((e) => e.label_scheme))).sort();
     root.innerHTML = `
       <div class="rs-intro">
+        <p class="rs-note">Oncotype campaign only. The pooled study (pCR paper, Virtual biopsy) has not run, so it has no results here.</p>
         <p><strong>${evals.length}</strong> evaluations from <strong>${trainings}</strong> trainings${totalExpected ? ` of the ${totalExpected} evaluations / ${totalTrain} trainings the campaign expands to` : ""}.
           Collected ${esc(R.generatedAt)} from <code>${esc(R.campaign)}</code>. Re-run <code>python3 results_data.py</code> in <code>workflow-viewer/</code> as jobs finish.</p>
         <p class="rs-note">Metrics are on outer-fold (held-out) patients. <strong>Pooled</strong> = computed once over all out-of-fold predictions;

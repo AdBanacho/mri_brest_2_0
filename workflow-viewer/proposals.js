@@ -1,9 +1,9 @@
-/* Propositions view: the multi-target design (targets, pipeline, tests, evidence) proposed on 2026-12-22.
+/* Design status view. The first two sub tabs (pooled study: status, models) come from pooled.js. The others show the multi-target design (targets, pipeline, tests, evidence) proposed on 2026-12-22.
    Hand-written mirror of docs/research/multi-target-design.md; keep both in step. Design only: nothing
    here has been implemented or run, and every count is from the literature until the cluster inventory.
    Updated 2026-12-22: items now implemented (box convention fix, external-cohort prerequisites; multi-target stage 1:
    registry, loader, synthetic workbook, predictor policy v2, master split, per-target reporting, targets campaign)
-   are marked done. REGISTRY mirrors src/mribreast/data/targets.tsv (edit together). */
+   are marked done. The pooled pivot (2026-12-22) took over W4's pooled pCR. The registered targets come from targets.tsv. */
 (function () {
   "use strict";
 
@@ -62,46 +62,15 @@
     ["scanner_ge", "control", "B", "Manufacturer (or 3 T vs 1.5 T)", "~920", "probe", "W1", null, "~1.0", "Measures site signal; every positive result is re-checked within scanner strata"],
   ];
 
-  // Implemented registry (src/mribreast/data/targets.tsv, 2026-12-22): [key, status, kind, role, policy profile, external column]
-  const REGISTRY = [
-    ["oncotype", "active", "label_scheme", "continuity", "default", ""],
-    ["er_pos", "active", "binary", "control+", "default", "er"],
-    ["pr_pos", "active", "binary", "secondary", "default", "pr"],
-    ["hr_pos", "active", "binary", "secondary", "default", "hr_pos"],
-    ["her2_pos", "active", "binary", "control-", "default", "her2"],
-    ["triple_negative", "active", "binary", "primary", "default", "subtype==triple_negative"],
-    ["luminal_a", "active", "binary", "secondary", "default", "subtype==luminal_a"],
-    ["subtype4", "active", "multiclass", "exploratory", "default", "subtype"],
-    ["grade3", "active", "binary", "primary", "default", "grade==3"],
-    ["grade3_vs_1", "active", "binary", "secondary", "default", "grade3_vs_1"],
-    ["node_pos", "active", "binary", "secondary", "node", ""],
-    ["t_stage_2plus", "active", "binary", "sanity", "size_control", ""],
-    ["multifocal", "active", "binary", "sanity", "size_control", ""],
-    ["age_ge50", "active", "binary", "sanity", "age_control", "age>=50"],
-    ["postmeno", "active", "binary", "sanity", "age_control", ""],
-    ["scanner_ge", "active", "binary", "confound", "default", "manufacturer~ge"],
-    ["rs25_erpos", "active", "binary", "secondary", "default", ""],
-    ["rs_age", "active", "binary", "exploratory", "age_control", ""],
-    ["pcr_duke", "active", "binary", "secondary", "post_biopsy", "pcr"],
-    ["grade_ord", "planned", "ordinal", "exploratory", "", "grade"],
-    ["mitotic_high", "planned", "binary", "exploratory", "", ""],
-    ["nuclear_high", "planned", "binary", "exploratory", "", ""],
-    ["lobular", "planned", "binary", "exploratory", "", ""],
-    ["ki67_high", "planned", "binary", "exploratory", "", ""],
-    ["node_burden", "planned", "ordinal", "exploratory", "", "node"],
-    ["rs_cont", "planned", "regression", "exploratory", "", ""],
-    ["drfs", "planned", "survival", "exploratory", "", "post_biopsy"],
-    ["rfs", "planned", "survival", "exploratory", "", "post_biopsy"],
-    ["os", "planned", "survival", "exploratory", "", "post_biopsy"],
-    ["pcr_pooled", "planned", "binary", "exploratory", "", "post_biopsy"]
-  ];
+  // Implemented registry: [key, status, kind, role, policy profile, external column], generated from targets.tsv
+  const REGISTRY = (window.CONFIG_SPACE && window.CONFIG_SPACE.targets) || [];
 
   const WAVES = [
     { id: "W0", name: "Cohort-wide preparation", what: ["Cluster inventory of the workbook (aggregate counts only)", "Images and cache for all ~922 patients", "MRI-CORE embeddings for all patients", "Master split + scanner table (**master split done 2026-12-22:** `split_scheme=master`; scanner table open)", "**Done 2026-12-22:** box convention fixed (`box_convention=tcia`: 1-based, slice flip from the converter sidecar), measured on 291 MAMA-MIA expert masks. Still open: the 922-patient slice-order audit on Helios"], gate: "G0", gateText: "Inventory committed; registry columns verified; ≥ 850 patients with 4 phases and a box; box slice audit run and TC-X02/X04 fixed (**fixed 2026-12-22**; audit pending)" },
     { id: "W1", name: "Cheap baselines on every target", what: ["Clinical, 529 features, MRI-CORE linear probe", "All binary/multiclass targets", "Permutation null, age and scanner probes", "**Done 2026-12-22 (configs, not run):** targets campaign `configs/targets/` T01–T05 and `pipeline.sh` stage `targets` (T03 image runs wait for full-cohort images, W0.2); linear probe and permutation null still open"], gate: "G1", gateText: "529 features reproduce Saha (ER ≥ 0.60, TN ≥ 0.60); permutations in null; HER2 ≤ 0.60" },
     { id: "W2", name: "Image models (positive control)", what: ["3D CNN on ER, TN, grade3, grade3_vs_1, node_pos, age_ge50", "3 seeds for primaries", "Leave-scanner-out"], gate: "G2", gateText: "Image ER lower CI > 0.55 and grade3 ≥ 0.65. If not: debug the image pipeline before anything else" },
     { id: "W3", name: "Transfer & stacking", what: ["Fold-wise grade/ER/TN pre-training", "RS > 25 in ER+/HER2− vs clinico-pathological model", "pCR in Duke with subtype baseline; ordinal grade"], gate: "G3", gateText: "Pre-registered primary comparison reported, whatever its sign" },
-    { id: "W4", name: "New task kinds & pooling", what: ["Survival (exploratory)", "Continuous RS", "pCR pooled with MAMA-MIA, leave-collection-out", "**Done 2026-12-22 (prerequisite):** acquisition flow for I-SPY2, TCGA and MAMA-MIA and the external check of Duke models (not yet run on Helios; leave-collection-out not implemented)"], gate: "—", gateText: "Exploratory" },
+    { id: "W4", name: "New task kinds & pooling", what: ["Survival (exploratory)", "Continuous RS", "pCR pooled with MAMA-MIA, leave-collection-out", "**Done 2026-12-22 (prerequisite):** acquisition flow for I-SPY2, TCGA and MAMA-MIA and the external check of Duke models (not yet run on Helios)", "**Done 2026-12-23 in the pooled study:** pooled pCR and leave-one-collection-out splits (synthetic data only)"], gate: "—", gateText: "Exploratory" },
   ];
 
   const LAYERS = [
@@ -129,7 +98,7 @@
     [3, false, "Loader reads every target column; eligibility filters", "data/duke.py", "1.5 d", "W1", "2026-12-22"],
     [4, false, "Synthetic workbook with every target and planted signals", "synthetic/duke.py", "1.5 d", "W1", "2026-12-22"],
     [5, false, "Predictor policy v2, prediction_time=post_biopsy", "data/predictor_policy.py, allowed_predictors_v2.json", "1 d", "W1", "2026-12-22"],
-    [6, false, "feature_model=logistic (linear probe)", "tabular/, fields.tsv", "0.5 d", "W1", ""],
+    [6, false, "Linear probe (built for the pooled study as feature_model=logreg)", "tabular/, fields.tsv", "0.5 d", "W1", "2026-12-23"],
     [7, true, "Master split (split_scheme=master), in identity only when ≠ per_run", "protocol/splits.py, fields.tsv", "1.5 d", "W1", "2026-12-22"],
     [8, true, "Fold-wise pre-training; image_init=none|checkpoint|fold_pretrained", "models/image_branch.py, cli.py", "2 d", "W3", ""],
     [9, false, "Auxiliary OOF features with inner cross-fitting", "protocol/, tabular/", "2 d", "W3", ""],
@@ -138,7 +107,7 @@
     [12, false, "Campaign configs per wave (W1: configs/targets/ T01–T05 + pipeline.sh stage targets)", "configs/targets/, pipeline.sh", "0.5 d", "W1", "2026-12-22"],
     [13, true, "Ordinal and regression heads, FittedScorer", "contracts.py, models/, reporting/metrics.py", "3 d", "W4", ""],
     [14, true, "Survival: Cox head, Cox-net/RSF, C-index, td-AUC", "contracts.py, models/, tabular/, reporting/metrics.py", "5–8 d", "W4", ""],
-    [15, false, "MAMA-MIA cohort source, leave-collection-out (done 2026-12-22: external cohort source + external check; leave-collection-out still open)", "data/, prepare/mama_mia.py, protocol/splits.py", "2–4 wk", "W4", ""],
+    [15, false, "MAMA-MIA cohort source, leave-collection-out (external check 2026-12-22; pooled source and split_scheme=leave_collection_out in the pooled study)", "data/pooled.py, prepare/mama_mia.py, protocol/splits.py", "2–4 wk", "W4", "2026-12-23"],
   ];
 
   const TEST_CATS = { image: "Box crop & axis (written, run)", unit: "Unit", synthetic: "Planted-signal synthetic", review: "Leakage review", parity: "Parity", bash: "Controller (Bash)", e2e: "End-to-end", acceptance: "Real-data acceptance" };
@@ -229,7 +198,7 @@
     TARGETS.forEach((t) => { counts[t[5]] = (counts[t[5]] || 0) + 1; });
     $("#sub-prop-plan").innerHTML = `
       <div class="rs-intro">
-        <div class="banner pp-banner" role="note"><strong>Design only.</strong> Nothing in this tab has been implemented or run, except the items marked <strong>done</strong> (2026-12-22: box convention, external-cohort prerequisites, and multi-target stage 1: target registry, predictor policy v2, master split, per-target reporting and the targets campaign <code>configs/targets/</code>, verified on synthetic data only; nothing run on Helios or the real workbook). Counts come from the literature until the cluster inventory of the Duke workbook is run (gate G0). Full text: <a href="${DOC}" target="_blank" rel="noopener"><code>docs/research/multi-target-design.md</code></a>.</div>
+        <div class="banner pp-banner" role="note"><strong>Multi-target design on Duke, design only.</strong> The pooled study (first two tabs) now carries the pCR and receptor questions; this design stays as the record of the Duke-only work. Nothing in it has been implemented or run, except the items marked <strong>done</strong> (2026-12-22: box convention, external-cohort prerequisites, and multi-target stage 1: target registry, predictor policy v2, master split, per-target reporting and the targets campaign <code>configs/targets/</code>, verified on synthetic data only; nothing run on Helios or the real workbook). Counts come from the literature until the cluster inventory of the Duke workbook is run (gate G0). Full text: <a href="${DOC}" target="_blank" rel="noopener"><code>docs/research/multi-target-design.md</code></a>.</div>
         <p><strong>Why.</strong> Oncotype on 257 patients reaches fused AUC 0.52 (MRI 0.49, clinical 0.57). That cannot separate "no signal" from "the image pipeline does not learn on real data". The Duke workbook labels about 900 patients for receptors, grade, nodes and outcomes, so the design uses the whole cohort, adds controls, and comes back to Oncotype only through transfer from targets that pass.</p>
         <p><strong>${TARGETS.length} targets</strong> in 7 families: ${Object.keys(counts).map((r) => `${roleBadge(r)} ${counts[r]}`).join(" &nbsp;")}</p>
       </div>
@@ -254,8 +223,8 @@
       <ol class="pp-list">
         <li>Approve <code>grade3</code> as the primary target of the design, and gates G1–G2.</li>
         <li>Approve the master split (new runs only; old runs unaffected).</li>
-        <li>Decide whether W4 (survival, pooled pCR) is in scope or a follow-up.</li>
-        <li>Run the inventory script on the cluster (G0). Nothing else starts before it.</li>
+        <li>Decide whether the rest of W4 (survival, continuous score) is in scope. Pooled pCR moved to the pooled study.</li>
+        <li>Run the inventory script on the cluster (G0). Nothing else of this design starts before it.</li>
       </ol>`;
   }
 
@@ -283,7 +252,7 @@
     $("#pp-f-role").addEventListener("change", (e) => { tState.role = e.target.value; update(); });
     $("#pp-f-q").addEventListener("input", (e) => { tState.q = e.target.value; update(); });
     update();
-    root.insertAdjacentHTML("beforeend", `<h3 class="rs-h">Registered targets (implemented 2026-12-22)</h3>
+    root.insertAdjacentHTML("beforeend", `<h3 class="rs-h">Registered targets (implemented 2026-12-22, pooled targets added 2026-12-23)</h3>
       <p class="rs-note">The registry as shipped in <code>src/mribreast/data/targets.tsv</code> (train field <code>target</code>; registry keys differ from some design ids above, e.g. <code>triple_negative</code> = tn, <code>oncotype</code> = rs18/rs3). ${REGISTRY.filter((r) => r[1] === "active").length} active, ${REGISTRY.filter((r) => r[1] === "planned").length} planned (rejected by the CLI with their reason). External column = the harmonised column of an external <code>cohort.csv</code> used for the per-target external validation.</p>
       ${table(["Target", "Status", "Kind", "Role", "Policy profile", "External column"], REGISTRY.map((r) => `<tr><td><code>${esc(r[0])}</code></td><td>${r[1] === "active" ? `<span class="badge pp-done">active</span>` : `<span class="muted">planned</span>`}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td><td>${r[4] ? `<code>${esc(r[4])}</code>` : ""}</td><td>${r[5] ? `<code>${esc(r[5])}</code>` : `<span class="muted">—</span>`}</td></tr>`), "pp-registry")}
       <h3 class="rs-h">Rejected</h3><p class="rs-note">Surgery type, adjuvant therapies, "received NAT", clinical response and post-NAT ypTNM are decisions or post-treatment facts: never targets or predictors. M1 at presentation (~20–30 events): report only. Mammography/US descriptors: 1–13 % coverage.</p>`);
@@ -306,7 +275,7 @@
       </ol>
       <h3 class="rs-h">Predictor policy profiles</h3>
       ${table(["Profile", "Allowed groups", "Forbidden on top of today", "Used by"], POLICY.map((p) => `<tr>${p.map((c, i) => `<td class="pp-wrap">${i === 0 ? `<code>${esc(c)}</code>` : esc(c)}</td>`).join("")}</tr>`))}
-      <h3 class="rs-h">Implementation map (stage 1 done 2026-12-22: items 1–5, 7, 11, 12; synthetic data only)</h3>
+      <h3 class="rs-h">Implementation map (done: items 1–5, 7, 11, 12 on 2026-12-22, items 6 and 15 with the pooled study; synthetic data only)</h3>
       <p class="rs-note">★ touches a coordinator-owned file: update <code>docs/architecture.md</code> and the area doc in the same change. W0–W2 need items 1–7 and 10–12 (≈ 12–14 developer days).</p>
       ${table(["#", "Change", "Files", "Effort", "Needed by", "Status"], IMPL.map((r) => `<tr><td class="num">${r[0]}${r[1] ? " ★" : ""}</td><td class="pp-wrap">${esc(r[2])}</td><td class="pp-wrap"><code>${esc(r[3])}</code></td><td>${esc(r[4])}</td><td>${esc(r[5])}</td><td>${r[6] ? `<span class="badge pp-done">done ${esc(r[6])}</span>` : `<span class="muted">open</span>`}</td></tr>`))}`;
   }
@@ -354,10 +323,10 @@
   }
 
   // ------------------------------------------------------------------ sub tabs, wiring
-  const SUBS = ["plan", "targets", "pipeline", "tests", "evidence"];
+  const SUBS = ["pooled", "models", "plan", "targets", "pipeline", "tests", "evidence"];
   const tabs = Array.from(document.querySelectorAll("#proposals-view .subtab"));
   function setSub(name) {
-    const sub = SUBS.includes(name) ? name : "plan";
+    const sub = SUBS.includes(name) ? name : "pooled";
     tabs.forEach((t) => {
       const on = t.getAttribute("data-sub") === sub;
       t.setAttribute("aria-selected", String(on)); t.tabIndex = on ? 0 : -1;
@@ -379,6 +348,7 @@
   function ensureBuilt() {
     if (built) return;
     built = true;
+    W.buildPooledStatus($("#sub-prop-pooled")); W.buildPooledModels($("#sub-prop-models")); // pooled.js
     buildPlan(); buildTargets(); buildPipeline(); buildTests(); buildEvidence();
     setSub(new URLSearchParams(location.hash.replace(/^#/, "")).get("sub"));
   }
