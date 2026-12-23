@@ -290,12 +290,12 @@ if [[ "$job_mode" == true || "$local_mode" == true ]]; then
 fi
 
 # ---------------------------------------------------------------- submit
-# Memory (estimate, no measured MaxRSS yet): torch/CUDA host side ~3-4 GB + SAM/MRI-CORE checkpoints ~0.8 GB
-# while loading + one study (pre and post float32, their difference, uint8 mask: ~0.8 GB for 512x512x170).
-# Nothing is kept per study except QC rows, so ~6 GB at any cohort size; 16G is ~2.5x headroom.
+# Memory: segment peaked at MaxRSS 17275840K (16.5 GiB; job 27552666, 257 studies, 32G requested), so 16G was
+# too small. predict runs the same per-study code on more studies and has not been measured. The arrays of one
+# study explain only ~1 GB of the peak and nothing but QC rows is kept (docs/segmentation-mri-core.md section 7).
 # Pooled stages (estimates, not measured): items = CPU work on 16 cores (MAMA-MIA + Duke volumes, one per process);
 # train = ViT-B at 1024 px with gradients through the encoder (batch 8, bf16) + the slice cache in RAM (~3 GB).
-declare -A MEM=([segment]=16G [items]=48G [train]=64G [eval]=24G [predict]=16G)
+declare -A MEM=([segment]=32G [items]=48G [train]=64G [eval]=24G [predict]=32G)
 declare -A CPUS=([segment]=8 [items]=16 [train]=8 [eval]=8 [predict]=8)
 sbatch_for() { # stage [dependency] -> SBATCH array
   local s=$1 dep=${2:-} log=slurm-%j

@@ -42,6 +42,7 @@ assert_eq "$(sbatch_arg --job)" --project-root 'job flag passed'
 log=$(cat "$FAKE_SBATCH_LOG")
 assert_contains "$log" '--gres=gpu:1'
 assert_contains "$log" '--account=plgvirtudrel2026-gpu-gh200'
+assert_contains "$log" '--mem=32G'   # a real job peaked at MaxRSS 17275840K, above 16G
 assert_contains "$log" "--output=$TMP/work/seg out/slurm-%j.out"
 pass 'submits itself with a GPU, the config account and an existing log directory'
 
@@ -146,6 +147,7 @@ pass 'STAGE=eval: one GPU job with the nnU-Net predictions passed through'
 mkdir -p "$SEGR/train/final"; touch "$SEGR/train/final/segmenter_state_dict.pt"
 out=$(STAGE=predict TCGA_MASK_MANIFEST="$TMP/tcga.csv" bash "$SEG" --config "$SEGCONF" --mri-foundation "$REPO" -- --device cuda:0)
 pred=$(sed -n 's/^pooled-seg predict: Slurm ID //p' <<< "$out")
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$pred")" '--mem=32G'
 mapfile -t job_args < <(awk 'found {print} /segment_mri_core\.slurm$/ {found = 1; print}' "$FAKE_SBATCH_LOG.job$pred")
 reset_py
 TCGA_MASK_MANIFEST="$TMP/tcga.csv" bash "${job_args[@]}" > "$TMP/pred.out" 2>&1 || die "predict job failed: $(cat "$TMP/pred.out")"

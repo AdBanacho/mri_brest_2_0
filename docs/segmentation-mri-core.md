@@ -288,9 +288,13 @@ decision for every study, so RAM grew with the cohort: ~90 GB at 257 studies (C0
   (`--cache_dir`, default `<output stem>_cache/<settings key>/`, `os.replace`). The settings key hashes the
   checkpoint sha256 and the vector-changing arguments; an entry is reused only if series UIDs, box and input
   file size/mtime match. A job killed at its time limit resumes, and a larger cohort embeds only new studies.
-* Memory requests: C02/C03 back to base.conf's 48G (like C01); `segment_mri_core.slurm` and
-  `run_mricore_embed.slurm` 32G -> 16G (estimated peak ~6 GB: torch/CUDA host + one study). These are
-  estimates from code and synthetic measurements; no Helios MaxRSS has been recorded yet.
+* Memory requests: C02/C03 back to base.conf's 48G (like C01); `run_mricore_embed.slurm` 32G -> 16G (estimated peak
+  ~6 GB: torch/CUDA host + one study; from code and synthetic measurements, no Helios MaxRSS).
+* `segment_mri_core.slurm`, stages `segment` and `predict`: **32G**. The zero-shot Duke job 27552666 (257 studies, 32G
+  requested) peaked at MaxRSS 17,275,840K (16.5 GiB), so the earlier 16G, an estimate of ~6 GB with headroom, was too
+  small. Our arrays do not explain the peak: ~1 GB for its largest study (512x512x208), and a local run with a fake
+  segmenter showed no growth over 40 studies. The rest is on the torch/CUDA/driver side or page cache that Slurm counts
+  for the job's cgroup (the job read 34 GB); which of them is not measured. `predict` has not run on Helios yet.
 
 Tests: `tests/unit/test_mricore_memory.py` (records own no voxels, bounded cache, dtype, retained memory does
 not grow with the cohort for `roi_crop`/`mask_max_area` and `mask_channel`/`mask_all`, box-change re-segmentation,
