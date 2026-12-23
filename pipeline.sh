@@ -41,7 +41,9 @@
 #   TARGETS_RUNS="T01 T02" (targets run-file filter)  FULL_COHORT_IMAGES=0|1 (targets image runs, default 0)
 #   EXTCHECK_ALPHA (fusion_alpha of the external check, default 0.5; image branch only, so it labels the eval only)
 #   POOLED_ROOT (default <SCRATCH>/pooled: phase records)  MAMA_ROOT (default <SCRATCH>/mama_mia: prepare_mama_mia.slurm)
-#   POOLED_DUKE_FULL=0|1 (default 1: download + convert every Duke DCE phase of all 922 patients, ~350 GB DICOM)
+#   POOLED_DUKE_FULL=0|1 (default 1: download + convert every Duke DCE phase of all 922 patients, ~335 GB DICOM)
+#   DUKE_BATCHES (default 4: parts of that download; the DICOM of a series is deleted once its NIfTI was read back and
+#             equals it, and the next part starts after the conversion job)  PIPELINE_POLL (default 60 s between checks)
 #   POOLED_SEG_ROOT (default <POOLED_ROOT>/segmentation)  NNUNET_MANIFESTS NNUNET_DUKE_MASKS TCGA_MASK_MANIFEST (optional
 #             pooled_seg inputs, passed to segment_mri_core.slurm)
 #   POOLED_FEATURES_ROOT (default <POOLED_ROOT>/features)  RADIOMICS_SHARDS (default 20: array tasks of the radiomics)
@@ -165,6 +167,9 @@ POOLED_ROOT=${POOLED_ROOT:-$C_SCRATCH/pooled}
 MAMA_ROOT=${MAMA_ROOT:-$C_SCRATCH/mama_mia}
 POOLED_DUKE_FULL=${POOLED_DUKE_FULL:-1}
 [[ "$POOLED_DUKE_FULL" == 0 || "$POOLED_DUKE_FULL" == 1 ]] || fail 'POOLED_DUKE_FULL must be 0 or 1'
+DUKE_BATCHES=${DUKE_BATCHES:-4} PIPELINE_POLL=${PIPELINE_POLL:-60}
+[[ "$DUKE_BATCHES" =~ ^[1-9][0-9]*$ ]] || fail 'DUKE_BATCHES must be a positive integer'
+[[ "$PIPELINE_POLL" =~ ^[0-9]+$ ]] || fail 'PIPELINE_POLL must be whole seconds'
 DUKE_FULL_SELECTION=$ROOT/configs/datasets/duke_full.selection.csv
 POOLED_SEG_ROOT=${POOLED_SEG_ROOT:-$POOLED_ROOT/segmentation}
 POOLED_FEATURES_ROOT=${POOLED_FEATURES_ROOT:-$POOLED_ROOT/features}
@@ -404,7 +409,7 @@ stage_duke() {
     from=convert
   fi
   local -a dry=(); is_dry && dry=(--dry-run)
-  capture env DATASET=duke FROM_STAGE=$from EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
+  capture env DATASET=duke FROM_STAGE=$from PURGE_DICOM=1 EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
   id=$(slurm_id 'convert: '); id=${id:-$(placeholder duke.convert)}
   [[ -n "$id" ]] || fail 'no convert job id in the prepare_external.slurm output'
   record duke.convert "$id"; DEP_DUKE=afterany:$id
@@ -570,7 +575,45 @@ duke_full_done() { # the Duke download list comes from the full-cohort selection
            $s == "converted" || $s == "skipped_existing" {delete need[$u]}
            END {for (k in need) exit 1}' "$list" "$report"
 }
-JOB_ID=
+duke_dicom_left() { local n; n=$({ compgen -G "$EXTERNAL_ROOT/duke/download/*" || true; } | wc -l); printf '%s' "${n// /}"; }   # finished series only
+duke_wait_convert() { # job id: until that job wrote its report; stops when it ended without one
+  local id=$1 run=$DUKE_NIFTI/_conversion/conversion_run.txt gone=0
+  say "waiting for convert job $id (keep this shell open, or stop it and re-run submit later)"
+  while [[ "$(cat "$run" 2>/dev/null)" != "$id" ]]; do
+    if job_active "$id"; then gone=0; else gone=$((gone + 1)); fi   # squeue can fail once: three misses in a row count
+    ((gone < 3)) || fail "convert job $id ended before it finished (log: $C_SCRATCH/slurm/prepare_external-*$id*).
+  The DICOM it did not convert is kept. Fix the cause and re-run pipeline.sh submit: converted series are skipped."
+    sleep "$PIPELINE_POLL"
+  done
+}
+duke_check_left() { # batch size: DICOM still there after a conversion = series that failed; many mean a common cause
+  local left; left=$(duke_dicom_left)
+  ((left == 0)) || say "WARNING: $left series not converted or not verified; their DICOM is kept (see conversion_report.csv)"
+  ((left * 20 <= $1)) || fail "more than 5% of a Duke batch failed: see $DUKE_NIFTI/_conversion/conversion_report.csv"
+}
+duke_full_batches() { # download part k here -> convert job -> its DICOM is deleted -> part k+1; the last job is not waited for
+  local k id unit size step=(env DATASET=duke SELECTION="$DUKE_FULL_SELECTION" EXTERNAL_ROOT="$EXTERNAL_ROOT") after=$DEP_DUKE
+  local -a dry=(); is_dry && dry=(--dry-run)
+  id=$(queued pooled.duke.batch)
+  if [[ -n "$id" ]]; then is_dry && say "queued: batch convert job $id" || duke_wait_convert "$id"; fi
+  [[ "$COMPUTE_INTERNET" == 0 ]] || say 'duke: the full cohort is always downloaded on this login node, in batches'
+  act "${step[@]}" STAGE=select bash "$ROOT/prepare_external.slurm" run
+  act "${step[@]}" STAGE=check bash "$ROOT/prepare_external.slurm" run
+  size=$(awk 'END {print int((NR - 1) / '"$DUKE_BATCHES"') + 1}' "$EXTERNAL_ROOT/duke/download_list.csv" 2>/dev/null || echo 1)
+  for ((k = 0; k < DUKE_BATCHES; k++)); do
+    say "duke: full cohort, batch $((k + 1)) of $DUKE_BATCHES"
+    act "${step[@]}" STAGE=download BATCH="$k/$DUKE_BATCHES" bash "$ROOT/prepare_external.slurm" run
+    if ! is_dry && (($(duke_dicom_left) == 0)); then say 'nothing to convert in this batch'; continue; fi
+    capture "${step[@]}" FROM_STAGE=convert PURGE_DICOM=1 AFTER="$after" bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
+    unit=pooled.duke.batch; ((k < DUKE_BATCHES - 1)) || unit=pooled.duke.convert
+    id=$(slurm_id 'convert: '); id=${id:-$(placeholder "$unit")}
+    [[ -n "$id" ]] || fail 'no Duke full-cohort convert job id in the prepare_external.slurm output'
+    record "$unit" "$id"
+    if ((k == DUKE_BATCHES - 1)); then DUKE_LAST=$id
+    elif ! is_dry; then duke_wait_convert "$id"; after=; duke_check_left "$size"; fi
+  done
+}
+JOB_ID= DUKE_LAST=
 pooled_job() { # unit dependency KEY=VALUE... -> queue prepare_mama_mia.slurm (CPU job); id in JOB_ID
   local unit=$1 dep=$2; shift 2
   local log=$C_SCRATCH/slurm
@@ -627,19 +670,8 @@ stage_pooled_data() {
   elif duke_full_done && [[ $FORCE == false ]]; then say "duke: full cohort converted ($DUKE_NIFTI)"
   elif id=$(queued pooled.duke.convert); [[ -n "$id" ]]; then say "duke: queued: full-cohort convert job $id"; deps+=("afterany:$id")
   else   # same tree as the Oncotype Duke stage: the selection is a superset, conversion skips what exists
-    from=select
-    if login_downloads duke; then
-      for s in select check download; do
-        act env DATASET=duke STAGE=$s SELECTION="$DUKE_FULL_SELECTION" EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" run
-      done
-      from=convert
-    fi
-    local -a dry=(); is_dry && dry=(--dry-run)
-    capture env DATASET=duke SELECTION="$DUKE_FULL_SELECTION" FROM_STAGE=$from AFTER="$DEP_DUKE" EXTERNAL_ROOT="$EXTERNAL_ROOT" \
-      bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
-    id=$(slurm_id 'convert: '); id=${id:-$(placeholder pooled.duke.convert)}
-    [[ -n "$id" ]] || fail 'no Duke full-cohort convert job id in the prepare_external.slurm output'
-    record pooled.duke.convert "$id"; deps+=("afterany:$id")
+    duke_full_batches
+    [[ -z "$DUKE_LAST" ]] || deps+=("afterany:$DUKE_LAST")
   fi
   pooled_job pooled.phases "$(join_dep "${deps[@]+"${deps[@]}"}")" STAGE=phases "OUT_ROOT=$MAMA_ROOT" \
     "POOLED_ROOT=$POOLED_ROOT" "TCGA_ROOT=$EXTERNAL_ROOT/tcga_breast" "METADATA=$EXTERNAL_ROOT/duke/meta/$DUKE_DIGEST_NAME" \

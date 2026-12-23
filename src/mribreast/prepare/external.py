@@ -644,13 +644,80 @@ def check(dataset: str, external_root: str | os.PathLike, *, selection: str | os
 
 
 # =========================================================================== download
+QUOTA_USE = 0.95            # share of a quota a download may fill
+FILES_PER_SERIES = 6        # besides the images: folder, marker, LICENSE, NIfTI, sidecar, temporary file
+NIFTI_SHARE = 0.5           # converted copy next to the DICOM (measured on 1,458 Duke series: 0.44)
+
+
+def storage_state(path: str | os.PathLike, hpc_fs: Callable[[], str] | None = None) -> dict[str, Any]:
+    """Used/limit bytes and files of the file system of ``path``: Cyfronet's ``hpc-fs`` quota, else the free disk space
+    (no file limit known then)."""
+    import subprocess
+
+    def run() -> str:
+        return subprocess.run(["hpc-fs"], capture_output=True, text=True, timeout=120, check=True).stdout
+
+    real = Path(path).resolve()
+    best: dict[str, Any] | None = None
+    try:
+        text = (hpc_fs or run)()
+    except (OSError, subprocess.SubprocessError):
+        text = ""
+    units = {"B": 1, "KiB": 2**10, "MiB": 2**20, "GiB": 2**30, "TiB": 2**40, "PiB": 2**50}
+    pattern = re.compile(r"^\$(\w+)(?:\((\S+)\))?\s+([\d.]+)\s*([KMGTP]?i?B)\s+([\d.]+)\s*([KMGTP]?i?B)\s+[\d.]+%"
+                         r"\s*\|\s*(\d+)\s+(\d+)\s")
+    for line in text.splitlines():
+        match = pattern.match(line)
+        base = os.environ.get(match.group(1)) if match else None
+        if not base or match.group(4) not in units or match.group(6) not in units:
+            continue
+        root = (Path(base) / (match.group(2) or "")).resolve()
+        if (real == root or root in real.parents) and (best is None or len(str(root)) > len(best["root"])):
+            best = {"root": str(root), "source": "hpc-fs", "bytes": float(match.group(3)) * units[match.group(4)],
+                    "bytes_limit": float(match.group(5)) * units[match.group(6)], "files": int(match.group(7)),
+                    "files_limit": int(match.group(8))}
+    if best is None:
+        while not real.exists():
+            real = real.parent
+        usage = shutil.disk_usage(real)
+        best = {"root": str(real), "source": "disk", "bytes": float(usage.total - usage.free),
+                "bytes_limit": float(usage.total), "files": 0, "files_limit": 0}
+    return best
+
+
+def require_space(path: str | os.PathLike, need_bytes: float, need_files: int, *,
+                  log: Callable[[str], None] = print, state: dict[str, Any] | None = None) -> None:
+    """Stop before a download that would fill more than ``QUOTA_USE`` of the space or of the file limit."""
+    state = state or storage_state(path)
+    problems = []
+    for key, need, unit, scale in (("bytes", need_bytes, "GB", 1e9), ("files", need_files, "files", 1)):
+        limit = state[f"{key}_limit"]
+        if not limit:
+            log(f"storage {state['root']}: no {key} limit known, not checked")
+            continue
+        log(f"storage {state['root']} ({state['source']}): {state[key] / scale:,.0f} + up to {need / scale:,.0f} of "
+            f"{limit / scale:,.0f} {unit}")
+        if need > 0 and state[key] + need > QUOTA_USE * limit:
+            problems.append(f"needs up to {need / scale:,.0f} {unit}, {state[key] / scale:,.0f} of "
+                            f"{limit / scale:,.0f} are used")
+    if problems:
+        raise ExternalError(f"not enough storage at {state['root']} (limit: {QUOTA_USE:.0%} full): "
+                            + "; ".join(problems) + ". Nothing was downloaded")
+
+
 def download(dataset: str, external_root: str | os.PathLike, *, shard: int = 0, num_shards: int = 1,
              max_gb: float = 0.0, dry_run: bool = False, selection: str | os.PathLike | None = None,
              subset: str | None = None, limit: int = 0, nbia_client: Any = None,
              synapse_factory: Callable[[], Any] = _default_synapse, log: Callable[[str], None] = print,
+             storage: dict[str, Any] | None = None, attempts: int = 3, retry_wait: float = 20.0,
              **kwargs: Any) -> tuple[int, pd.DataFrame]:
-    """Download this shard of ``download_list.csv`` (after re-checking it against the selection)."""
-    from mribreast.prepare import mama_mia, nbia
+    """Download this shard of ``download_list.csv`` (after re-checking it against the selection and the free space).
+
+    Duke series whose NIfTI was verified against the DICOM are skipped: their DICOM may be deleted already
+    (``dicom-to-nifti --purge_verified``)."""
+    import time
+
+    from mribreast.prepare import dicom_to_nifti, mama_mia, nbia
 
     if num_shards < 1 or not 0 <= shard < num_shards:
         raise ExternalError(f"shard {shard} outside 0..{num_shards - 1}")
@@ -662,13 +729,22 @@ def download(dataset: str, external_root: str | os.PathLike, *, shard: int = 0, 
                             "selection: run external-select again (never edit the list by hand)")
     listing = _read_str_csv(root / "download_list.csv")
     mine = listing.iloc[[i for i in range(len(listing)) if i % num_shards == shard]]
+    converted = mine.iloc[0:0]
+    if dataset == "duke":
+        done = mine["series_uid"].map(lambda uid: dicom_to_nifti.is_verified(root / "nifti", uid)).astype(bool)
+        converted, mine = mine[done], mine[~done]
     gb = float(pd.to_numeric(mine["bytes"], errors="coerce").fillna(0).sum()) / 1e9
-    log(f"external-download {dataset}: shard {shard}/{num_shards}: {len(mine)} items, {gb:.2f} GB")
+    log(f"external-download {dataset}: shard {shard}/{num_shards}: {len(mine)} items, {gb:.2f} GB"
+        + (f" ({len(converted)} already converted)" if len(converted) else ""))
     if max_gb and gb > max_gb:
         raise ExternalError(f"{gb:.2f} GB exceeds --max_gb {max_gb}")
     dest = root / "download"
     if dry_run:
         return 0, mine
+    missing = mine if dataset == "mama_mia" else mine[[not nbia.is_complete(dest / u) for u in mine["series_uid"]]]
+    need_bytes = float(pd.to_numeric(missing["bytes"], errors="coerce").fillna(0).sum()) * (1 + NIFTI_SHARE)
+    images = pd.to_numeric(missing["image_count"], errors="coerce").fillna(1).sum()
+    require_space(dest, need_bytes, int(images) + FILES_PER_SERIES * len(missing), log=log, state=storage)
     if dataset == "mama_mia":
         if not os.environ.get(SYNAPSE_ENV):
             raise ExternalError(f"export the Synapse token in ${SYNAPSE_ENV} (environment only)")
@@ -678,15 +754,23 @@ def download(dataset: str, external_root: str | os.PathLike, *, shard: int = 0, 
         frame = status.rename(columns={"syn_id": "series_uid"})
     else:
         client = nbia_client or nbia.RestNbiaClient()
-        rows = []
+        rows = [{"series_uid": r.series_uid, "study_uid": r.study_id, "patient_id": r.patient_id,
+                 "status": "skipped_converted", "error": ""} for r in converted.itertuples(index=False)]
         for item in mine.itertuples(index=False):
             series = {"SeriesInstanceUID": item.series_uid, "StudyInstanceUID": item.study_id,
                       "PatientID": item.patient_id, "ImageCount": item.image_count}
-            try:
-                rows.append(nbia.download_series(client, series, dest))
-            except Exception as error:  # noqa: BLE001 - recorded
-                rows.append({"series_uid": item.series_uid, "study_uid": item.study_id, "patient_id": item.patient_id,
-                             "status": "failed", "error": f"{type(error).__name__}: {error}"})
+            for attempt in range(1, attempts + 1):
+                try:
+                    rows.append(nbia.download_series(client, series, dest))
+                    break
+                except Exception as error:  # noqa: BLE001 - recorded
+                    if attempt < attempts:
+                        log(f"retry {attempt}: {item.series_uid}: {type(error).__name__}: {error}")
+                        time.sleep(retry_wait * attempt)
+                        continue
+                    rows.append({"series_uid": item.series_uid, "study_uid": item.study_id,
+                                 "patient_id": item.patient_id, "status": "failed",
+                                 "error": f"{type(error).__name__}: {error}"})
             log(f"{rows[-1]['status']}: {item.series_uid}")
         frame = pd.DataFrame(rows)
     if "status" not in frame.columns:

@@ -149,6 +149,12 @@ assert_not_contains "$(cat "$(last_py)")" 'tok-SECRET'
 DATASET=duke STAGE=convert SLURM_JOB_ID=8 bash "$JOB" > /dev/null
 call=$(last_py)
 assert_eq "$(sed -n '2,3p' "$call" | tr '\n' ' ')" 'mribreast.prepare dicom-to-nifti ' 'duke convert'
+assert_not_contains "$(cat "$call")" 'purge'                       # deleting DICOM is opt-in
+DATASET=duke STAGE=convert PURGE_DICOM=1 SLURM_JOB_ID=8 bash "$JOB" > /dev/null
+assert_contains "$(cat "$(last_py)")" '--purge_verified'
+DATASET=duke STAGE=download BATCH=2/4 bash "$JOB" run > /dev/null
+assert_eq "$(arg_value --shard "$(last_py)")/$(arg_value --num_shards "$(last_py)")" 2/4 'BATCH selects the shard'
+expect_fail_msg 'BATCH must be k/n' env DATASET=duke STAGE=download BATCH=4 bash "$JOB" run
 pass 'MAMA-MIA convert/download (login node, token only in the environment) and Duke dicom-to-nifti'
 
 printf 'All %d external-cohort job checks passed\n' "$PASSED"

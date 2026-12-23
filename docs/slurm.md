@@ -46,7 +46,7 @@ the gates and the open decisions. The sections below hold the details of each st
 * **Options:** `--datasets duke,ispy2,tcga_breast,mama_mia` (Duke is always prepared), `--runs B01:mri_model=densenet121,...`
   (run-file prefix + `key=value` fixes), `--campaign DIR`, `--dry-run` (= `plan`). Settings (environment):
   `EXTERNAL_ROOT`, `STATE_DIR`, `COMPUTE_INTERNET`, `ACCOUNT`/`PARTITION` (CPU jobs of `prepare_external.slurm`),
-  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1), `POOLED_SEG_ROOT` (default `<POOLED_ROOT>/segmentation`), `NNUNET_MANIFESTS`, `NNUNET_DUKE_MASKS`, `TCGA_MASK_MANIFEST` (optional inputs of `pooled_seg`), `POOLED_FEATURES_ROOT` (default `<POOLED_ROOT>/features`), `RADIOMICS_SHARDS` (default 20), `POOLED_TIERS`, `POOLED_RUNS`, `POOLED_FINAL`, `POOLED_ACCEPT_GS_INCOMPLETE`, `MEDICALNET_WEIGHTS` (stage `pooled`). Paths, GPU accounts
+  `SUBSET` (I-SPY2), `MRI_FOUNDATION_REPO`, `CAMPAIGN_RUNS` (run-file filter), `TARGETS_RUNS` (targets run-file filter), `FULL_COHORT_IMAGES` (targets image runs), `EXTCHECK_ALPHA`, `POOLED_ROOT` (default `<SCRATCH>/pooled`), `MAMA_ROOT` (default `<SCRATCH>/mama_mia`), `POOLED_DUKE_FULL=0|1` (default 1), `DUKE_BATCHES` (default 4), `PIPELINE_POLL` (default 60 s), `POOLED_SEG_ROOT` (default `<POOLED_ROOT>/segmentation`), `NNUNET_MANIFESTS`, `NNUNET_DUKE_MASKS`, `TCGA_MASK_MANIFEST` (optional inputs of `pooled_seg`), `POOLED_FEATURES_ROOT` (default `<POOLED_ROOT>/features`), `RADIOMICS_SHARDS` (default 20), `POOLED_TIERS`, `POOLED_RUNS`, `POOLED_FINAL`, `POOLED_ACCEPT_GS_INCOMPLETE`, `MEDICALNET_WEIGHTS` (stage `pooled`). Paths, GPU accounts
   and resources come from `configs/campaign/base.conf` and the existing scripts.
 * **Order.** `external` runs after `campaign` so that, with login-node downloads, the GPU work is queued before the
   external downloads start.
@@ -58,7 +58,7 @@ the gates and the open decisions. The sections below hold the details of each st
   job and needs package-index access from the compute node.
 * **Durations (from the docs above, not measured end to end):** Duke images ~85-104 GB, I-SPY2 pilot 14.9 GB, TCGA
   16.1 GB, MAMA-MIA 2.7 GB (download time on Helios unmeasured); `pooled_data` adds MAMA-MIA ISPY1+ISPY2+NACT images
-  (~50 GB) and the Duke full cohort (~350 GB DICOM transient, ~90-130 GB NIfTI; design estimate); one full 3D training ~8-10 h (GH200 smoke run
+  (~50 GB) and the Duke full cohort (335 GB DICOM in four batches of ~84 GB, each deleted after verified conversion; ~150 GB NIfTI); one full 3D training ~8-10 h (GH200 smoke run
   estimate); validation 1-3 min per task.
 * **`data/duke/nifti`** must be missing (the pipeline links it) or already link to `<EXTERNAL_ROOT>/duke/nifti`. An
   existing link to the legacy `tciaNifti` store without sidecars is refused with instructions (remove the link).
@@ -386,7 +386,8 @@ DATASET=duke STAGE=check CHECK_ARGS="--audit_only --download_root <dicom dir> --
 
 * **Settings** (environment or `--export`): `DATASET EXTERNAL_ROOT SUBSET LIMIT FROM_STAGE ACCOUNT PARTITION LOG_DIR
   VENV_ROOT MODULES BASE_PYTHON DOWNLOAD_TASKS DOWNLOAD_CONCURRENT CONVERT_TASKS MAX_GB_PER_TASK CHECK_ARGS SELECTION
-  AFTER` (`SELECTION`: another selection file for select/check/download, e.g. the Duke full cohort; `AFTER`: Slurm
+  AFTER BATCH PURGE_DICOM` (`BATCH=k/n`: part of the list for `STAGE=download … run`; `PURGE_DICOM=1`: Duke convert deletes
+  verified DICOM, off by default; `SELECTION`: another selection file for select/check/download, e.g. the Duke full cohort; `AFTER`: Slurm
   dependency of the first submitted stage). Venv
   `$VENV_ROOT/<arch>/prepare-external-v1` (pandas, openpyxl, xlrd, pydicom, nibabel, filelock, scipy,
   scikit-learn, synapseclient), built once under `flock`.
@@ -419,7 +420,7 @@ and writes one phase record per study. Nothing here downloads on the local PC.
 | Part | What | Where | Output |
 |---|---|---|---|
 | MAMA-MIA | `STAGE=fetch bash prepare_mama_mia.slurm` (tables + expert masks of all four collections, **images of ISPY1, ISPY2 and NACT only**: `IMAGE_COLLECTIONS`, DUKE refused), then `STAGE=convert` (lossless reorientation to LPS) | fetch: login node, `$SYNAPSE` in the environment only; convert: CPU job | `<MAMA_ROOT>/converted/{nifti/,masks/,study_table.csv,mask_manifest.csv,convert_audit.csv}` |
-| Duke full cohort (W0.2) | `prepare_external.slurm` with `SELECTION=configs/datasets/duke_full.selection.csv` (`cohort=all`: every DCE phase of all 922 patients, plus the Oncotype profiles' series) into the same `<EXTERNAL_ROOT>/duke` tree; conversion skips existing NIfTI and backfills the series time into old sidecars | select/check/download: login node (`COMPUTE_INTERNET=0`) or jobs; convert: CPU job after the Oncotype Duke conversion (`AFTER`) | `<EXTERNAL_ROOT>/duke/nifti/<uid>.nii.gz` + `_conversion/<uid>.json` (`acquisition_time_s`, `time_source`) |
+| Duke full cohort (W0.2) | `prepare_external.slurm` with `SELECTION=configs/datasets/duke_full.selection.csv` (`cohort=all`: every DCE phase of all 922 patients, plus the Oncotype profiles' series) into the same `<EXTERNAL_ROOT>/duke` tree; conversion skips existing NIfTI and backfills the series time into old sidecars. `DUKE_BATCHES` parts: download -> convert -> DICOM of verified series deleted (`PURGE_DICOM=1`, `dicom-to-nifti --purge_verified`) -> next part | select/check/download: always the login node, which waits for each conversion; convert: one CPU job per batch, the first after the Oncotype Duke conversion (`AFTER`) | `<EXTERNAL_ROOT>/duke/nifti/<uid>.nii.gz` + `_conversion/<uid>.json` (`acquisition_time_s`, `time_source`) |
 | TCGA | the `external` stage (`tcga_breast`, reoriented to LPS) | as `external` | `<EXTERNAL_ROOT>/tcga_breast/{cohort.csv,tables/tcga_study_table.csv,nifti/}` |
 | Phase records | `STAGE=phases bash prepare_mama_mia.slurm` -> `python -m mribreast.prepare.phases pooled-phases` (also `python -m mribreast.prepare pooled-phases`) | CPU job, `afterany` on the three parts | `<POOLED_ROOT>/{phase_records.csv,phase_audit.csv,phase_summary.json}` |
 

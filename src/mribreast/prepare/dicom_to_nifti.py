@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -47,6 +48,10 @@ class SeriesUidMismatch(ConversionError):
 
 class GeometryError(ConversionError):
     """Inconsistent or ambiguous slice geometry."""
+
+
+class VerificationError(ConversionError):
+    """The NIfTI on disk does not reproduce its DICOM series."""
 
 
 @dataclass
@@ -267,16 +272,92 @@ def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root
             "orientation": geometry.orientation, "study_uid": geometry.study_uid}
 
 
+def verify_series(series_dir: str | os.PathLike, expected_uid: str, output_root: str | os.PathLike, *,
+                  backend: str = "nibabel") -> None:
+    """Read the published NIfTI back from disk and compare it with the DICOM series, voxel by voxel.
+
+    Also requires the download marker (its file count = the DICOM slices read now) and a sidecar with the same slice
+    order. Records ``verified_bytes`` (NIfTI size) in the sidecar, which is what :func:`is_verified` checks later.
+    Raises :class:`VerificationError` and changes nothing otherwise.
+    """
+    import nibabel as nib
+
+    from mribreast.prepare.nbia import COMPLETE_MARKER
+
+    series_dir, output_root = Path(series_dir), Path(output_root)
+    target = output_root / f"{expected_uid}.nii.gz"
+    sidecar = output_root / SIDE_CAR_DIR / f"{expected_uid}.json"
+    try:
+        marker = json.loads((series_dir / COMPLETE_MARKER).read_text(encoding="utf-8"))
+        info = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise VerificationError(f"{expected_uid}: unreadable download marker or sidecar: {error}") from error
+    geometry = inspect_series(series_dir, expected_uid)
+    if str(marker.get("series_uid")) != str(expected_uid) or marker.get("files") != len(geometry.files):
+        raise VerificationError(f"{expected_uid}: {len(geometry.files)} DICOM slices, download marker says "
+                                f"{marker.get('files')} files of {marker.get('series_uid')}")
+    if info.get("files") != [Path(f).name for f in geometry.files] or "acquisition_time_s" not in info:
+        raise VerificationError(f"{expected_uid}: the sidecar does not hold the slice order of the DICOM series")
+    volume = _volume_nibabel(geometry) if backend == "nibabel" else _volume_sitk(series_dir, geometry)
+    try:
+        image = nib.load(str(target))
+        stored = np.asanyarray(image.dataobj)            # reads the whole file, so the gzip checksum is verified too
+    except Exception as error:  # noqa: BLE001 - any unreadable file must keep its DICOM
+        raise VerificationError(f"{target}: unreadable: {type(error).__name__}: {error}") from error
+    if not np.allclose(image.affine, np.asarray(geometry.affine), atol=1e-3):
+        raise VerificationError(f"{target}: affine differs from the DICOM geometry")
+    if stored.shape != volume.shape or not np.array_equal(stored, volume):
+        raise VerificationError(f"{target}: voxels differ from the DICOM series")
+    # the only header value the box-order audit needs beyond the sidecar (docs/research/audit_box_slice_order.py)
+    instances = [getattr(_require_pydicom().dcmread(f, stop_before_pixels=True, specific_tags=["InstanceNumber"]),
+                         "InstanceNumber", None) for f in geometry.files]
+    info["instance_numbers"] = [None if v is None else int(v) for v in instances]
+    info["verified_bytes"] = target.stat().st_size
+    tmp = sidecar.with_name(f".{sidecar.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, sidecar)
+
+
+def is_verified(output_root: str | os.PathLike, uid: str) -> bool:
+    """NIfTI present, unchanged in size since :func:`verify_series` compared it with its DICOM series."""
+    output_root = Path(output_root)
+    try:
+        info = json.loads((output_root / SIDE_CAR_DIR / f"{uid}.json").read_text(encoding="utf-8"))
+        return info.get("verified_bytes") == (output_root / f"{uid}.nii.gz").stat().st_size
+    except (OSError, ValueError):
+        return False
+
+
+REMOVING = ".removing-"      # hidden: neither a series directory nor a finished download
+
+
+def _remove_series(series_dir: Path, uid: str, output_root: Path) -> None:
+    """Delete one downloaded series; only a real ``<download_root>/<uid>`` directory whose NIfTI is verified."""
+    if series_dir.is_symlink() or series_dir.name != uid or not is_verified(output_root, uid):
+        raise VerificationError(f"{series_dir}: not removed (link, other name, or unverified NIfTI)")
+    trash = series_dir.with_name(REMOVING + uid)
+    if trash.exists():
+        shutil.rmtree(trash)
+    os.replace(series_dir, trash)      # an interrupted removal never looks like a complete download
+    shutil.rmtree(trash)
+
+
 def convert_tree(download_root: str | os.PathLike, output_root: str | os.PathLike, *,
                  expected: Iterable[tuple[str, str]] | None = None, backend: str = "nibabel",
-                 overwrite: bool = False) -> list[dict[str, Any]]:
+                 overwrite: bool = False, purge_verified: bool = False) -> list[dict[str, Any]]:
     """Convert every series directory below ``download_root``.
 
     ``expected`` yields ``(directory name, SeriesInstanceUID)``; by default the
     directory name is the expected UID (layout written by :mod:`.nbia` and by
     ``tcia_utils``).  Failures are reported per series and never published.
+    ``purge_verified`` deletes the DICOM of each series after :func:`verify_series` passed; a series that fails
+    (status ``verify_failed``) keeps its DICOM.
     """
     download_root = Path(download_root)
+    if purge_verified and download_root.is_dir():
+        for left in download_root.glob(f"{REMOVING}*"):          # an earlier removal was interrupted
+            if is_verified(output_root, left.name[len(REMOVING):]) and not left.is_symlink():
+                shutil.rmtree(left)
     pairs: Sequence[tuple[str, str]] = list(expected) if expected is not None else [
         (p.name, p.name) for p in sorted(download_root.iterdir()) if p.is_dir() and not p.name.startswith(".")]
     report = []
@@ -284,10 +365,34 @@ def convert_tree(download_root: str | os.PathLike, output_root: str | os.PathLik
         try:
             report.append(convert_series(download_root / directory, uid, output_root, backend=backend,
                                          overwrite=overwrite))
+            if purge_verified:
+                try:
+                    verify_series(download_root / directory, uid, output_root, backend=backend)
+                    _remove_series(download_root / directory, uid, Path(output_root))
+                except (ConversionError, OSError) as error:
+                    report[-1].update(status="verify_failed", error=f"{type(error).__name__}: {error}")
         except SeriesUidMismatch as error:
             report.append({"series_uid": uid, "status": "uid_mismatch", "output": "", "error": str(error)})
         except GeometryError as error:
             report.append({"series_uid": uid, "status": "geometry_error", "output": "", "error": str(error)})
         except ConversionError as error:
             report.append({"series_uid": uid, "status": "failed", "output": "", "error": str(error)})
+        except Exception as error:  # noqa: BLE001 - one unreadable series must not stop the others
+            report.append({"series_uid": uid, "status": "failed", "output": "",
+                           "error": f"{type(error).__name__}: {error}"})
     return report
+
+
+def merge_report(previous: Iterable[dict[str, Any]], report: Sequence[dict[str, Any]],
+                 output_root: str | os.PathLike) -> list[dict[str, Any]]:
+    """Report over all batches: this run's rows, earlier rows of other series, and verified series without a row (a
+    job that was killed before it wrote its report)."""
+    output_root = Path(output_root)
+    rows = {str(r["series_uid"]): r for r in previous}
+    rows.update({str(r["series_uid"]): r for r in report})
+    for sidecar in sorted((output_root / SIDE_CAR_DIR).glob("[!.]*.json")):
+        uid = sidecar.name[: -len(".json")]
+        if rows.get(uid, {}).get("status") not in ("converted", "skipped_existing") and is_verified(output_root, uid):
+            rows[uid] = {"series_uid": uid, "status": "converted", "output": str(output_root / f"{uid}.nii.gz"),
+                         "error": ""}
+    return list(rows.values())

@@ -259,15 +259,46 @@ out=$(bash "$PIPE" plan --only pooled_data)
 [[ "$(nsub)" == "$before" && "$(py_calls)" == 0 && ! -e "$POOL" && ! -e "$MAMA" ]] || die 'pooled_data plan changed something'
 
 # COMPUTE_INTERNET=0 (default): MAMA-MIA fetch and the Duke full-cohort download run here, then three CPU jobs
+# Duke in batches: each download leaves one series; the convert job (stand-in: at submission) deletes it and signs off.
+DL=$EXTR/duke/download RUN=$EXTR/duke/nifti/_conversion/conversion_run.txt
+cat > "$TMP/bin/python-dicom" <<HOOK
+#!/usr/bin/env bash
+[[ "\$*" != *external-download*duke* ]] || mkdir -p "$DL/1.2.\$RANDOM"
+exec "$TMP/bin/python" "\$@"
+HOOK
+mv "$TMP/bin/sbatch" "$TMP/bin/sbatch-plain"
+cat > "$TMP/bin/sbatch" <<HOOK
+#!/usr/bin/env bash
+id=\$("$TMP/bin/sbatch-plain" "\$@") || exit 1
+if [[ "\$*" == *STAGE=convert,DATASET=duke* && ! -e "$TMP/convert-dies" ]]; then
+  mkdir -p "$(dirname "$RUN")"; echo "\$id" > "$RUN"
+  [[ -e "$TMP/convert-fails" ]] || rm -rf "$DL"
+fi
+echo "\$id"
+HOOK
+chmod +x "$TMP/bin/python-dicom" "$TMP/bin/sbatch"
+export FAKE_BASE_PYTHON=$TMP/bin/python-dicom PIPELINE_POLL=0
+touch "$TMP/convert-dies"; rm -rf "$DL"
+expect_fail_msg 'ended before it finished' env SYNAPSE=tok-SECRET bash "$PIPE" submit --only pooled_data
+rm "$TMP/convert-dies"; touch "$TMP/convert-fails"
+expect_fail_msg 'more than 5% of a Duke batch failed' env SYNAPSE=tok-SECRET bash "$PIPE" submit --only pooled_data
+rm -rf "$TMP/convert-fails" "$DL"; reset_py
+[[ -z "$(job_of pooled.phases)" ]] || die 'phase records queued after a failed Duke batch'
+pass 'Duke batches: a conversion that dies or mostly fails stops the pipeline before the next download'
+
+before=$(nsub)
 out=$(SYNAPSE=tok-SECRET bash "$PIPE" submit --only pooled_data)
-assert_eq "$(py_steps | awk '{print $2}' | tr '\n' ' ')" 'mama-mia-fetch external-select external-check external-download ' 'pooled_data login-node steps'
+assert_eq "$(py_steps | awk '{print $2}' | tr '\n' ' ')" 'mama-mia-fetch external-select external-check external-download external-download external-download external-download ' 'pooled_data login-node steps'
+shards=; for f in $(grep -l '^external-download$' "$FAKE_PY_LOG"/*.lines); do shards+="$(arg_value --shard "$f")/$(arg_value --num_shards "$f") "; done
+assert_eq "$shards" '0/4 1/4 2/4 3/4 ' 'every batch once'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$(job_of pooled.duke.convert)")" 'PURGE_DICOM=1'
 fetch=$(grep -l '^mama-mia-fetch$' "$FAKE_PY_LOG"/*.lines)
 assert_eq "$(arg_values --image_collections 3 "$fetch")" 'ISPY1 ISPY2 NACT' 'MAMA-MIA images: ISPY1/ISPY2/NACT'
 assert_eq "$(arg_value --dest "$fetch")" "$MAMA/raw"
 assert_eq "$(arg_value --token_env "$fetch")" SYNAPSE 'token by variable name only'
 select=$(grep -l '^external-select$' "$FAKE_PY_LOG"/*.lines)
 assert_eq "$(arg_value --selection "$select")" "$P/configs/datasets/duke_full.selection.csv" 'Duke full-cohort selection'
-assert_eq "$(($(nsub) - before))" 3 'jobs: MAMA-MIA convert, Duke convert, phase records'
+assert_eq "$(($(nsub) - before))" 6 'jobs: MAMA-MIA convert, four Duke batches, phase records'
 mconv=$(job_of pooled.mama.convert) dconv=$(job_of pooled.duke.convert) phj=$(job_of pooled.phases)
 assert_contains "$(cat "$FAKE_SBATCH_LOG.job$mconv")" 'STAGE=convert'
 assert_contains "$(cat "$FAKE_SBATCH_LOG.job$mconv")" 'IMAGE_COLLECTIONS=ISPY1 ISPY2 NACT'

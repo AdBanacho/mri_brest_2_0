@@ -681,6 +681,18 @@ Results tab is 15 px too wide.
 
 Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and must be kept in step with the docs.
 
+## 4ab. Helios preflight fixes (executed 2026-12-23, Helios login node, synthetic data and fake Slurm only)
+
+* Login-node environments of `prepare_external.slurm` and `prepare_mama_mia.slurm` were built for real with
+  `Python/3.11.5` on x86_64, and their download commands start. No image was downloaded.
+* Duke in batches: `test_prepare_duke_batches.py` 13 passed (DICOM kept for reversed, changed, truncated or unmarked
+  series; links never followed; storage limits), `test_pipeline.sh` 21/21, `test_prepare_external.sh` 9/9. The storage
+  check read the real `hpc-fs` quota.
+* `test_runtime.sh` fails on Helios in most runs (`both tasks ran: 1 != 2`), also before these changes; cause not confirmed.
+* Open: no real batch was downloaded, converted or deleted. On x86_64 CPU nodes the MAMA-MIA conversion fails, because
+  `imaging/volume.py` imports PyTorch, which `Python/3.11.5` lacks; radiomics (`pooled_features.slurm`) still loads
+  `ML-bundle`, which is aarch64 only.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA

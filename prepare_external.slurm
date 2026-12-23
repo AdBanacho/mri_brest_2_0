@@ -21,7 +21,7 @@
 #
 # Settings (environment or sbatch --export): DATASET (ispy2|tcga_breast|mama_mia|duke, required) EXTERNAL_ROOT
 #   SUBSET LIMIT FROM_STAGE ACCOUNT PARTITION LOG_DIR VENV_ROOT MODULES BASE_PYTHON DOWNLOAD_TASKS
-#   DOWNLOAD_CONCURRENT CONVERT_TASKS MAX_GB_PER_TASK CHECK_ARGS SELECTION AFTER
+#   DOWNLOAD_CONCURRENT CONVERT_TASKS MAX_GB_PER_TASK CHECK_ARGS SELECTION AFTER BATCH PURGE_DICOM
 # SELECTION: another selection file for select/check/download (default configs/datasets/<dataset>.selection.csv),
 #   e.g. configs/datasets/duke_full.selection.csv (Duke full cohort, pipeline.sh stage pooled_data).
 # AFTER: Slurm dependency of the first submitted stage (e.g. afterany:<job>), so two chains never write one tree.
@@ -62,10 +62,14 @@ CONVERT_TASKS=${CONVERT_TASKS:-16}
 MAX_GB_PER_TASK=${MAX_GB_PER_TASK:-200}
 CHECK_ARGS=${CHECK_ARGS:-}
 SELECTION=${SELECTION:-}
+BATCH=${BATCH:-}                 # k/n: STAGE=download fetches only part k (0-based) of n (login node; jobs use the array)
+PURGE_DICOM=${PURGE_DICOM:-0}   # 1: Duke convert deletes the DICOM of each series whose NIfTI was read back and equals it
 AFTER=${AFTER:-}
 STAGES=(select check download convert cohort)
 
 case "$DATASET" in ispy2|tcga_breast|mama_mia|duke) ;; *) fail "DATASET must be ispy2, tcga_breast, mama_mia or duke (got '$DATASET')";; esac
+[[ -z "$BATCH" || "$BATCH" =~ ^[0-9]+/[1-9][0-9]*$ ]] || fail "BATCH must be k/n (got '$BATCH')"
+[[ "$PURGE_DICOM" == 0 || "$PURGE_DICOM" == 1 ]] || fail "PURGE_DICOM must be 0 or 1"
 case "$SUBSET" in ""|pilot|full) ;; *) fail "SUBSET must be pilot or full";; esac
 [[ "$LIMIT" =~ ^[0-9]+$ ]] || fail "LIMIT must be a non-negative integer"
 [[ " ${STAGES[*]} " == *" $FROM_STAGE "* ]] || fail "FROM_STAGE must be one of: ${STAGES[*]}"
@@ -145,7 +149,7 @@ submit() {
     [[ "$started" == true ]] || continue
     [[ "$stage" != cohort || "$DATASET" != duke ]] || continue
     local -a args=("${common[@]}" --job-name="ext_${DATASET}_$stage"
-                   --export="ALL,STAGE=$stage,DATASET=$DATASET,EXTERNAL_ROOT=$EXTERNAL_ROOT,SUBSET=$SUBSET,LIMIT=$LIMIT,VENV_ROOT=$VENV_ROOT,MAX_GB_PER_TASK=$MAX_GB_PER_TASK,SELECTION=$SELECTION,AFTER=")
+                   --export="ALL,STAGE=$stage,DATASET=$DATASET,EXTERNAL_ROOT=$EXTERNAL_ROOT,SUBSET=$SUBSET,LIMIT=$LIMIT,VENV_ROOT=$VENV_ROOT,MAX_GB_PER_TASK=$MAX_GB_PER_TASK,SELECTION=$SELECTION,PURGE_DICOM=$PURGE_DICOM,BATCH=,AFTER=")
     case "$stage" in
       select|check) args+=(--time=00:30:00 --mem=8G) ;;
       download) args+=(--array="0-$((DOWNLOAD_TASKS - 1))%$DOWNLOAD_CONCURRENT" --time=24:00:00 --mem=8G) ;;
@@ -189,6 +193,7 @@ run_stage() {
       [[ -z "$CHECK_ARGS" ]] || read -r -a extra <<< "$CHECK_ARGS"
       py mribreast.prepare.external external-check "${sel[@]}" "${extra[@]}" ;;
     download)
+      [[ -z "$BATCH" ]] || { shard=${BATCH%/*}; shards=${BATCH#*/}; }
       py mribreast.prepare.external external-download "${sel[@]}" --shard "$shard" --num_shards "$shards" \
         --max_gb "$MAX_GB_PER_TASK" ;;
     convert) convert_stage "$shard" "$shards" ;;
@@ -215,7 +220,9 @@ convert_stage() {
         --images_root "$ROOT/download/images" --masks_root "$META/segmentations/expert" --out_root "$ROOT" \
         --collections "${collections[@]}" ;;
     duke)
-      py mribreast.prepare dicom-to-nifti --download_root "$ROOT/download" --image_root "$ROOT/nifti" ;;
+      local -a purge=()
+      [[ "$PURGE_DICOM" == 0 ]] || purge=(--purge_verified)
+      py mribreast.prepare dicom-to-nifti --download_root "$ROOT/download" --image_root "$ROOT/nifti" "${purge[@]}" ;;
   esac
 }
 

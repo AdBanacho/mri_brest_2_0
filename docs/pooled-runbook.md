@@ -33,18 +33,17 @@ bash pipeline.sh status    # done / queued / failed, gates, state of the plan
 | TCGA lesion masks as a mask manifest | `TCGA_MASK_MANIFEST` | the TCGA test (F runs) | every TCGA patient is dropped and the F evaluation fails. Made from the TCIA `.les` files in step 3; you have to choose the coordinate convention after looking at overlays |
 | CPU account and partition | `ACCOUNT`, `PARTITION` | download, conversion and radiomics jobs | the Slurm default is used; only the GPU grant has been verified |
 
-**Storage on scratch (estimates).** The temporary 350 GB of Duke DICOM is accepted (user, 2026-12-23), but the free space
-must be checked on Helios first: step 0. If nothing is deleted, the parts below add up to roughly 600–700 GB.
+**Storage on scratch.** Duke full cohort is downloaded in four batches (`DUKE_BATCHES`). The DICOM of a series is deleted
+automatically once its NIfTI was read back and equals it voxel by voxel (decided by the user, 2026-12-23); a series that
+fails keeps its DICOM. Sizes are estimates unless marked.
 
 | Part | Size |
 |---|---|
-| Duke full cohort, DICOM | about 350 GB, until you delete it |
-| Duke full cohort, NIfTI | about 90–130 GB |
+| Duke full cohort, DICOM | 335 GB and about 707,000 files in total (from the NBIA digest); one batch at a time: about 84 GB and 177,000 files |
+| Duke full cohort, NIfTI | about 150 GB (scaled from 1,458 converted series) |
 | MAMA-MIA images of ISPY1, ISPY2, NACT | 50 GB downloaded, plus a converted copy |
 | TCGA DICOM | 16 GB, plus NIfTI |
 | 3D crop cache | about 18 MB per study, so about 40 GB for about 2,150 studies |
-
-Delete `$S/external/duke/download` only when `status` shows `duke_full: all selected series converted`.
 
 ## 2. The Synapse token
 
@@ -70,12 +69,10 @@ df -h "$S"                 # whole file system, not your quota
 du -sh "$S"                # what this project uses already (can be slow)
 ```
 
-- [ ] At least **700 GB** free: go on with step 1.
-- [ ] Less than 700 GB but at least 450 GB free: go on, but delete the Duke DICOM as soon as `status` shows
-  `duke_full: all selected series converted`, and before the segmentation and the crop cache.
-- [ ] Less than 450 GB free: stop. Free space or ask for more first. Do not start with `POOLED_DUKE_FULL=0` as a
-  workaround for the final study (step 1 says why).
-- [ ] The limit on the number of files, if `hpc-fs` shows one: the full Duke DICOM has very many small files.
+- [ ] At least **450 GB** and **350,000 files** free: go on with step 1. The download itself stops before it would fill
+  more than 95% of either limit (it reads `hpc-fs`), but later steps need room too.
+- [ ] Less: free space or ask for more first. Do not start with `POOLED_DUKE_FULL=0` as a workaround for the final
+  study (step 1 says why).
 
 Write the result (date, free space) into `docs/acceptance.md`. All sizes are estimates.
 
@@ -90,6 +87,11 @@ bash pipeline.sh status
 
 `--datasets` selects the cohorts of the older external check. MAMA-MIA for the pooled study is fetched by `pooled_data`,
 so it does not belong in that list. Downloads run on the login node and can take many hours; `submit` resumes them.
+
+The Duke batches alternate download (login node) and conversion (CPU job), so `submit` stays open and waits for each
+conversion: run it in `tmux`. If it is interrupted, run it again; converted series are not downloaded again. It stops when
+more than 5% of a batch fails (`$S/external/duke/nifti/_conversion/conversion_report.csv`). The DICOM of the smaller
+Oncotype download (stage `duke`) is deleted under the same check.
 
 Check before you go on: `$S/pooled/phase_summary.json` (rule use and times per collection) and
 `$S/pooled/phase_audit.csv` (excluded studies and why).

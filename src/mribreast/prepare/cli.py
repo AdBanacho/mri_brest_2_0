@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -58,11 +59,20 @@ def _dicom_to_nifti(args: argparse.Namespace) -> int:
     from mribreast.prepare import dicom_to_nifti
 
     report = dicom_to_nifti.convert_tree(args.download_root, args.image_root, backend=args.backend,
-                                         overwrite=args.overwrite)
-    frame = pd.DataFrame(report)
+                                         overwrite=args.overwrite, purge_verified=args.purge_verified)
     out = Path(args.image_root) / dicom_to_nifti.SIDE_CAR_DIR / "conversion_report.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(out, index=False)
+    frame = pd.DataFrame(report)
+    merged = frame
+    if args.purge_verified:      # batches: the converted series are no longer in download_root
+        old = pd.read_csv(out, dtype=str, keep_default_na=False).to_dict("records") if out.is_file() else []
+        merged = pd.DataFrame(dicom_to_nifti.merge_report(old, report, args.image_root),
+                              columns=None if old or report else ["series_uid", "status", "output", "error"])
+    tmp = out.with_name(f".{out.name}.tmp")
+    merged.to_csv(tmp, index=False)
+    os.replace(tmp, out)
+    # pipeline.sh waits for this: the job that wrote the report reached its end
+    out.with_name("conversion_run.txt").write_text(os.environ.get("SLURM_JOB_ID", "local") + "\n", encoding="utf-8")
     print(frame["status"].value_counts().to_string() if len(frame) else "no series directories")
     print(f"report: {out}")
     return int(len(frame) and (~frame["status"].isin(["converted", "skipped_existing"])).any())
@@ -218,6 +228,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--image_root", required=True, help="output directory (pipeline image_root)")
     p.add_argument("--backend", choices=("nibabel", "sitk"), default="nibabel")
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--purge_verified", action="store_true",
+                   help="delete the DICOM of a series once its NIfTI was read back and equals it; merge the report")
     p.set_defaults(func=_dicom_to_nifti)
     p = sub.add_parser("nifti-info", help="list geometry of converted NIfTI files")
     p.add_argument("--image_root", required=True)
