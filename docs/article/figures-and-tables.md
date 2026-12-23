@@ -130,7 +130,66 @@ Limits that the paper should state:
 * The 3-class runs (D02) are skipped with a warning: the manuscript analyses are binary.
 * `selection_split=outer` runs are flagged in the warnings, because their metrics are optimistic.
 
-## Not generated (needs data, a new label scheme, or manual work)
+## Pooled papers: `paper --study pcr|receptor`
+
+Everything above describes the Oncotype manuscript, whose output does not change (pinned by
+`tests/unit/test_paper_oncotype_pin.py`). With `--study` the command writes the two papers of the pooled study
+(`docs/research/pooled-design.md` §6b, `analysis-plan-pooled.md`). Tested on synthetic data only.
+
+```bash
+python -m mribreast.reporting.paper --study pcr --journal radiology-ai \   # or eur-radiol, from the same results
+  --validation_root runs/pooled/validation --checkpoint_root <checkpoint_root> --out runs/pooled/paper_a \
+  --segmentation_dir <dir with esm_s4_segmentation.csv> --render_images
+python -m mribreast.reporting.paper --study receptor --validation_root ... --out ... \
+  --oncotype_root runs/campaign_v2/validation
+```
+
+`python -m mribreast paper --study ...` is the same command once `cli.cmd_paper` forwards it. Other options: `--model ID=RUN`,
+`--acquisition_file`, `--datasets_dir`, `--n_boot` (2000), `--seed`, `--formats`, `--tif_dpi` (drafts).
+`--render_images` loads images and checkpoints (Fig. 6, R2 site probe); everything else needs only the evaluation and
+training directories and the input tables named in the run configurations.
+
+**Outputs.** `tables/*.{csv,md}`, `figures/`, `source_data/*.csv`, `slots.csv` (state, number, placement, sources of every
+slot), `numbers.json`, `checklist_evidence.csv`, `paper_report.md` (draft abstract with the journal's headings, legends,
+statistics text, limits, warnings) and `private/case_key_DO_NOT_PUBLISH.csv` (case code → patient id; never commit or submit).
+
+**Slot states.** `done`; `incomplete` (some pre-specified rows read "pending", the title says INCOMPLETE); `pending` (nothing
+written, reason given); `manual`. No number is estimated for an absent run.
+
+| Slot | Paper A (pCR) | Paper B (receptors) |
+|---|---|---|
+| Fig 1 | Flowchart per collection | the same plus TCGA |
+| Fig 2 | Design schematic (no data) | the same |
+| Fig 3 | ROC: T0, R2, F on each held-out collection | TN, and HR+/HER2+ controls, plus TCGA |
+| Fig 4 | Forest: AUC and ΔAUC, random effects | Forest: five targets |
+| Fig 5 | Calibration of F; decision curve on I-SPY2 | Calibration for TN; subtype confusion matrix on I-SPY2 |
+| Fig 6 | Candidate cases by the fixed rule, Grad-CAM (`models/saliency.py`) | the same |
+| Table 1 | Characteristics per collection | plus TCGA |
+| Table 2 | Performance per collection and model | per target; subtype table |
+| Table 3 | Primary and secondary comparisons | the same; Saha 2018 next to our Duke CV (descriptive) |
+| Table 4 | HR×HER2 strata | TCGA and Duke grade 3 |
+| Table 5 | manual; goes to the supplement for Radiology: AI | manual |
+| S1–S8 | models, pooling, partitions, segmentation, site probe and vendor groups, sensitivity and seeds, data sets, model details | the same |
+| S9 | – | Oncotype negative result, campaign v2 only; v1 is refused |
+
+**How runs are found.** Only complete evaluations with `cohort_profile=pooled` and `report_unit=patient` count. The model id
+follows from the configuration (`reporting/pooled_runs.py`); `experiment_id` must contain the image model id as one
+`_`-separated token (`P01_R2__pcr`), which is what tells `R2` (the initialisation chosen by gate G-init) from `R2-pre` or
+`R2-scratch`. An id that contradicts the configuration is refused. Two different prediction sets for one slot make it
+pending ("ambiguous"). If an image+tabular run with `fusion_alpha_selection=inner` exists, R2, T0 and F are all taken from
+it, so they share their patients.
+
+**Statistics.** AUC: DeLong intervals on each held-out collection, never on merged collections. Paired DeLong on common
+patients, with the number lost. One Benjamini-Hochberg family per paper over all secondary tests; q is provisional while one
+is pending. Random effects: DerSimonian-Laird, AUC on the logit scale, prediction interval with `t(k − 2)`; at k = 3 this is
+very wide by construction. Internal Duke CV (grade 3, Saha comparison) pools out-of-fold predictions and says so. With
+`recalibration=platt`, Brier score, calibration and decision curves use the recalibrated probability and AUC the raw one.
+
+**Journal rules** (`reporting/journals.py`): number of tables, figures and parts, figure formats, supplement order and page
+budget for Radiology: AI (items that do not fit are marked for the repository; page counts are estimates), abstract
+headings and length, summary statement length. Word counts, references and abbreviations of the final text are not checked.
+
+## Not generated for the Oncotype paper (needs data, a new label scheme, or manual work)
 
 * **TAILORx ≤ 25 sensitivity analysis.** Needs a new `label_scheme` (a `fields.tsv` choice +
   `contracts.label_definition`), retraining, then `paper` on those runs. Not implemented.

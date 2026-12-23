@@ -1,0 +1,39 @@
+{
+ "versions": {
+  "numpy": "1.26.0",
+  "pandas": "2.2.3",
+  "scipy": "1.16.3"
+ },
+ "files": {
+  "out/figures/fig1_flowchart.png": "figure",
+  "out/figures/fig3_roc_tr-aaa_ev-a0.5.png": "figure",
+  "out/figures/fig4_calibration_dca_tr-aaa_ev-a0.5.png": "figure",
+  "out/figures/figS1_fusion_weight.png": "figure",
+  "out/figures/figS2_forest_image.png": "figure",
+  "out/figures/figS3_forest_tabular.png": "figure",
+  "out/numbers.json": "d1c0b280ba19cd0aed6e50fdaffb27f499ddeacf254ea6b73c1ac6e315444a9d",
+  "out/paper_report.md": "7f3fc63745778bf522b46c35cf45b342f0a58eac2e90663d0452b292c8ded0e3",
+  "out/source_data/cohort.csv": "9d5fa0a11ee4b6678bc259793732b901507c2cd757af3363a3c866814cc19e64",
+  "out/source_data/cohort_audit.csv": "cc22f68983381c3f38e23532a11274b4a50abd035cfddf81b9899c38878582bc",
+  "out/source_data/fig3_roc_tr-aaa_ev-a0.5.csv": "3abd0e3913be76e6b0105bad68772bdb0faabc2cb54e49d4dae1df5941aa1a6c",
+  "out/source_data/fig4a_calibration_bins_tr-aaa_ev-a0.5.csv": "57d3ba6476e9ac4fdb61671a89ba59d0c5d98eb7931c39c5de4f75b398a30b92",
+  "out/source_data/fig4a_recalibration_tr-aaa_ev-a0.5.csv": "92e87ae6579e33237d3fce6228c0d2d933924671520734a7db1a6a3118852183",
+  "out/source_data/fig4b_decision_curve_tr-aaa_ev-a0.5.csv": "8c7a289818bcaea61aed525b7e171ecbe1ce0165f780c8c9a0120cfe3021cf25",
+  "out/tables/flowchart_counts.csv": "b81cc4e2010b100111c41b4b488c4fd2c6112651281f7c72fbd2dacd6c826f10",
+  "out/tables/flowchart_counts.md": "2ec725a019235fc8510886d15b32c332f863dcbd27368032a27d364dbb3eae69",
+  "out/tables/table1_patient_characteristics.csv": "c366bdf8f2a809b81c10cf17e9c98f1e9255674ef358a4c33141306c6cc80d28",
+  "out/tables/table1_patient_characteristics.md": "7ec78f6f48b6e8906e86ebcd3e8c9ef72eea6a08b29e479aff3dfcf6e249fc49",
+  "out/tables/table2_discrimination.csv": "13774c0e39f7bb3ecca4e18477c1a015893b157fbd3636af213db8ef8a642a4f",
+  "out/tables/table2_discrimination.md": "d616c09d53f259b4455d0cd5d5c4f6fcd0374415c81be4c4b7c29f5c66b24a7b",
+  "out/tables/table3_rule_out.csv": "4b1a5723ef7f7ab02b64a9d6ff953df5dffdd63010e06ba1f8a5aaeac9bbc65d",
+  "out/tables/table3_rule_out.md": "ace5dad988ea3bb93904d10d1f8464e651fff11dfd1e419e014e18207a2ed48c",
+  "out/tables/table4_model_comparisons.csv": "995fa8470b4045f36ccdc1fbce0e9db1efa20529c0e220bbbdf5e352a436e1c9",
+  "out/tables/table4_model_comparisons.md": "f8ae818d933748cb4f0b4e0cffa8c0de834fc4a75949421c944b57ef7d664707",
+  "out/tables/tableS1_configurations.csv": "4ab5a8948d267b26c2638ef940681373cce33c6a5e802641f118afa57e405760",
+  "out/tables/tableS1_configurations.md": "8d4e2db9326c4815fdb7c9df9c17777d50337be6f0279a5e2a334902973e9eb0",
+  "out/tables/tableS2_fusion_weight.csv": "0b0b7d396e99e1fe78b85899711e6050c9db55e9d36fd4e748037a01ccec2c7a",
+  "out/tables/tableS2_fusion_weight.md": "bd285822ab1a0acbe7f686b2089f6695764a6a6d46081f7ac9e4572d4d685da3",
+  "out/tables/tableS3_folds.csv": "65da71c95d5794ebc107be14214737ae99ad21d83695f8012124828db5b97634",
+  "out/tables/tableS3_folds.md": "66d3e8a86b360f82f19ba346b7273aad85750f51277f401d14ade2827eafd529"
+ }
+}

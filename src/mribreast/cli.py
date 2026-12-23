@@ -388,6 +388,10 @@ def _run_paper(validation_root: Path, out: Path, *, reference: str | None, runs:
 def cmd_paper(argv: Sequence[str]) -> int:
     """Manuscript tables/figures from finished evaluations (offline; the summarize stage runs it when
     ``paper_reference`` is set)."""
+    if any(a == "--study" or a.startswith("--study=") for a in argv):
+        from mribreast.reporting.paper import study_main
+
+        return study_main(argv)
     from mribreast.reporting.paper import DEFAULT_TARGETS
 
     p = argparse.ArgumentParser(prog="mribreast paper",

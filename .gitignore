@@ -10,6 +10,8 @@ __pycache__/
 *.ckpt
 /data/
 /runs/
+# Case code -> patient id key written by `paper --study` (never publish).
+case_key_DO_NOT_PUBLISH.csv
 lightning_logs/
 /logs/
 validation_charts/

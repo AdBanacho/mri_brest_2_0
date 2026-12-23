@@ -1242,3 +1242,52 @@ def _report(tables_md: Sequence[str], main: Sequence[Run], metrics: Mapping[str,
     for md in tables_md:
         lines += [md, ""]
     return "\n".join(lines)
+
+
+# ============================================================================ pooled papers (--study)
+def study_main(argv: Sequence[str]) -> int:
+    """``paper --study pcr|receptor``: the two papers of the pooled study (:mod:`mribreast.reporting.pooled`). Also runs as
+    ``python -m mribreast.reporting.paper --study ...``."""
+    import argparse
+
+    from mribreast.reporting.journals import JOURNALS, STUDIES
+    from mribreast.reporting.pooled import Options, study_paper
+    from mribreast.reporting.pooled_runs import parse_overrides
+
+    p = argparse.ArgumentParser(prog="mribreast paper --study",
+                                description="Tables, figures and numbers of the pooled papers (docs/article/figures-and-tables.md).")
+    p.add_argument("--study", required=True, choices=STUDIES, help="pcr = paper A, receptor = paper B (virtual biopsy)")
+    p.add_argument("--journal", choices=sorted(JOURNALS), help="default: radiology-ai for pcr, eur-radiol for receptor")
+    p.add_argument("--validation_root", required=True, help="validation root of the pooled campaign")
+    p.add_argument("--out", required=True)
+    p.add_argument("--checkpoint_root", help="training root (default: the one in each run's configuration)")
+    p.add_argument("--model", nargs="*", default=[], metavar="ID=RUN",
+                   help="image model id of a run whose experiment_id does not say it, e.g. R2=tr-abc or R2=experiment_id=P02")
+    p.add_argument("--oncotype_root", help="receptor: validation root of campaign v2 (v1 is refused)")
+    p.add_argument("--segmentation_dir", help="output of the segmentation evaluation (esm_s4_segmentation.csv)")
+    p.add_argument("--acquisition_file", help="CSV with patient_id and e.g. slice_thickness_mm, field_strength")
+    p.add_argument("--datasets_dir", default="configs/datasets")
+    p.add_argument("--n_boot", type=int, default=2000)
+    p.add_argument("--seed", type=int, default=20261201)
+    p.add_argument("--formats", nargs="+", default=[], choices=["pdf", "eps", "tif", "png", "svg"],
+                   help="default: what the journal accepts")
+    p.add_argument("--tif_dpi", type=int, help="lower resolution for drafts")
+    p.add_argument("--render_images", action="store_true",
+                   help="load the image models: Grad-CAM cases (Fig 6) and the R2 site probe (needs images and checkpoints)")
+    a = p.parse_args(list(argv))
+
+    def path(value: str | None) -> Path | None:
+        return Path(value) if value else None
+    result = study_paper(a.study, a.journal or {"pcr": "radiology-ai", "receptor": "eur-radiol"}[a.study],
+                         Path(a.validation_root), Path(a.out),
+                         Options(path(a.checkpoint_root), parse_overrides(a.model), path(a.oncotype_root), path(a.segmentation_dir),
+                                 path(a.acquisition_file), Path(a.datasets_dir), a.n_boot, a.seed, a.formats, a.tif_dpi,
+                                 a.render_images))
+    print(f"paper: {json.dumps(result, ensure_ascii=True)}")
+    return 0
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(study_main(sys.argv[1:]))

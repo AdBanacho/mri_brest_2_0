@@ -547,6 +547,26 @@ Open limits:
   collections, not of diversity at equal sample size.
 * `split_scheme=final` is evaluated once, so `recalibration` must be decided before that run.
 
+## 4v. Pooled reporting, P6 (executed 2026-12-23, local PC, CPU, synthetic data only)
+
+`paper --study pcr|receptor --journal radiology-ai|eur-radiol` covers every slot of `docs/research/pooled-design.md`
+§6b. A slot without its input is reported as incomplete, pending or manual, with the reason.
+
+Verified:
+
+* Slots and source data, the primary test against the plan text and a recomputed DeLong, no merging of held-out
+  collections, a hand-computed DerSimonian–Laird example, refusal of v1 Oncotype results, no patient ids in public
+  outputs, and Grad-CAM on tiny trained networks.
+* The Oncotype `paper` text output is byte-identical (figures are compared by file name only).
+
+Open limits:
+
+* Not verified: real data, real checkpoints, Helios, and the real Duke workbook's acquisition columns.
+* Pending even with all runs: R1-juno, the I-SPY2 treatment arm in the baseline, slice thickness outside Duke,
+  training hardware, and the nnU-Net rows of ESM S4. While Juno is missing, every q value is marked provisional.
+* By hand: Table 5, graphical abstract, final case choice, and checklist page numbers.
+* `private/case_key_DO_NOT_PUBLISH.csv` maps case codes to patient ids. It is git-ignored and must not be submitted.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA
