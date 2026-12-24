@@ -16,6 +16,11 @@ A convention is ``base<0|1>-<yx|xy>-<up|down>``: first index of the coordinates;
 (column) and ``y`` axis 1 (row) (``yx``, the documented order) or the other way round; whether file slice 1 is the first
 (``up``) or last (``down``) slice of our volume.
 
+The files count voxels of the series as published, while our images were turned to LPS afterwards (``external-reorient``).
+A mask is therefore placed on the original grid, whose axes ``<dataset root>/reorient_report.csv`` records, and then
+turned with the image; "our array" and "our volume" above mean that original grid. An image without a ``reoriented`` row
+counts as never turned; ``original_axes`` in the report lists the axes used.
+
 Lesion 1 of the first DCE sequence is used. Other lesions and files of the second sequence (``-S2-``) are left out and
 listed in the audit: whether they lie on the series we use is unknown."""
 
@@ -62,6 +67,35 @@ def place(box: Sequence[int], mask: np.ndarray, shape: Sequence[int], convention
     out = np.zeros(tuple(int(n) for n in shape), dtype=bool)
     out[tuple(slice(s, e) for s, e in zip(start, stop))] = block
     return out
+
+
+class OriginalGrid:
+    """Axes of the image before ``external-reorient`` turned it (the axes now, when it did not)."""
+
+    def __init__(self, path: Path, affine: np.ndarray, shape: Sequence[int], turned: Mapping[str, str]):
+        from nibabel.orientations import aff2axcodes, axcodes2ornt, ornt_transform
+
+        now = "".join(aff2axcodes(affine))
+        self.codes = turned.get(Path(path).name, now)
+        self.transform = ornt_transform(axcodes2ornt(tuple(self.codes)), axcodes2ornt(tuple(now)))
+        self.shape = tuple(int(shape[int(axis)]) for axis in self.transform[:, 0])
+
+    def place(self, lesion: Mapping[str, Any], convention: str) -> np.ndarray:
+        """:func:`place` on the original grid, turned to the image as it is now."""
+        from nibabel.orientations import apply_orientation
+
+        return np.ascontiguousarray(apply_orientation(place(lesion["box"], lesion["mask"], self.shape, convention),
+                                                      self.transform))
+
+
+def _turned(image_root: str | Path) -> dict[str, str]:
+    """Image file name -> original axis codes, from ``reorient_report.csv`` next to the image folder."""
+    path = Path(image_root).parent / "reorient_report.csv"
+    if not path.is_file():
+        return {}
+    frame = pd.read_csv(path, dtype=str, keep_default_na=False)
+    frame = frame[(frame["action"] == "reoriented") & (frame["path"].map(lambda p: Path(p).parent.name) != "masks")]
+    return {Path(p).name: codes for p, codes in zip(frame["path"], frame["from"])}
 
 
 def enhancement_contrast(enhancement: np.ndarray, mask: np.ndarray) -> float:
@@ -119,17 +153,18 @@ def _studies(records_path: str | Path) -> dict[str, dict[str, str]]:
     return {r["patient_id"]: r for r in frame.to_dict("records")}
 
 
-def _load(record: Mapping[str, str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Early image, early - pre, affine of the pre-contrast grid."""
+def _load(record: Mapping[str, str]) -> tuple[np.ndarray, np.ndarray, np.ndarray, OriginalGrid]:
+    """Early image, early - pre, affine of the pre-contrast grid, its original axes."""
     from mribreast.imaging.geometry import load_series, series_path
 
-    pre, affine = load_series(series_path(record["image_root"], record["pre_series"]))
+    path = series_path(record["image_root"], record["pre_series"])
+    pre, affine = load_series(path)
     if not record["early_series"] or record["early_series"] == record["pre_series"]:
         raise LesionError("no post-contrast phase")
     early, _ = load_series(series_path(record["image_root"], record["early_series"]))
     if early.shape != pre.shape:
         raise LesionError(f"pre {pre.shape} and early {early.shape} grids differ")
-    return early, early - pre, affine
+    return early, early - pre, affine, OriginalGrid(Path(path), affine, pre.shape, _turned(record["image_root"]))
 
 
 def verdict(scores: pd.DataFrame) -> dict[str, Any]:
@@ -163,7 +198,7 @@ def check(args: argparse.Namespace) -> int:
 
     out, records = Path(args.out_dir), _studies(args.phase_records)
     lesions, audit = read_lesions(args.lesions_zip)
-    rows, done = [], 0
+    rows, done, axes = [], 0, []
     for lesion in lesions:
         patient, record = lesion["patient_id"], records.get(lesion["patient_id"])
         base = {"patient_id": patient, "lesion_file": lesion["lesion_file"]}
@@ -172,25 +207,27 @@ def check(args: argparse.Namespace) -> int:
         try:
             if record is None:
                 raise LesionError("patient not in the phase records")
-            early, enhancement, _ = _load(record)
+            early, enhancement, _, grid = _load(record)
         except (LesionError, OSError, ValueError) as error:
             audit.append({**base, "status": "not_checked", "detail": str(error)})
             continue
         placed = {}
         for convention in CONVENTIONS:
             try:
-                placed[convention] = place(lesion["box"], lesion["mask"], early.shape, convention)
+                placed[convention] = grid.place(lesion, convention)
                 contrast, detail = enhancement_contrast(enhancement, placed[convention]), ""
             except LesionError as error:
                 contrast, detail = float("nan"), str(error)
             rows.append({**base, "convention": convention, "contrast": contrast, "detail": detail})
         done += 1
+        axes.append(grid.codes)
         if done <= args.overlays:
             _overlay(early, placed, out / "overlays", base)
     if not rows:
         raise LesionError("no lesion could be checked: " + "; ".join(sorted({a["status"] + " " + a["detail"] for a in audit})[:5]))
     frame = pd.DataFrame(rows)
     report = {"schema_version": 1, "lesions_zip": str(args.lesions_zip), **verdict(frame),
+              "original_axes": pd.Series(axes, dtype=object).value_counts().to_dict(),
               "left_out": pd.Series([a["status"] for a in audit], dtype=object).value_counts().to_dict(),
               "note": "Open the overlays before choosing a convention; this report is evidence, not a decision."}
     write_text_atomic(out / "les_check.csv", frame.to_csv(index=False, lineterminator="\n"))
@@ -222,8 +259,8 @@ def convert(args: argparse.Namespace) -> int:
         try:
             if record is None:
                 raise LesionError("patient not in the phase records")
-            _, enhancement, affine = _load(record)
-            mask = place(lesion["box"], lesion["mask"], enhancement.shape, args.convention)
+            _, enhancement, affine, grid = _load(record)
+            mask = grid.place(lesion, args.convention)
         except (LesionError, OSError, ValueError) as error:
             audit.append({**base, "status": "not_converted", "detail": str(error)})
             continue

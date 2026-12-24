@@ -303,6 +303,10 @@ affines.
 * `python -m mribreast prepare-data tcga-les-convert ... --check_report <report.json> --convention <name> --out_dir <dir>`
   writes the masks and `mask_manifest.csv` for `TCGA_MASK_MANIFEST`. The convention has no default. One that the report does
   not support needs `--accept_unsupported "<reason>"`, which is stored in `conversion.json`.
+* Both commands place a mask on the image as published and then turn it to LPS with the image. The original axes come from
+  `reorient_report.csv`; `report.json` counts them under `original_axes`. If that report is lost, the sagittal and RAS
+  images would be read in the wrong axes, so do not delete it (fixed 2026-12-24; before, the masks were placed directly on
+  the turned image).
 * Only lesion 1 drawn on the first DCE sequence is converted. `S2` files and second lesions are left out and listed in the
   audit.
 

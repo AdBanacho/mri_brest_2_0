@@ -29,7 +29,7 @@ def _les(volume: np.ndarray, base: int, order: str, direction: str) -> bytes:
     return np.array([*(lo + base), *(hi + base)], "<u2").tobytes() + block.tobytes(order="F")
 
 
-def _world(root, convention, n=12, blank=False):
+def _world(root, convention, n=12, blank=False, affine=AFFINE):
     _, order, direction = convention.split("-")
     rng, records, lesions = np.random.default_rng(3), [], {}
     (root / "nifti").mkdir(parents=True)
@@ -41,7 +41,7 @@ def _world(root, convention, n=12, blank=False):
         pre = rng.normal(100, 5, SHAPE)
         early = pre + 10 + rng.normal(0, 5, SHAPE) + (0 if blank else 60) * lesion
         for k, v in enumerate((pre, early)):
-            nib.save(nib.Nifti1Image(v.astype(np.float32), AFFINE), root / "nifti" / f"s{i}.{k}.nii.gz")
+            nib.save(nib.Nifti1Image(v.astype(np.float32), affine), root / "nifti" / f"s{i}.{k}.nii.gz")
         records.append({"patient_id": pid, "study_id": f"st{i}", "source": "tcga_breast", "image_root": str(root / "nifti"),
                         "pre_series": f"s{i}.0", "early_series": f"s{i}.1"})
         lesions[pid] = lesion
@@ -110,3 +110,33 @@ def test_a_box_outside_the_image_is_an_error_not_a_clip():
         les.place((0, 0, 0, 3, 3, 1), mask, SHAPE, "base1-yx-up")
     with pytest.raises(les.LesionError, match="outside the image"):
         les.place((38, 1, 1, 41, 4, 2), mask, SHAPE, "base0-yx-up")
+
+
+#: voxel -> RAS of images as the scanner stored them: RAS axial, sagittal (axes P, I, R) and coronal (axes L, I, P)
+ORIGINALS = {"RAS": AFFINE,
+             "PIR": np.array([[0, 0, 2.0, 0], [-0.8, 0, 0, 0], [0, -0.8, 0, 0], [0, 0, 0, 1]]),
+             "LIP": np.array([[-0.8, 0, 0, 0], [0, 0, -2.0, 0], [0, -0.8, 0, 0], [0, 0, 0, 1]])}
+
+
+@pytest.mark.parametrize("codes", ORIGINALS)
+def test_lesions_are_placed_on_the_original_grid_of_reoriented_images(tmp_path, codes):
+    """The .les files count voxels of the series as published; ``external-reorient`` has turned our images to LPS."""
+    from mribreast.prepare.external import reorient_tree
+
+    affine, convention = ORIGINALS[codes], "base1-yx-up"
+    assert "".join(nib.aff2axcodes(affine)) == codes
+    truth = _world(tmp_path, convention, affine=affine)
+    for _ in range(2):                                     # a rerun adds "unchanged" rows to the report
+        reorient_tree(tmp_path, "LPS")
+    assert main(_args(tmp_path, "tcga-les-check", "--out_dir", tmp_path / "check", "--overlays", 1)) == 0
+    report = json.loads((tmp_path / "check" / "report.json").read_text(encoding="utf-8"))
+    assert report["result"] == convention and report["original_axes"] == {codes: 12}
+    out = tmp_path / "out"
+    assert main(_args(tmp_path, "tcga-les-convert", "--out_dir", out, "--convention", convention, "--check_report",
+                      tmp_path / "check" / "report.json")) == 0
+    for row in read_mask_manifest(out / "mask_manifest.csv").to_dict("records"):
+        mask, image = nib.load(row["path"]), nib.load(str(tmp_path / "nifti" / f"{row['series_id']}.nii.gz"))
+        assert "".join(nib.aff2axcodes(mask.affine)) == "LPS" and mask.shape == image.shape
+        want = nib.affines.apply_affine(affine, np.argwhere(truth[row["patient_id"]])).round(3)
+        got = nib.affines.apply_affine(mask.affine, np.argwhere(np.asarray(mask.dataobj))).round(3) + 0.0
+        assert sorted(map(tuple, got)) == sorted(map(tuple, want + 0.0))
