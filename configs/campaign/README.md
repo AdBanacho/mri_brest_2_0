@@ -31,7 +31,7 @@ the controller refuses to clean one, so new runs write to `runs/campaign_v2/` an
 On Helios do the same once (see "Freezing v1 on Helios" below). How to re-run v1: "Reproducing v1" below.
 
 **Annotation boxes are read the corrected way from v2 on** (`box_convention=tcia`, set explicitly in `base.conf`;
-docs/imaging.md section 4): 1-based, and the ~10 % of Duke series numbered from the top slice are flipped. Every run
+docs/imaging.md section 4): 1-based, and Duke series numbered from the top slice (32 of 40 in a sample) are flipped. Every run
 that uses boxes (B0's background erasing: B1-B5, B8-B13, B15, B16, D1, D2, B18-B23; box_mode roi_crop: B7, B14,
 B17; and, through the MRI-CORE masks/embeddings, A5-A8, C2, C3) gets a new `train_id`. Before the first v2 submission, re-run the
 Duke conversion once so every NIfTI has its `_conversion/<uid>.json` sidecar (existing NIfTI are skipped, only
@@ -60,7 +60,7 @@ dropped because it lost in v1.
 | B01_models | keep, re-run | B1 = pre-specified reference (definition unchanged, boxes read correctly); B2-B3 architecture |
 | B04_subtraction | keep, re-run | enhancement information (erasing uses boxes) |
 | B06_no_erasing | keep, re-run | does erasing help / lesion crop; roi_crop row depends on the box fix |
-| B08_box_inputs | keep, re-run | box as model input: the main reason for v2 (v1 boxes off by one, 10 % flipped) |
+| B08_box_inputs | keep, re-run | box as model input: the main reason for v2 (v1 boxes off by one, and mirrored in every series numbered from the top) |
 | B10-B13 | keep, re-run | loss, λ, recipe, threshold honesty (B13); erasing uses boxes |
 | B14-B17 | keep, re-run | box-input interactions: v1 results invalid for these (misread boxes as input) |
 | B18_seeds_reference | **new** | phase 2: B1 at seeds 1, 2 (seed spread of the headline model) |
@@ -88,7 +88,7 @@ Image branch only: A1 and every tabular branch need Duke features; `box_mode` ru
 at inference and are rejected; C02/C03 need external masks of the same kind (`predicted`), which the cohorts do not
 have. External results are surrogate checks (receptors, grade, TCGA research RS), never Oncotype validation.
 
-**Expected Helios cost (GH200 GPU-hours, estimates).** 3D training ≈ 9 h per run (smoke run: 2 min per epoch per
+**Expected Helios cost (GH200 GPU-hours, estimates).** 3D training ≈ 9 h per run (too high: the v1 job 27552671_0, B1 with 5 folds of 30 epochs, took 0.91 h) (smoke run: 2 min per epoch per
 fold): 25 runs (19 + 6 seeds) ≈ 200-250 h. 2D (C1-C3): not measured; ≤ 30 h. Tabular (10 runs): minutes each.
 Validation: 120 tasks of 1-3 min (+ start-up) ≈ 5-10 h. MRI-CORE: embeddings ≤ 2 h + segmentation ≤ 12 h. External
 checks: 2 jobs ≈ 2 h. Total ≈ 250-310 GPU-h; with 4 trainings at a time ≈ 3 days of wall time, without queueing.

@@ -73,10 +73,10 @@ WITHIN_RUN_PAIRS = (("fusion", "tabular"), ("image", "tabular"), ("fusion", "ima
 BRANCHES = ("image", "tabular", "fusion")
 LOWER_NAMES = {"image": "MRI", "tabular": "tabular", "fusion": "fused"}
 DEFAULT_TARGETS = (0.90, 0.95)
-#: The Duke box reading of the v1 campaign (``runs/archive/oncotype_v1``): 0-based, no slice flip. About 10% of the
-#: series start at their highest slice, so their boxes missed the lesion (docs/imaging.md section 4).
+#: The Duke box reading of the v1 campaign (``runs/archive/oncotype_v1``): 0-based, no slice flip. Series that
+#: start at their highest slice (32 of 40 in a random sample) had their boxes mirrored (docs/imaging.md section 4).
 LEGACY_BOX_NOTE = ("Duke annotation boxes read with the v1 convention (box_convention=legacy or unset: 0-based, no "
-                   "slice flip; about 10% of series mislocated, docs/imaging.md section 4). Superseded by "
+                   "slice flip; mirrored along the slices in 32 of 40 series sampled, docs/imaging.md section 4). Superseded by "
                    "box_convention=tcia: do not report these box-based results in the manuscript")
 
 

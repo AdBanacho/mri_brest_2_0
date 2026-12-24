@@ -12,7 +12,7 @@ Rule (docs/research/pooled-design.md section 2.3 item 2; docs/imaging.md "Phase 
   otherwise the index-based selection is primary and ``time_status`` says why. Both are recorded per study.
 
 ``late`` is chosen *after* ``early`` so that the two post-contrast channels are never the same phase when the study
-has a second post phase (Duke: first post at ~584 s would otherwise be both early and late).
+has a second post phase (a first post inside the late window would otherwise be both early and late).
 
 Phase records (``pooled-phases``) are one row per usable study with the phases in acquisition order, the times and
 both selections; ``phase_audit.csv`` lists every candidate study with its inclusion status. The module is pure (no

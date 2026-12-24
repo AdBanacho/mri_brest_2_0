@@ -10,7 +10,7 @@ https://wiki.cancerimagingarchive.net/x/IQNdC):
   lowest slice first must then flip: Start = M - B + 1, End = M - A + 1.
 
 Measured on the 291 MAMA-MIA expert Duke masks (docs/imaging.md section 4): rows and columns are 1-based too,
-and 28/291 series need the flip. Since 2026-12-22 the pipeline reads boxes this way (``box_convention=tcia``,
+and the slice flip is needed per series (32 of 40 sampled). Since 2026-12-22 the pipeline reads boxes this way (``box_convention=tcia``,
 the default); ``legacy`` keeps the reference pipeline's 0-based, never-flipped reading to reproduce v1 runs.
 Each synthetic series carries a bright marker cube at known Duke coordinates:
 
@@ -168,7 +168,7 @@ def test_x04_descending_file_order_is_flipped(tmp_path):
 
 
 def test_x04b_legacy_reading_misses_descending_series(tmp_path):
-    """v1 behaviour for the ~10 % of Duke series numbered from the top: the crop holds no lesion voxel."""
+    """v1 behaviour for Duke series numbered from the top (32 of 40 sampled): the crop holds no lesion voxel."""
     crop, total = _crop_marker(tmp_path, rows=(2, 6), cols=(1, 5), files=(1, 2), descending=True,
                                box_slices=(1, 2), margin=0.1, convention="legacy")
     assert total > 0 and int((crop == MARK).sum()) == 0

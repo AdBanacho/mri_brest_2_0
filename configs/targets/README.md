@@ -31,7 +31,8 @@ rs25_erpos at post_biopsy without `pathology_er`/`pathology_her2`.
 
 ## GPU-hours (estimate, not measured)
 
-Only T03 uses the GPU for training. The v2 campaign B1 run takes about 9 h for 5 folds at 257 patients on a GH200;
+Only T03 uses the GPU for training. The estimate assumes 9 h for 5 folds of B1 at 257 patients; the v1 job 27552671_0 really took 0.91 h, so the hours below are
+probably about ten times too high;
 training time scales roughly with the number of patients, so about **31 h per target** at ~900 patients, i.e.
 **~155 GPU-h** for the 5 targets, plus validation (~5 targets x 5 α x 5 folds x 2-3 min ≈ 5 GPU-h). `JOB_TRAIN[time]`
 is 48 h in T03; an interrupted task resumes from its complete folds. The tabular files run on the same GPU partition

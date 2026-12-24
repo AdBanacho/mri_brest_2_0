@@ -15,7 +15,7 @@ earlier, separate analysis.
 |---|---|---|
 | Question | Does pre-treatment DCE-MRI add to receptor status for predicting pCR at a new site? | Does pre-treatment DCE-MRI predict triple-negative status at a new site? |
 | Label | `pcr_pooled`: ypT0/is ypN0. Duke derived from the workbook (codes 1, 3, 4 → pCR; 2 → no pCR; 5 → missing) | `tn_hr`: HR− and HER2−, from HR×HER2 (HR+ = ER+ or PR+; HER2 borderline → missing) |
-| Population | neoadjuvant chemotherapy patients with a pre-treatment DCE study and known label | all patients with a pre-treatment DCE study and known HR and HER2 |
+| Population | neoadjuvant chemotherapy patients (Duke: workbook column "Neoadjuvant Chemotherapy" = 1) with a pre-treatment DCE study and known label | all patients with a pre-treatment DCE study and known HR and HER2 |
 | Unit | patient (one pre-treatment study per patient) | patient |
 
 ## 2. Primary models and comparison
@@ -31,7 +31,17 @@ earlier, separate analysis.
   Phase rule `pooled-phases-v1` (`docs/imaging.md` §9b): pre = phase 0. Early = the post phase at 120–180 s nearest
   150 s, else the first post. Late = among post phases **after the early one**, the one at 450–600 s nearest 525 s,
   else the last post, else the early phase. Studies without strictly increasing times per phase use phases 0, 1, 2 by
-  index. The "after the early one" condition was added during implementation and confirmed by the user on
+  index. The rule does not make the contrast timing comparable; the times are reported and the index rule is the sensitivity
+  analysis (§4, "Both", 4). Published MAMA-MIA times, seconds after the pre-contrast phase:
+
+  | Collection | early, median (s) | early inside 120–180 s | late, median (s) |
+  |---|---|---|---|
+  | ISPY2 | 135 | 483 of 960 | 490 |
+  | DUKE (291 in MAMA-MIA) | 210 | 60 of 291 | 473 |
+  | ISPY1 | 376 | 4 of 158 | 688 |
+  | NACT | 420 | 0 of 64 | 782 |
+
+  The "after the early one" condition was added during implementation and confirmed by the user on
   2026-12-23.
 * **One network, several targets** (user, 2026-12-23). Paper A uses a network whose checkpoints are selected on pCR.
   Paper B uses one network whose checkpoints are selected on `tn_hr`; its other output heads give `hr_pos`, `her2_pos`,
@@ -44,6 +54,9 @@ earlier, separate analysis.
 * **Receptor baseline (A): T0**, logistic regression on HR, HER2 and age.
 * **Fused model (A): F** = `α·p_R2 + (1−α)·p_T0`, α from {0.25, 0.5, 0.75}, chosen on one inner
   holdout (the threshold patients of the fold, who train no model).
+* **Size of the inner groups** in the primary fold of paper A (I-SPY2 held out), before patients without images or masks are
+  left out: 383 patients (101 pCR) fit the network, 64 (16 pCR) choose the checkpoint, 64 (19 pCR) set α, the recalibration
+  and the threshold. These choices are therefore uncertain; this is reported as a limitation (user, 2026-12-24).
 * **Primary hypothesis A:** on the held-out **ISPY2** collection, AUC(F) − AUC(T0) > 0 (paired DeLong, two-sided).
 * **Primary hypothesis B:** on the held-out **ISPY2** collection, AUC(R2, `tn_hr`) > 0.5 (DeLong, two-sided).
 * α = 0.05 per paper. A and B are **two separate papers** (decided 2026-12-22), each with one primary hypothesis,
@@ -76,7 +89,7 @@ A:
 B:
 1. Held-out DUKE and UCSF-sagittal collections; TCGA.
 2. `hr_pos` (positive control), `her2_pos` (weak/negative control), `subtype4_hr` (macro AUC, one-vs-rest),
-   `er_pos`/`pr_pos` (held-out DUKE and UCSF-sagittal only; I-SPY2 does not record them), `grade3` (Duke internal CV only).
+   `er_pos`/`pr_pos` (held-out DUKE and UCSF-sagittal only; I-SPY2 does not record them, so no random-effects estimate is given; user, 2026-12-24), `grade3` (Duke internal CV only).
 3. Comparison with the published Duke hold-out (Saha 2018: TN 0.65, ER 0.65, HER2 0.50) on our Duke internal CV.
 4. **Clinical baseline:** AGE (penalised LR on age, the only clinical variable common to all collections) and the fused
    AGE+R2 (`α·p_R2 + (1−α)·p_AGE`), each held-out collection: does the image add to age?
@@ -90,7 +103,7 @@ Both:
    largest-area mask slice and its neighbours: does 3D help?) and **RAD** (pooled PyRadiomics features from the lesion
    mask, one fixed parameter file, penalised LR: deep learning vs radiomics). For A also **RAD+T0** vs T0.
 3. **Lesion location:** Duke with box crops instead of masks.
-4. **Phase selection:** by index (0–2) instead of by acquisition time.
+4. **Phase selection:** by index (0–2) instead of by acquisition time (runs O08, O09; to be run: user, 2026-12-24).
 5. Calibration (intercept, slope), Brier and ΔBrier, sensitivity and specificity at the inner-holdout threshold.
 6. Robustness: five seeds of the outer procedure (folds fixed by collection; seeds vary inner splits and
    initialisation); report the spread.
@@ -122,7 +135,7 @@ Gates may look only at quantities that are not primary or secondary outcomes on 
 | Held-out collection | A: n (pCR) | A: CI half-width at AUC 0.65 | B: n (TN, approx.) |
 |---|---|---|---|
 | ISPY2 | 980 (316) | ±0.04 | 980 (358) |
-| DUKE | 280 (≈ 76) | ±0.07 | ≈ 900 (≈ 160) |
+| DUKE | 281 labelled (76); 276 with usable phases | ±0.07 | ≈ 900 (≈ 160) |
 | UCSF-sagittal | 231 (60) | ±0.08 | ≈ 210 (≈ 50) |
 | TCGA | – | – | 91 (11), descriptive |
 
@@ -130,7 +143,7 @@ Gates may look only at quantities that are not primary or secondary outcomes on 
 
 The Oncotype DX analysis (`analysis-plan.md`, fixed 2026-12-07; Duke only, recurrence score ≤ 18 vs > 18) is a separate,
 earlier, pre-specified study. Its near-chance v1 result motivated this pivot, which is stated openly in paper B. It is
-reported in paper B as a negative result from campaign v2 under its own plan (discussion paragraph + one supplement
+reported in paper B as a negative result from two runs of campaign v2 (B1 and A1; user, 2026-12-24) under its own plan (discussion paragraph + one supplement
 table), never from v1 (image models affected by the box-reading error), and it is not part of the hypotheses or the
 multiplicity correction of this plan.
 

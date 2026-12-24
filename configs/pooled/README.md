@@ -49,7 +49,7 @@ not: they are the best ones for TN, which can cost the other heads some performa
 |---|---|---|
 | Backbone | DenseNet121 from scratch, or ResNet18 with MedicalNet weights | decided by gate G-init |
 | Input | `dce4`: pre, early, late, enhancement map | design section 4; the same for every collection |
-| Phases | `phase_selection=time` | comparable contrast timing across protocols; index 0-2 is a sensitivity run |
+| Phases | `phase_selection=time` | fixed rule for every protocol. It does not make the timing comparable: "early" is about 135 s in I-SPY2, 210 s in Duke, 376–420 s in UCSF (design §2.3). Index 0-2 is the sensitivity run |
 | Crop | 96 x 96 x 96 voxels at 1 mm, lesion centred | 96 mm holds most lesions with surrounding tissue; 1 mm is between the in-plane and slice spacings; one size for every collection |
 | Lesion masks | `mixed` (expert where available, else ours); missing or empty = dropped and listed, invalid = error | one image source rule; no silent whole-image fallback |
 | Augmentation | `light`: flips, +-10 % intensity | conservative; no operation that changes lesion size or enhancement pattern |
@@ -91,7 +91,8 @@ also need TCGA lesion masks in the unified manifest, which the guard does not ch
 
 Hard limit: **400 GPU-h for the whole pooled study** (user, 2026-12-23), including segmentation, embeddings, gates,
 evaluations, reruns and R3. **Hours are estimates, not measurements**: 2 h for a 3D training (one fold, one seed), scaled by
-voxels from about 9 h for 5 folds of the Oncotype model at 256x256x64 (range 0.5-2.9 h); 2.6 h with the segmentation
+voxels from an assumed 9 h for 5 folds of the Oncotype model at 256x256x64. That job really took 0.91 h (v1, 27552671_0), so the
+2 h are probably far too high; they stay as an upper estimate until G01 is measured. 2.6 h with the segmentation
 decoder, 0.5 h in 2D, 3.5 h for R3; 0.05 h (3D) to evaluate one trained member for one head.
 
 | Tier | GPU trainings | GPU-h | Content |
@@ -111,7 +112,7 @@ decoder, 0.5 h in 2D, 3.5 h for R3; 0.05 h (3D) to evaluate one trained member f
 
 | Runs | Analysis | GPU-h | Why it ranks here |
 |---|---|---|---|
-| O08, O09 | phases by index instead of time | 61.5 | the time rule can be checked per study in the phase records |
+| O08, O09 | phases by index instead of time | 61.5 | **approved by the user (2026-12-24)** as the sensitivity analysis of the phase times; start them first once G01 is measured |
 | O05, O06 | the R2 initialisation G-init did not choose | 61.5 | G-init compares both on HR+ |
 | O12, O13 | R2-seg | 79.5 | a variant of the method, no question of either paper |
 | G03, O23, O24 | R3, fine-tuned MRI-CORE, and its pilot | 126 | R1 already tests the foundation model with frozen features |
@@ -149,7 +150,7 @@ it on their GPUs. `submit.sh` therefore puts one job (`run_experiment.sh --prepa
   Crops missing after that (for example images converted again) are built by the training, as before;
 * `POOLED_WARMUP=gpu` (default): one GPU for work that uses only CPUs, because CPU-only jobs do not go to the GPU account.
   `POOLED_WARMUP=cpu ACCOUNT=<CPU grant> PARTITION=<name>`: no GPU hours; the Python module and packages on CPU nodes are
-  unverified. `POOLED_WARMUP=0`: no warm-up.
+  unverified, and x86_64 nodes have no `ML-bundle` module, so it is expected to fail there: do not use it. `POOLED_WARMUP=0`: no warm-up.
 
 GPU jobs started by hand (for example `segment_mri_core.slurm`) must be booked: `submit.sh --book=<job id>:<hours>:<name>`.
 `sacct` replaces the hours by the measured ones.

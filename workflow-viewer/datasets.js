@@ -35,7 +35,7 @@
         ["Patients", "922 in the workbook; **261** with a numeric Oncotype score; **257 studies** included by the campaign profile (159 RS ≤ 18 / 98 RS > 18). The other 661 have no Oncotype score; the multi-target campaign and the pooled study use them"],
         ["Selection", "`duke.selection.csv`: cohort `outcome` (261); profiles `general:explicit:4` (pre + 3 posts) and `duke_legacy_3d:metadata:5` (D01 only)"],
         ["Labels", "`oncotype_score` → binary ≤ 18 / > 18 (optional 3-class ≤ 18 / (18,31] / > 31); never a predictor. Clinical and 529 imaging features for the tabular branch"],
-        ["Lesion location", "`Annotation_Boxes.xlsx`, read with `box_convention=tcia` (1-based, ~10 % of series flipped)"],
+        ["Lesion location", "`Annotation_Boxes.xlsx`, read with `box_convention=tcia` (1-based; series numbered from the top are flipped)"],
         ["Image download", "1,380 series / **101.5 GB** (both profiles); `general:explicit:4` alone 1,028 / 85.0 GB. Old whole-study download: 1,458 / 103.9 GB; The pooled study needs the full cohort (`duke_full.selection.csv`): about 350 GB of DICOM until it is deleted (estimate)"],
         ["Where", "Helios: `pipeline.sh` stage `duke` (download on the login node, convert as a CPU job, sidecars written)"],
         ["Licence", "CC BY-NC 4.0 (TCIA, doi:10.7937/TCIA.e3sv-re93)"],
@@ -74,7 +74,7 @@
     },
     {
       id: "mama_mia", name: "MAMA-MIA", tag: "Pooled images and masks", roles: ["train", "heldout", "masks", "external"],
-      why: "1,506 expert-corrected tumour segmentations. The 291 Duke masks measured the Duke box convention (1-based, ~10 % flipped series), which led to the box fix. Its ISPY1, ISPY2 and NACT images and masks train and test the pooled study. Its DUKE images duplicate our own and are never downloaded.",
+      why: "1,506 expert-corrected tumour segmentations. The 291 Duke masks measured the Duke box convention (1-based), which led to the box fix. Its ISPY1, ISPY2 and NACT images and masks train and test the pooled study. Its DUKE images duplicate our own and are never downloaded.",
       facts: [
         ["Role", "Box-convention reference (Duke expert masks); second mask source for I-SPY2; images of ISPY1, ISPY2 and NACT for the pooled study; ISPY1 + NACT for the external check"],
         ["Cases", "1,506: DUKE 291, ISPY1 171, ISPY2 980, NACT 64. Only **22** of the 261 Duke Oncotype patients are among the 291 DUKE cases, so the masks cannot replace the boxes for Oncotype"],

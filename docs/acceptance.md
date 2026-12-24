@@ -736,7 +736,7 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
   is one slice off (absorbed by the default margin) and does not flip series whose first file is
   the highest slice (lesion missed). **Same day, real Duke masks (geometry only, local PC):** the
   MAMA-MIA box check on 291 expert masks shows the boxes are 1-based on every axis and 28/291 series need the
-  slice flip (`docs/imaging.md` §4). The check against our own Duke NIfTI on Helios and the fix are pending.
+  slice flip (corrected later: that count belongs to a mirrored grid; `docs/imaging.md` §4). The check against our own Duke NIfTI on Helios and the fix are pending.
 * **Helios GH200.** Smoke-tested 2026-12-08 (§4d). Not yet run: a full-length training (30 epochs, 5 folds)
   and the MRI-CORE embedding and segmentation jobs.
 * **DICOM→NIfTI on real series.** Tested only on synthetic series. Enhanced or multi-frame MR,

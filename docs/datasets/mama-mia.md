@@ -165,13 +165,14 @@ gaps. Both numberings are therefore the same, and the workbook slices are DICOM 
 **Conclusions:**
 1. **Rows, columns and slices are all 1-based.** Our loader is off by one voxel on every axis (X02 extended to rows
    and columns: the median offset is −1 on all three axes). The default `box_margin` 0.1 absorbs this, as X03 says.
-2. **About 10 % of series (28/291, mostly GE) are reversed**: file 1 is the highest slice. For these 28 the median
+2. **Correction 2026-12-24: the 28/291 below is not the share of reversed series.** The masks used here are mirrored along
+   the slices, so the count belongs to the mirrored grid; by `InstanceNumber`, 32 of 40 sampled series are reversed
+   (`docs/imaging.md` §4). As measured then: 28/291 series (mostly GE) are reversed: file 1 is the highest slice. For these 28 the median
    slice IoU is 0.99 with the flip and 0.16 without it, and 26/28 have more than half the mask box inside the flipped
    box. Our loader places the box at the mirrored slice range. All 12 cases (4.1 %) whose slice ranges do not overlap
    at all under every non-flip convention are among these 28, and the other 16 overlap only partially. This is the
    X04 failure mode, now measured on real data. Among the 263 non-reversed cases, 97.3 % have more than half the mask
-   box inside the 1-based box. On the MAMA-MIA subset this gives a ~10 % rate of wrong crops in box-based runs
-   (B06–B17); the full Duke rate still needs counting.
+   box inside the 1-based box. The full Duke rate still needs counting.
 3. The fix is `tcia_rule`: subtract 1 on all axes, and flip the slice index when the converter sidecar shows that
    file 1 sits at the highest position. The sidecar (`_conversion/<uid>.json`, `files` in position order) already
    holds this. On Helios, `STAGE=box-check` evaluates `tcia_rule` on the real reference grid. If `tcia_rule` matches
@@ -218,7 +219,8 @@ uses for grouping. Requirements:
   sagittal" fold or report it descriptively only.
 * `phase_count`: Duke 3–5, ISPY1 3, ISPY2 6, NACT 3. Use phases 0–2 (pre + 2 post) for pooled runs. Better still,
   select by acquisition time (`acquisition_times`) nearest 0/≈150/≈450 s, because the first post-contrast lands at
-  132 s (ISPY2) versus 378–584 s (ISPY1/Duke).
+  a median of about 135 s (ISPY2) versus 210 s (Duke), 376 s (ISPY1) and 420 s (NACT); the 378 and 584 s given here before
+  were single example rows.
 * Tabular branch: only `age`, `hr`, `her2` (and `er`/`pr` where present) are common to all collections.
   `prediction_time=post_biopsy` is required, because receptors are known after biopsy.
 
@@ -344,8 +346,8 @@ every pCR result within collection and HR×HER2 strata.
   `--entity_id syn64854989`, or `mama-mia-fetch --source synapse --parts tables`.
 * `pyproject.toml` `[prepare]` extra: `synapseclient>=4.4` (only for Synapse downloads; imported lazily). No new dependency
   otherwise (nibabel, pandas and openpyxl are already present).
-* `docs/slurm.md`: the line in section 6. `docs/imaging.md` §4: the measured result of section 4 (1-based on all axes, ~10 %
-  reversed series, vendor-dependent in-plane storage confirmed). `docs/acceptance.md`: record that the box check ran
+* `docs/slurm.md`: the line in section 6. `docs/imaging.md` §4: the measured result of section 4 (1-based on all axes, 28/291
+  reversed series, corrected later, vendor-dependent in-plane storage confirmed). `docs/acceptance.md`: record that the box check ran
   on the fit grid only and the reference-grid run is pending on Helios.
 
 ## 10. Acquisition on Helios with the common flow (2026-12-22)

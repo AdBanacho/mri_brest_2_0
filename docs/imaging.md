@@ -151,8 +151,8 @@ map to array axes `(0, 1, 2)`; stored half-open as `((c0,r0,s0),(c1+1,r1+1,s1+1)
 
   **Measured on real data (mask geometry only).** `prepare-data mama-mia-box-check` compared
   `Annotation_Boxes.xlsx` with the 291 MAMA-MIA expert Duke masks (`docs/datasets/mama-mia.md` §4): the boxes
-  are **1-based on all three axes** (median 3D IoU 0.86, centre offset 0/0/0); **28/291 series (25 GE, 3 Siemens;
-  ≈ 10 %) start at their highest slice** (median slice IoU 0.99 with the flip, 0.16 without; all 12 boxes that
+  are **1-based on all three axes** (median 3D IoU 0.86, centre offset 0/0/0); 28/291 series (25 GE, 3 Siemens)
+  start at their highest slice **on the mirrored grid of these masks: not the share of reversed series, see below** (median slice IoU 0.99 with the flip, 0.16 without; all 12 boxes that
   share no slice with the expert mask are among them); rows/columns follow DICOM pixel storage, as our
   converter does. `Breast-Cancer-MRI-filepath_filename-mapping.xlsx`: original and TCIA file numbers agree in
   all 773,126 rows and every series is numbered 1..N.
@@ -439,7 +439,7 @@ pre-specified in `docs/research/pooled-design.md` section 2.3):
   rule is primary for that study and `time_status` says why (`missing`, `length_mismatch`, `not_increasing`).
   Studies with fewer than two phases are excluded. Both selections are always recorded (`phase_records.csv`,
   `docs/slurm.md` "Pooled cohort images").
-* "After the early one" is a clarification of the design text: without it a Duke study with its first post at 584 s
+* "After the early one" is a clarification of the design text: without it a study with a late first post (one Duke example: 584 s)
   would use the same phase as early and late. It must be written into the analysis plan with the rest of the rule.
 * Times come from the MAMA-MIA table (`acquisition_times`, ISPY1/ISPY2/NACT and the 291 Duke NAC cases), the TCGA
   DICOM headers (`tcga_study_table.csv` `phase_times_s`) and, for Duke, the converter sidecar (`acquisition_time_s`:

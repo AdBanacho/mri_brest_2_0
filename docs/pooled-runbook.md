@@ -20,7 +20,7 @@ bash pipeline.sh status    # done / queued / failed, gates, state of the plan
   the job ids and GPU hours. Do not delete it: it knows what is queued and how much of the 400 GPU-h is used.
 * Do not edit, pull or switch the checkout while jobs are queued. Jobs run the code as it is when they start.
 * Below, `S` is the `SCRATCH` value in `configs/campaign/base.conf`. Set it once per shell: `S=<that path>`. Scratch is
-  purged from time to time.
+  purged from time to time: back up after each stage (end of §3).
 
 ## 1. What you must supply
 
@@ -31,7 +31,7 @@ bash pipeline.sh status    # done / queued / failed, gates, state of the plan
 | Synapse token (free account, scopes *view* and *download*) | the environment of the login shell only (§2) | MAMA-MIA images and masks | `pooled_data` starts nothing |
 | nnU-Net predictions for the Duke cases (MAMA-MIA automatic masks, 49.7 MB for all collections) | step 3 fetches them | second half of gate G-S | G-S is `incomplete` and blocks |
 | TCGA lesion masks as a mask manifest | `TCGA_MASK_MANIFEST` | the TCGA test (F runs) | every TCGA patient is dropped and the F evaluation fails. Made from the TCIA `.les` files in step 3; you have to choose the coordinate convention after looking at overlays |
-| CPU account and partition | `ACCOUNT`, `PARTITION` | download, conversion and radiomics jobs | the Slurm default is used; only the GPU grant has been verified |
+| CPU account and partition | `ACCOUNT`, `PARTITION` | download, conversion and radiomics jobs | `pooled_data`, `external` and radiomics say `BLOCKED` and download nothing. Partition `plgrid` accepts only `*-cpu` accounts |
 
 **Storage on scratch.** Duke full cohort is downloaded in four batches (`DUKE_BATCHES`). The DICOM of a series is deleted
 automatically once its NIfTI was read back and equals it voxel by voxel (decided by the user, 2026-12-23); a series that
@@ -39,7 +39,7 @@ fails keeps its DICOM. Sizes are estimates unless marked.
 
 | Part | Size |
 |---|---|
-| Duke full cohort, DICOM | 335 GB and about 707,000 files in total (from the NBIA digest); one batch at a time: about 84 GB and 177,000 files |
+| Duke full cohort, DICOM | 343.6 GB and 714,846 files in total (from the selection list); one batch at a time: about 86 GB and 179,000 files |
 | Duke full cohort, NIfTI | about 150 GB (scaled from 1,458 converted series) |
 | MAMA-MIA images of ISPY1, ISPY2, NACT | 50 GB downloaded, plus a converted copy |
 | TCGA DICOM | 16 GB, plus NIfTI |
@@ -55,7 +55,8 @@ read -rs SYNAPSE && export SYNAPSE
 
 The token then appears neither on the screen nor in the shell history. Never put it in a file, a config, a job or a
 command line. The scripts use it for the login-node download only and never pass it to a job. When the download is
-finished: `unset SYNAPSE`.
+finished: `unset SYNAPSE`. Step 3 needs it once more, for the nnU-Net masks; or fetch them together with the images:
+`STAGE=fetch PARTS=masks_automatic bash prepare_mama_mia.slurm`.
 
 The Synapse client keeps its cache in `$S/mama_mia/.synapseCache`, not in home. You can delete it after the download.
 
@@ -205,17 +206,21 @@ bash configs/pooled/submit.sh --list                                # the plan w
 ```
 
 G01 needs a passed gate G-S. It is one job with five trainings (five folds, one seed). The budget assumes 2 h per 3D
-training (estimate); the hard limit for the whole study is 400 GPU-h. Two caveats:
+training (an upper estimate; one v1 job suggests much less). The hard limit for the whole study is 400 GPU-h. Two notes:
 
 * G01 also fills the crop cache for its patients, which makes it slower.
-* G01 has no I-SPY2 patients. Folds that train on I-SPY2 have more batches per epoch and take longer.
+* G01 has no I-SPY2 patients. Folds that train on I-SPY2 have more batches per epoch; `submit.sh` multiplies the measured
+  hours by 1.6 to 2.4 for them. Enter the hours as printed, without a factor of your own.
 
-Use the result to choose the optional runs (decision 4).
+Then decide about the deferred runs (decision 4) before you fix the plan. O08 and O09 (index phases) are approved: start them
+first, in step 8.
+
+Also check the G02 manifest later: `initial_weights.tensors_loaded` must be 102.
 
 **Warm-up.** The first submit of G01/G02, and later of the study runs, also queues a job `pool_prepare` that builds the
 image crops once; the trainings wait for it. If it fails, read `$S/pooled_v1/slurm/pool_prepare-*`, fix the cause and run
 submit again: the waiting jobs are cancelled and queued again. It uses one GPU node for CPU work (estimate 1.5 h each)
-because there is no CPU grant yet. With a grant: `POOLED_WARMUP=cpu ACCOUNT=... PARTITION=...`. `0` switches it off.
+because CPU nodes have no `ML-bundle` module. Do not set `POOLED_WARMUP=cpu`, also not with a CPU grant. `0` switches it off.
 
 ### Step 6. Gates G-init and G-HR
 
@@ -290,6 +295,20 @@ any pre-specified test is pending. Never share `private/`. Details: `docs/articl
   one there now. Its results do not belong to the current data. Restore the file, or move the old results aside and use
   `--force`. A change of the images themselves is found by the evaluation, not by this check.
 
+### Back up after each stage
+
+Scratch is purged and holds the only copy. A new segmentation model gives new masks and with them new `train_id`s, so lost
+masks mean that finished trainings must be repeated. Copy to group storage (`hpc-fs` shows its free space) after steps 1, 3, 4
+and 8; commands not tried:
+
+```bash
+B=<group storage>/mri_brest_pooled; mkdir -p $B
+rsync -a $S/pooled/ $B/pooled/                                   # phase records, approvals, masks, segmentation model, features
+rsync -a $S/external/duke/nifti $S/mama_mia/converted $B/images/ # large: about 210 GB
+rsync -a $S/pooled_v1/checkpoints $B/                            # after step 8
+rsync -a runs/pooled $B/runs/                                    # ledger, gate decision, evaluations
+```
+
 ## 4. Gates
 
 | Gate | Passes when | If it passes | If not |
@@ -336,7 +355,7 @@ After that, every change is a dated entry under *Amendments* in the plan.
 | 1 | **Late phase after the early one** (**decided 2026-12-23: yes**) | the late phase is chosen only among phases after the early phase | without it, a study with a late first post-contrast phase would use one phase as both early and late. The rule was added during implementation | done: in the plan (`docs/imaging.md` §9b) |
 | 2 | **Balanced batches: `balanced_group`** (**decided 2026-12-23: yes**) | DUKE, ISPY2 and ISPY1+NACT in equal parts | the design says "collections". With `balanced_collection`, the 64 NACT patients would repeat several times per epoch | done: in the plan |
 | 3 | **Intensity clipping for the MRI-CORE embeddings** | each phase is scaled with the pre-contrast percentiles and clipped to [0, 1] | strongly enhancing lesions can saturate in the early and late inputs of R1 and R1-mt. The alternative is `--intensity per_volume`, which removes the enhancement scale between phases. R2 is not affected: it clips at 4 | look at `early_clipped_fraction` on the first real run, then decide (`docs/segmentation-mri-core.md` §10) |
-| 4 | **Which runs to keep within 400 GPU-h** | P7b is built. Planned: gates, primary, secondary and optional tier, 264 GPU-h, plus 7.5 for crop warm-ups, 70 for segmentation and embeddings and 40 in reserve = 382 (estimates). Deferred: index phases, the other initialisation, R2-seg, R3, internal pCR CV, four more outer seeds | analyses that stay undone must leave the plan, or q values stay provisional | measure G01, enter the hours, look at `--list`, then remove what does not fit from the plan before fixing it |
+| 4 | **Which runs to keep within 400 GPU-h** | P7b is built. Planned: gates, primary, secondary and optional tier, 268.9 GPU-h, plus 7.5 for crop warm-ups, 70 for segmentation and embeddings, 1.7 for the Oncotype appendix and 40 in reserve = 388.1 (estimates). Deferred: index phases (O08, O09: approved, first to run), the other initialisation, R2-seg, R3, internal pCR CV, four more outer seeds | analyses that stay undone must leave the plan, or q values stay provisional | measure G01, enter the hours, look at `--list`, then remove what does not fit from the plan before fixing it |
 | 5 | **Five outer seeds or ensemble members** | O25 and O26 repeat the whole procedure with four more seeds (246 GPU-h, estimate): deferred, they do not fit. Every evaluation already gives the spread of its five ensemble members | the plan (§4, "Both", item 6) asks for outer seeds. Members vary initialisation, sampling and augmentation, but not the inner split | members do not replace outer seeds (`configs/pooled/README.md`). If you drop O25/O26, change the plan text |
 | 6 | **Rule for G-R3** | five folds finished, loss finite and falling, mean AUC > 0.5 | the design only says "trains stably" | the rule is a proposal: accept it, change it, or drop R3 |
 | 7 | **I-SPY2 treatment arm** (**decided 2026-12-23: side analysis, no q value**) | `T0+arm` against `T0` inside I-SPY2, cross-validated, table S6. Arms with fewer than 30 patients in the fit rows are pooled. No q value | the plan lists it among the secondary analyses (§4, A5), which share one q family, but does not say whether it is a test | done: in the plan (§4, A5) |
@@ -349,7 +368,7 @@ Also correct or confirm in the plan text:
 
 * The plan says that α comes from inner cross-validation. The code chooses it on one inner holdout, the threshold patients.
   The penalty of the logistic regressions does use inner cross-validation.
-* ER and PR are not recorded in I-SPY2, so they have no test and no fold there.
+* ER and PR are not recorded in I-SPY2, so they have no test and no fold there, and no pooled estimate (in the plan).
 * G-HR is tested on the better of the G01/G02 runs, with one head and one seed, inside DUKE and UCSF only.
 * If G-S was accepted as `incomplete`, say so.
 * If no TCGA masks can be made, the TCGA analysis must leave the plan. If they can, name the chosen `.les` convention.

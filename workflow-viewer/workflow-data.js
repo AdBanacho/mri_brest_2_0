@@ -2601,7 +2601,7 @@ window.WORKFLOW = {
    ],
    "details": [
     "tcia: subtract 1 on every axis; flip the slice range when the sidecar shows file 1 is the highest slice.",
-    "Measured on 291 MAMA-MIA expert Duke masks: boxes 1-based on all axes (median 3D IoU 0.86); 28/291 series (25 GE, 3 Siemens, about 10 %) start at the highest slice.",
+    "Measured on 291 MAMA-MIA expert Duke masks: boxes 1-based on all axes (median 3D IoU 0.86); the slice flip is per series (32 of 40 sampled by InstanceNumber).",
     "Identity: box_convention enters train_id only for box runs and only when not legacy, so runs without boxes keep their ids.",
     "A plain mapping without a convention is refused, so a copy never falls back to the old reading silently."
    ],
@@ -4380,7 +4380,7 @@ window.WORKFLOW = {
   },
   {
    "title": "Box convention",
-   "text": "box_convention=tcia (default since 2026-12-22): 1-based rows/columns/slices, slice range flipped for series stored top-down (about 10 %). legacy reproduces v1. Enters train_id only for runs that use boxes."
+   "text": "box_convention=tcia (default since 2026-12-22): 1-based rows/columns/slices, slice range flipped for series stored top-down. legacy reproduces v1. Enters train_id only for runs that use boxes."
   },
   {
    "title": "External check",

@@ -80,13 +80,23 @@ row. Existing Duke-only targets keep their keys and ids.
 ### 2.3 Acquisition differences and harmonisation
 
 From the MAMA-MIA table: Duke and ISPY2 are axial, ISPY1 and NACT are sagittal; the first post-contrast phase is at
-≈132 s (ISPY2) vs 378–584 s (ISPY1, Duke); 1.5 T and 3 T are mixed; GE dominates. Rules:
+a median of 135 s (ISPY2), 210 s (Duke), 376 s (ISPY1) and 420 s (NACT) after the pre-contrast phase; 1.5 T and 3 T are mixed; GE dominates. Rules:
 
 1. **Reorientation** to LPS, lossless: `external-reorient` for the external collections, `dicom-to-nifti --orientation LPS` for Duke
    (added 2026-12-24; before that Duke kept its DICOM axes).
 2. **Phase selection by acquisition time**, not by index: pre-contrast (t = 0), early post (nearest 120–180 s,
    else the first post) and late post (nearest 450–600 s, else the last). Recorded per study. The fallback is
    phases 0–2 by index. Both are pre-specified; time-based is primary.
+   The rule does **not** make the phases comparable (published MAMA-MIA times; corrected 2026-12-24). The rule stays; the times
+   are reported and the index rule is the sensitivity analysis (O08, O09):
+
+   | Collection | early, median (s) | early inside 120–180 s | late, median (s) |
+   |---|---|---|---|
+   | ISPY2 | 135 | 483 of 960 | 490 |
+   | DUKE (291 in MAMA-MIA) | 210 | 60 of 291 | 473 |
+   | ISPY1 | 376 | 4 of 158 | 688 |
+   | NACT | 420 | 0 of 64 | 782 |
+
 3. **Lesion-centred crops on the native grid** from the mask (§3), resampled to an isotropic 1 mm grid inside the
    crop, so plane differences matter less.
 4. **Intensity**: per study, percentile scaling on the pre-contrast phase; enhancement maps (post − pre)/pre as
@@ -172,7 +182,7 @@ plane are **never** predictors.
 3. **TCGA (B only)**: the final pooled model (trained on all of DUKE, ISPY1, ISPY2, NACT) applied once.
 4. Metrics: AUC with DeLong CI, ΔAUC with paired DeLong, Brier and ΔBrier, calibration intercept and slope,
    sensitivity/specificity at the inner-CV threshold. Subgroups: HR×HER2 strata (A), vendor and field strength.
-5. Multiplicity: two primary hypotheses (A and B), Holm; secondaries Benjamini–Hochberg within the paper.
+5. Multiplicity: one primary hypothesis per paper, no correction across the two papers; secondaries Benjamini–Hochberg within the paper.
 6. Leakage and review tests extended: canonical patient keys unique across collections; no held-out collection
    in any fit/calibration/selection/threshold role; no collection or scanner column in any predictor matrix;
    segmentation training sets recorded.

@@ -483,7 +483,7 @@ def _validate_pooled(cfg: Mapping[str, Any], spec: "target_registry.TargetSpec",
             bad("duke_lesion_source=annotation_box needs annotation_boxes_file (at training AND inference)")
         if cfg["box_convention"] != "tcia":
             bad("duke_lesion_source=annotation_box needs box_convention=tcia (legacy misreads the slice "
-                "order of about 10 % of the series)")
+                "order of every series that starts at its highest slice)")
         if cfg["box_missing_policy"] == "full_image":
             bad("channel_set=dce4 has no full-image fallback: set box_missing_policy to error or drop")
     if final:

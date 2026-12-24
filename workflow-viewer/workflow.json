@@ -1078,7 +1078,7 @@
       ],
       "details": [
         "tcia: subtract 1 on every axis; flip the slice range when the sidecar shows file 1 is the highest slice.",
-        "Measured on 291 MAMA-MIA expert Duke masks: boxes 1-based on all axes (median 3D IoU 0.86); 28/291 series (25 GE, 3 Siemens, about 10 %) start at the highest slice.",
+        "Measured on 291 MAMA-MIA expert Duke masks: boxes 1-based on all axes (median 3D IoU 0.86); the slice flip is per series (32 of 40 sampled by InstanceNumber).",
         "Identity: box_convention enters train_id only for box runs and only when not legacy, so runs without boxes keep their ids.",
         "A plain mapping without a convention is refused, so a copy never falls back to the old reading silently."
       ],
@@ -1857,7 +1857,7 @@
     { "title": "Selection split", "text": "shared (calibration picks checkpoint and threshold), separate (selection vs threshold patients), outer (historical, optimistic: uses outer_eval)." },
     { "title": "Loops", "text": "Grid rows (controller) x outer folds (train and validate). Validation additionally loops over VALIDATE_GRID (e.g. several fusion_alpha) without retraining." },
     { "title": "Resume", "text": "pipeline.sh skips every stage whose outputs exist and reuses queued jobs; training skips folds with a matching COMPLETE flag; validation returns an existing COMPLETE evaluation; segmentation and embeddings skip studies with matching settings." },
-    { "title": "Box convention", "text": "box_convention=tcia (default since 2026-12-22): 1-based rows/columns/slices, slice range flipped for series stored top-down (about 10 %). legacy reproduces v1. Enters train_id only for runs that use boxes." },
+    { "title": "Box convention", "text": "box_convention=tcia (default since 2026-12-22): 1-based rows/columns/slices, slice range flipped for series stored top-down. legacy reproduces v1. Enters train_id only for runs that use boxes." },
     { "title": "External check", "text": "Optional: validate --external_cohort_file applies a complete Duke image model to I-SPY2, TCGA or MAMA-MIA cohort.csv with Duke thresholds; image branch only, box_mode models rejected, results listed apart and never ranked." },
     { "title": "Frozen results", "text": "v1 Oncotype results are archived read-only (runs/archive/oncotype_v1, runs/campaign/FROZEN); v2 writes to runs/campaign_v2 and $SCRATCH/campaign_v2." },
     { "title": "Pooled study", "text": "cohort_profile=pooled: Duke, ISPY1, ISPY2 and NACT train; each collection group is held out in turn; TCGA is tested once at the end. Separate configs, results and plan (configs/pooled, runs/pooled)." },

@@ -10,7 +10,7 @@ boxes' ``convention`` (``box_convention``, docs/imaging.md section 4):
   whose slice 1 is its *highest* slice (our converter puts the lowest position first) is flipped:
   ``Start = M - B + 1, End = M - A + 1`` (TCIA wiki). The slice order comes from the converter
   sidecar ``<image_root>/_conversion/<uid>.json`` (:func:`sidecar_slice_order`). Measured on 291
-  MAMA-MIA expert masks: median 3D IoU 0.86 with this rule, 28/291 series need the flip.
+  MAMA-MIA expert masks: median 3D IoU 0.86 with this rule. The flip is per series: 32 of 40 sampled series need it.
   Rows and columns are those of the DICOM image; axes the converter reversed (sidecar ``flipped_axes``, Duke
   converted to LPS) are mirrored after that.
 * ``legacy``: the reference pipeline's reading (0-based, never flipped), kept to reproduce v1 runs.
