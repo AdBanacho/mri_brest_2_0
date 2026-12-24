@@ -9,6 +9,7 @@
 #   bash configs/pooled/submit.sh --status              # every run: done, changed inputs, queued, failed; the budget
 #   bash configs/pooled/submit.sh --list                # every run: tier, trainings, estimated GPU hours; totals
 #   bash configs/pooled/submit.sh --set-hours-3d=1.4    # measured hours of one 3D training (G01), scales every estimate
+#   bash configs/pooled/submit.sh --book=JOBID:HOURS:NAME   # put a GPU job started by hand into the ledger
 #   bash configs/pooled/submit.sh P01 S                 # only these run files (prefix match, any tier)
 # Options: --skip=NAME[,NAME]  leave these runs out
 #          --force             train again although the run is finished, or its inputs changed since it finished
@@ -29,17 +30,18 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../.." && pwd)
 cd -- "$ROOT"
 
-dry=false list=false status=false force=false tiers= skip= set_hours=; filters=()
+dry=false list=false status=false force=false tiers= skip= set_hours= book=; filters=()
 for arg in "$@"; do
   case $arg in
     --dry-run) dry=true;;
     --list) list=true;;
     --status) status=true dry=true;;
     --set-hours-3d=*) set_hours=${arg#*=};;
+    --book=*) book=${arg#*=} status=false;;
     --force) force=true;;
     --tier=*) tiers=${arg#*=};;
     --skip=*) skip=${arg#*=};;
-    -h|--help) sed -n '2,34p' "$0"; exit 0;;
+    -h|--help) sed -n '2,35p' "$0"; exit 0;;
     -*) echo "Unknown option: $arg (see --help)" >&2; exit 2;;
     *) filters+=("$arg");;
   esac
@@ -61,6 +63,15 @@ if [[ -n $set_hours ]]; then
   [[ $set_hours =~ ^[0-9]+(\.[0-9]+)?$ ]] && calc_true "$set_hours > 0 && $set_hours < 24" || { echo "--set-hours-3d needs hours, got '$set_hours'" >&2; exit 2; }
   mkdir -p -- "$(dirname -- "$POOLED_HOURS_FILE")"; printf '%s\n' "$set_hours" > "$POOLED_HOURS_FILE"
   echo "hours of one 3D training: $set_hours ($POOLED_HOURS_FILE); every estimate now scales with it"; exit 0
+fi
+
+if [[ -n $book ]]; then
+  [[ $book =~ ^([0-9]+(_[0-9]+)?):([0-9]+(\.[0-9]+)?):([A-Za-z0-9_.-]+)$ ]] || { echo "--book needs JOBID:HOURS:NAME, got '$book'" >&2; exit 2; }
+  id=${BASH_REMATCH[1]} hours=${BASH_REMATCH[3]} name=${BASH_REMATCH[5]}
+  submit_lock
+  [[ ! -f $POOLED_LEDGER ]] || ! awk -F'\t' -v id="$id" '$4 == id {f = 1} END {exit !f}' "$POOLED_LEDGER" ||
+    { echo "job $id is already in the ledger ($POOLED_LEDGER)" >&2; exit 2; }
+  ledger_add manual "$name" "$id" 1 "$hours"; echo "booked: $name, job $id, one GPU, $hours GPU-h (sacct replaces the estimate)"; exit 0
 fi
 
 declare -A R=()   # the run file as the controller will see it
@@ -91,7 +102,10 @@ describe() { # file -> R
       if [[ ${TRAIN[split_scheme]:-} == leave_collection_out && $k == @(er_pos|pr_pos) ]]; then fitted=$((fitted + 2)); else fitted=$((fitted + folds)); fi
     done
     fitted=$((fitted * rows / ${#v[@]} * TRAIN[ensemble_seeds]))
-    printf '%s\n' "tier=$TIER" "id=${TRAIN[experiment_id]}" "rows=$rows" "evals=$((rows * evals))" "kind=$kind" "trainings=$fitted" \
+    size=receptor; [[ ${TRAIN[target]:-} != pcr* && ${TRAIN_GRID[target]:-} != pcr* ]] || size=pcr
+    case ${TRAIN[split_scheme]:-per_run} in final) size=final ;; leave_collection_out) ;; *) size=internal ;; esac
+    [[ $TIER != gates && ${TRAIN[experiment_id]} != G03* ]] || size=gate
+    printf '%s\n' "size=$size" "tier=$TIER" "id=${TRAIN[experiment_id]}" "rows=$rows" "evals=$((rows * evals))" "kind=$kind" "trainings=$fitted" \
       "members=$((fitted * evals))" "limit_h=${JOB_TRAIN[time]%%:*}"
     case $kind in 3d|seg|2d|r3)   # everything that selects or shapes the cached crops, except the files (warm_keys)
       v="${TRAIN[image_dim]} mm=${TRAIN[crop_spacing]} phases=${TRAIN[phase_selection]} duke=${TRAIN[duke_lesion_source]:-mask}"
@@ -189,7 +203,7 @@ warm_config() { # run file -> its configuration as one warm-up task: first grid 
   printf '%s' "$file"
 }
 
-hours_of() { run_hours "${R[kind]}" "${R[trainings]}" "${R[members]}"; }
+hours_of() { run_hours "${R[kind]}" "${R[trainings]}" "${R[members]}" "${R[size]}"; }
 
 files=()
 for f in "$HERE"/G[0-9][0-9]_*.conf "$HERE"/P[0-9][0-9]_*.conf "$HERE"/S[0-9][0-9]_*.conf \
@@ -310,8 +324,8 @@ for f in "${files[@]}"; do
     reason="WAITING: missing ${R[missing]}"
     [[ ${R[missing]} != "$MEDICALNET_WEIGHTS" ]] || reason+=' (MedicalNet weights: README.md; set MEDICALNET_WEIGHTS)'
   fi
-  if [[ $TRAINED == true ]]; then t_h=0; else t_h=$(run_hours "${R[kind]}" "${R[trainings]}" 0); fi
-  v_h=$(run_hours "${R[kind]}" 0 "${R[members]}"); gpus=1
+  if [[ $TRAINED == true ]]; then t_h=0; else t_h=$(run_hours "${R[kind]}" "${R[trainings]}" 0 "${R[size]}"); fi
+  v_h=$(run_hours "${R[kind]}" 0 "${R[members]}" "${R[size]}"); gpus=1
   w_h=0 WARM= WARM_JOB= WARM_TODO=false WARM_NOTE=
   if [[ -z $reason && $gpus == 1 ]]; then
     if [[ ${R[tier]} == deferred && -z $planned ]]; then PLANNED; describe "$f"; fi
@@ -322,7 +336,7 @@ for f in "${files[@]}"; do
   [[ -z $WARM_NOTE ]] || row "NOTE: $WARM_NOTE"
   # One array task trains one row. If a row may need longer than the job limit, the same job is queued again behind it:
   # every finished ensemble member is kept, so the next job continues and a finished training returns at once.
-  links=$(awk -v h="$(calc "$(run_hours "${R[kind]}" "${R[trainings]}" 0) / ${R[rows]}")" -v l="${R[limit_h]}" 'BEGIN {n = int(1.25 * h / l); print n + 1}')
+  links=$(awk -v h="$(calc "$(run_hours "${R[kind]}" "${R[trainings]}" 0 "${R[size]}") / ${R[rows]}")" -v l="${R[limit_h]}" 'BEGIN {n = int(1.25 * h / l); print n + 1}')
   if [[ $dry == true ]]; then
     if [[ $status == true ]]; then row "not submitted (may start: $(calc "$t_h + $v_h + $w_h") GPU-h)"; continue; fi
     if [[ $WARM_TODO == true ]]; then

@@ -128,7 +128,8 @@ STAGE=train SEG_ARRAY=4 bash segment_mri_core.slurm -- --steps 200
 
 It makes the items, then trains the `final` fold for 200 steps. Look at the log, `loss.csv`, run time and memory. Wait
 until both jobs have ended before step 3. The real job trains this fold again: a fold with fewer than 6,000 steps is
-reported as a short run and never counts as done. This test is started by hand, so it is not in the GPU ledger.
+reported as a short run and never counts as done. This test is started by hand: put both jobs
+into the GPU ledger with `bash configs/pooled/submit.sh --book=<job id>:0.5:seg_test`.
 
 ### Step 3. Segmentation and gate G-S
 

@@ -128,7 +128,11 @@ provisional; dropping it needs a change of the plan text **before** the plan is 
   submitted by `pipeline.sh`. No option raises the limit;
 * a deferred run also has to leave room for every planned run that has not started and for the reserve;
 * measure first: after G01, `submit.sh` prints the measured hours of one training. Enter them once with
-  `submit.sh --set-hours-3d=<hours>`; all estimates scale with it, and deferred runs that then fit become available;
+  `submit.sh --set-hours-3d=<hours>`; all estimates scale with it, and deferred runs that then fit become available. G01
+  trains without I-SPY2, so its time is multiplied by the size of the other training folds: 1.77 for pCR runs, 1.62 for
+  receptor runs, 2.42 for the TCGA model, 1 inside one collection (from the splits and the expected cohort sizes);
+* the 70 GPU-h for segmentation and embeddings are kept until all these jobs have ended and their outputs exist; then only
+  the measured hours count;
 * one array task may need more than the 48 h job limit (O14, R3): the same training is then queued twice in a row. Finished
   ensemble members are kept, so the second job continues.
 
@@ -147,7 +151,8 @@ it on their GPUs. `submit.sh` therefore puts one job (`run_experiment.sh --prepa
   `POOLED_WARMUP=cpu ACCOUNT=<CPU grant> PARTITION=<name>`: no GPU hours; the Python module and packages on CPU nodes are
   unverified. `POOLED_WARMUP=0`: no warm-up.
 
-Jobs started outside these scripts (for example `segment_mri_core.slurm` by hand) are not in the ledger.
+GPU jobs started by hand (for example `segment_mri_core.slurm`) must be booked: `submit.sh --book=<job id>:<hours>:<name>`.
+`sacct` replaces the hours by the measured ones.
 
 Seed spread: `predictions_members.csv` of each evaluation gives the five members at no extra cost (Table S6_members).
 It varies initialisation, sampling and augmentation but not the inner split, so it does not replace O25/O26.

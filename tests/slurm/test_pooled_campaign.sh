@@ -150,10 +150,32 @@ printf 'x\ttrain\tother\t900\t1\t290\topen\t0\n' >> "$L"
 before=$(nsub); assert_contains "$(submit O07)" 'BLOCKED: GPU budget'; assert_eq "$(nsub)" "$before" 'the limit holds'
 cp "$TMP/ledger" "$L"
 assert_contains "$(submit --set-hours-3d=1.0)" 'hours of one 3D training: 1.0'
-assert_contains "$(submit --dry-run O25)" 'would submit'                                     # cheaper than estimated: it fits now
-submit --set-hours-3d=3.0 > /dev/null; assert_contains "$(submit --dry-run O07)" '2 jobs in a row'
+assert_contains "$(submit --dry-run O25)" 'DEFERRED: GPU budget'                             # 1 h in G01 is 1.8 h in a pCR fold
+submit --set-hours-3d=0.9 > /dev/null; assert_contains "$(submit --dry-run O25)" 'would submit'    # cheaper than estimated: it fits now
+submit --set-hours-3d=1.0 > /dev/null
+# G01 trains on fewer patients than the study runs: its measured time is scaled by the size of the training folds
+hours_in() { sed -n "s/^[a-z]* *$1[^ ]* .* \([0-9.]*\)\$/\1/p" <<< "$(submit --list)"; }
+assert_eq "$(hours_in G01) $(hours_in P01) $(hours_in P02) $(hours_in F01) $(hours_in O14) $(hours_in P03)" '5.1 27.2 27.9 13.9 28.8 0.9' 'measured hours per fold size'
+submit --set-hours-3d=3.0 > /dev/null; assert_contains "$(submit --dry-run O07)" '3 jobs in a row'
 expect_fail_msg 'needs hours' submit --set-hours-3d=0
 rm -- "$P/runs/pooled/hours_3d"
+assert_eq "$(hours_in G01) $(hours_in P01) $(hours_in F01)" '10.2 30.8 11.5' 'the 2 h estimate holds for every fold until G01 is measured'
+# jobs started by hand are booked, once, and count with their measured hours
+cp "$L" "$TMP/ledger"
+expect_fail_msg 'needs JOBID:HOURS:NAME' submit --book=abc:1:x
+submit --book=555:3.5:seg_test > /dev/null; assert_contains "$(budget_line "$(submit --status P01)")" 'GPU budget: 104.29 of 400'
+expect_fail_msg 'already in the ledger' submit --book=555:3.5:seg_test
+printf '555|7200|COMPLETED\n' >> "$TMP/ended"; assert_contains "$(budget_line "$(submit --status P01)")" 'GPU budget: 102.79 of 400'
+cp "$TMP/ledger" "$L"
+# the 70 h kept for segmentation and embeddings are released once these jobs have ended and their outputs exist
+for u in seg.items:1 seg.train:4 seg.eval:1 seg.predict:2 feat.mricore:2; do
+  printf 'x\tprep\t%s\t60%s\t1\t10\tCOMPLETED\t%s\n' "${u%:*}" "${u#*:}" "${u#*:}" >> "$L"; done
+assert_contains "$(budget_line "$(submit --status P01)")" 'GPU budget: 100.79 of 400'       # not yet: no COMPLETE of the masks
+touch "$SCR/pooled/segmentation/unified/COMPLETE"
+assert_contains "$(budget_line "$(submit --status P01)")" 'GPU budget: 40.79 of 400'
+printf 'x\tprep\tseg.predict\t700\t1\t7\topen\t0\n' >> "$L"
+assert_contains "$(budget_line "$(submit --status P01)")" 'GPU budget: 100.79 of 400'       # a repeated job is still running
+rm "$SCR/pooled/segmentation/unified/COMPLETE"; cp "$TMP/ledger" "$L"
 decision scratch pass pass; before=$(nsub)
 printf 'x\ttrain\tP02_R2__tn\t901\t1\t0\tCOMPLETED\t0\n' >> "$L"
 out=$(submit O14); first=$((101 + before))
@@ -204,7 +226,7 @@ finish() { mkdir -p "$C/prepared/dce4" "$C/warmup/_prepare/tr-$1"; printf '{\n  
 finish "$(warm_name)"; : > "$TMP/live"; before=$(nsub)
 out=$(submit --force G02); assert_not_contains "$out" 'warm-up'; assert_not_contains "$(args_of $((101 + before)))" '--dependency'
 submit --set-hours-3d=3.0 > /dev/null; before=$(nsub); out=$(submit P01 O07); W=$(warm_job)
-assert_eq "$W $(($(nsub) - before))" "$((101 + before)) 7" 'P01 and O07 share one new warm-up (45 h each: two jobs in a row)'
+assert_eq "$W $(($(nsub) - before))" "$((101 + before)) 9" 'P01 and O07 share one new warm-up (80 h each: three jobs in a row)'
 assert_contains "$(submit --dry-run O10)" 'would submit warm-up'; assert_contains "$(submit --dry-run S03)" 'would submit warm-up'
 finish "$(warm_name)"; rm -- "$P/runs/pooled/hours_3d"
 assert_not_contains "$(submit --dry-run O14)" 'warm-up'                                               # Duke is part of it

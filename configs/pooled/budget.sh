@@ -1,7 +1,7 @@
 # GPU budget and job ledger of the pooled study (sourced by submit.sh and pipeline.sh). The limit covers everything:
 # segmentation, embeddings, gates, trainings, evaluations and reruns. There is no switch that raises it.
 #
-# Ledger (tab separated, git-ignored below runs/): time, kind (train|validate|warm|prep), name, Slurm id, GPUs, estimated
+# Ledger (tab separated, git-ignored below runs/): time, kind (train|validate|warm|prep|oncotype|oncotype-validate|manual), name, Slurm id, GPUs, estimated
 # GPU-h, state, GPU-h so far (sacct). A job counts with its estimate, or with what it already used if that is more;
 # once Slurm says that all its tasks ended it counts with the measured hours. Without sacct the estimates stay.
 POOLED_PROJECT=${POOLED_PROJECT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)}
@@ -10,7 +10,7 @@ POOLED_HOURS_FILE=${POOLED_HOURS_FILE:-$POOLED_PROJECT/runs/pooled/hours_3d}    
 POOLED_GPU_LIMIT=400      # user, 2026-12-23
 POOLED_RERUN_RESERVE=40   # kept free for reruns: deferred runs may not use it
 POOLED_ONCOTYPE_HOURS=1.7 # the two appendix runs (configs/oncotype_two), kept free until they are submitted
-POOLED_PREP_HOURS=70      # upper estimate of segmentation + embeddings; counted even before those jobs exist
+POOLED_PREP_HOURS=70      # upper estimate of segmentation + embeddings; counted even before those jobs exist, until all have ended
 
 # Estimated hours of the GPU preparation jobs (pipeline.sh); they add up to POOLED_PREP_HOURS.
 declare -A PREP_HOURS=([items]=1 [train]=50 [eval]=5 [predict]=7 [mricore]=7)
@@ -19,6 +19,10 @@ declare -A HOURS=([3d]=2.0 [seg]=2.6 [2d]=0.5 [r3]=3.5 [mlp]=0.02 [cpu]=0.1)   #
 WARM_HOURS=1.5            # one crop warm-up (submit.sh); an estimate like the others, does not scale with the 3D time
 declare -A VALIDATE_HOURS=([3d]=0.05 [seg]=0.05 [2d]=0.02 [r3]=0.1 [mlp]=0 [cpu]=0.05)
 
+# Steps per epoch of the average training fold, relative to G01 (Duke + UCSF only, no I-SPY2): from the splits and the
+# expected cohort sizes, not measured (docs/validation, finding A4-02). Used once G01 is measured; the 2 h before that is an
+# upper estimate for every fold.
+declare -A FOLD_SIZE=([gate]=1 [pcr]=1.77 [receptor]=1.62 [final]=2.42 [internal]=1)
 hours_3d() { # measured hours of one 3D training (gate G01), else the estimate
   local v=
   [[ ! -f $POOLED_HOURS_FILE ]] || v=$(tr -d ' \r\n' < "$POOLED_HOURS_FILE")
@@ -26,9 +30,10 @@ hours_3d() { # measured hours of one 3D training (gate G01), else the estimate
 }
 calc() { awk "BEGIN {printf \"%.2f\", $1}"; }
 calc_true() { awk "BEGIN {exit !($1)}"; }
-run_hours() { # kind trainings evaluated_members -> GPU-h; every kind but cpu scales with the measured 3D time
+run_hours() { # kind trainings evaluated_members fold_size -> GPU-h; every kind but cpu scales with the measured 3D time
+  local size=1; [[ ! -f $POOLED_HOURS_FILE ]] || size=${FOLD_SIZE[${4:-pcr}]}
   [[ $1 != cpu ]] || { calc "$2 * ${HOURS[cpu]} + $3 * ${VALIDATE_HOURS[cpu]}"; return; }
-  calc "$(hours_3d) / ${HOURS[3d]} * ($2 * ${HOURS[$1]} + $3 * ${VALIDATE_HOURS[$1]})"
+  calc "$(hours_3d) * $size / ${HOURS[3d]} * ($2 * ${HOURS[$1]} + $3 * ${VALIDATE_HOURS[$1]})"
 }
 
 # ---------------------------------------------------------------- Slurm
@@ -89,9 +94,15 @@ ledger_sum() { # prep | runs -> GPU-h counted
   [[ -f $POOLED_LEDGER ]] || { echo 0.00; return; }
   awk -F'\t' -v w="$1" '($2 == "prep") == (w == "prep") && $5 > 0 {s += ($7 != "open") ? $8 : ($8 > $6 ? $8 : $6)} END {printf "%.2f", s}' "$POOLED_LEDGER"
 }
-budget_spent() { # [extra prep hours]: committed GPU-h; preparation counts with its full allowance until it exceeds it
-  local prep; prep=$(calc "$(ledger_sum prep) + ${1:-0}")
-  calc "($prep > $POOLED_PREP_HOURS ? $prep : $POOLED_PREP_HOURS) + $(ledger_sum runs)"
+prep_finished() { # every segmentation and embedding job has ended (sacct said so) and the outputs exist
+  [[ -f $POOLED_LEDGER && -f ${POOLED_SEG_ROOT:-/none}/unified/COMPLETE && -f ${POOLED_FEATURES_ROOT:-/none}/mricore/mricore_pooled.csv ]] || return 1
+  awk -F'\t' '$2 == "prep" {if ($7 == "open") open = 1; seen[$3] = 1}
+    END {exit open || !(("seg.train" in seen) && ("seg.eval" in seen) && ("seg.predict" in seen) && ("feat.mricore" in seen))}' "$POOLED_LEDGER"
+}
+budget_spent() { # [extra prep hours]: committed GPU-h; preparation counts with its full allowance until it is finished
+  local prep keep=$POOLED_PREP_HOURS; prep=$(calc "$(ledger_sum prep) + ${1:-0}")
+  ! prep_finished || keep=0
+  calc "($prep > $keep ? $prep : $keep) + $(ledger_sum runs)"
 }
 gpu_room() { # hours name -> prints why a run outside the pooled tiers does not fit; nothing when it does
   local total; total=$(calc "$(budget_spent) + $1")
