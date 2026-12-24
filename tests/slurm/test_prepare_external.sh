@@ -149,6 +149,7 @@ assert_not_contains "$(cat "$(last_py)")" 'tok-SECRET'
 DATASET=duke STAGE=convert SLURM_JOB_ID=8 bash "$JOB" > /dev/null
 call=$(last_py)
 assert_eq "$(sed -n '2,3p' "$call" | tr '\n' ' ')" 'mribreast.prepare dicom-to-nifti ' 'duke convert'
+assert_eq "$(arg_value --orientation "$call")" LPS 'Duke is converted to the axes of the other collections'
 assert_not_contains "$(cat "$call")" 'purge'                       # deleting DICOM is opt-in
 DATASET=duke STAGE=convert PURGE_DICOM=1 SLURM_JOB_ID=8 bash "$JOB" > /dev/null
 assert_contains "$(cat "$(last_py)")" '--purge_verified'

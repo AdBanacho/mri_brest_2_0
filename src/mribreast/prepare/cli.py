@@ -59,7 +59,8 @@ def _dicom_to_nifti(args: argparse.Namespace) -> int:
     from mribreast.prepare import dicom_to_nifti
 
     report = dicom_to_nifti.convert_tree(args.download_root, args.image_root, backend=args.backend,
-                                         overwrite=args.overwrite, purge_verified=args.purge_verified)
+                                         overwrite=args.overwrite, purge_verified=args.purge_verified,
+                                         orientation=args.orientation)
     out = Path(args.image_root) / dicom_to_nifti.SIDE_CAR_DIR / "conversion_report.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     frame = pd.DataFrame(report)
@@ -229,6 +230,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--image_root", required=True, help="output directory (pipeline image_root)")
     p.add_argument("--backend", choices=("nibabel", "sitk"), default="nibabel")
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--orientation", choices=("LPS",), default=None,
+                   help="flip axial series to these axis codes (pooled Duke); default: the axes of the DICOM images")
     p.add_argument("--purge_verified", action="store_true",
                    help="delete the DICOM of a series once its NIfTI was read back and equals it; merge the report")
     p.set_defaults(func=_dicom_to_nifti)

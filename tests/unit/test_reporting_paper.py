@@ -405,6 +405,8 @@ def test_fig2_reads_workbook_boxes_like_the_pipeline():
     fig2 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fig2)
     # workbook order: Start/End Row, Start/End Column, Start/End Slice -> (C0, C1, R0, R1, S0, S1), 0-based inclusive
-    assert fig2.workbook_to_array_box((10, 20, 30, 40, 5, 8), 60, False) == (29, 39, 9, 19, 4, 7)
+    assert fig2.workbook_to_array_box((10, 20, 30, 40, 5, 8), (100, 90, 60), False) == (29, 39, 9, 19, 4, 7)
+    # an image converted to LPS: columns and rows count from the other side
+    assert fig2.workbook_to_array_box((10, 20, 30, 40, 5, 8), (100, 90, 60), False, (0, 1)) == (60, 70, 70, 80, 4, 7)
     # series whose file 1 is the highest slice: files 5..8 of 60 sit at array slices 52..55
-    assert fig2.workbook_to_array_box((10, 20, 30, 40, 5, 8), 60, True) == (29, 39, 9, 19, 52, 55)
+    assert fig2.workbook_to_array_box((10, 20, 30, 40, 5, 8), (100, 90, 60), True) == (29, 39, 9, 19, 52, 55)

@@ -11,7 +11,7 @@ Legacy references point to `C:\code\mri_brest` (`mriBreastDuke/...`).
 | --- | --- |
 | Series file | `<image_root>/<SeriesInstanceUID>.nii.gz`, else `.nii`. UIDs may contain only `[A-Za-z0-9._-]`; anything else is an invalid UID (`ValueError`), a missing file is `SeriesNotFoundError`. |
 | Phase order | Order of `series_uids` in the cohort (`|`-joined or tuple); phase 0 = pre-contrast. |
-| Axis order | nibabel voxel axes `(i, j, k)` with **no reorientation** (legacy MONAI `LoadImaged` + nibabel reader, `as_closest_canonical=False`). For Duke volumes written by SimpleITK this is `(column, row, slice)`. |
+| Axis order | nibabel voxel axes `(i, j, k)` with **no reorientation** (legacy MONAI `LoadImaged` + nibabel reader, `as_closest_canonical=False`). For Duke volumes written by SimpleITK (v1) this is `(column, row, slice)`. The Duke stage of `prepare_external.slurm` flips them to LPS while converting (`dicom-to-nifti --orientation LPS`; in the 1,458 series of v1, 1,016 are RAS and 442 LPS). The sidecar lists the reversed axes (`flipped_axes`), and the annotation boxes are mirrored with them. |
 | Affine, units | 4x4 voxel→world (nibabel RAS+, millimetres). Spacing = column norms of the affine; orientation = `nib.aff2axcodes` (stored in `Geometry`). |
 | Resize | `torch.nn.functional.interpolate`, trilinear/bilinear, `align_corners=False` (identical to MONAI `ResizeD`, verified numerically). Masks: `nearest-exact`. |
 | Affine after resize | `A_out = A_in @ [diag(in/out), 0.5*(in/out - 1)]` (= MONAI MetaTensor affine). **Legacy wrote the stale pre-resize affine** into cached files (`img_meta_dict`); we store the correct one. |

@@ -1085,8 +1085,12 @@ def summarize_box_check(frame: pd.DataFrame) -> dict[str, Any]:
 def reference_grids(info: pd.DataFrame, image_root: str | os.PathLike
                     ) -> tuple[dict[str, tuple[Any, tuple[int, ...]]], dict[str, bool | None]]:
     """Header geometry of our converted Duke NIfTI (``<image_root>/<tcia_series_uid>.nii.gz``; header only,
-    no voxel data) and the reversed-series flag from the converter sidecar (``_conversion/<uid>.json``)."""
+    no voxel data) and the reversed-series flag from the converter sidecar (``_conversion/<uid>.json``).
+
+    The boxes count DICOM rows and columns, so rows and columns the converter reversed are turned back in the grid."""
     import nibabel as nib
+
+    from mribreast.imaging.annotations import series_flipped_axes
 
     grids: dict[str, tuple[Any, tuple[int, ...]]] = {}
     reversed_flags: dict[str, bool | None] = {}
@@ -1096,7 +1100,12 @@ def reference_grids(info: pd.DataFrame, image_root: str | os.PathLike
         path = root / f"{uid}.nii.gz"
         if uid and path.is_file():
             header = nib.load(str(path))
-            grids[row["patient_id"]] = (np.asarray(header.affine), tuple(int(v) for v in header.shape[:3]))
+            affine, shape = np.array(header.affine, dtype=float), tuple(int(v) for v in header.shape[:3])
+            for axis in series_flipped_axes(root, uid):
+                if axis != 2:
+                    affine[:3, 3] += affine[:3, axis] * (shape[axis] - 1)
+                    affine[:3, axis] *= -1
+            grids[row["patient_id"]] = (affine, shape)
         sidecar = root / "_conversion" / f"{uid}.json"
         reversed_flags[row["patient_id"]] = series_reversed_from_sidecar(sidecar) if sidecar.is_file() else None
     return grids, reversed_flags

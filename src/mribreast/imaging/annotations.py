@@ -11,6 +11,8 @@ boxes' ``convention`` (``box_convention``, docs/imaging.md section 4):
   ``Start = M - B + 1, End = M - A + 1`` (TCIA wiki). The slice order comes from the converter
   sidecar ``<image_root>/_conversion/<uid>.json`` (:func:`sidecar_slice_order`). Measured on 291
   MAMA-MIA expert masks: median 3D IoU 0.86 with this rule, 28/291 series need the flip.
+  Rows and columns are those of the DICOM image; axes the converter reversed (sidecar ``flipped_axes``, Duke
+  converted to LPS) are mirrored after that.
 * ``legacy``: the reference pipeline's reading (0-based, never flipped), kept to reproduce v1 runs.
 
 Resize maps starts with ``floor(a * dst / src)`` and exclusive ends with ``ceil(b * dst / src)``.
@@ -85,8 +87,25 @@ def series_slice_order(image_root: str | os.PathLike, uid: str) -> str:
     return sidecar_slice_order(Path(image_root) / SIDECAR_DIR / f"{uid}.json")
 
 
+def series_flipped_axes(image_root: str | os.PathLike, uid: str) -> tuple[int, ...]:
+    """Array axes the converter reversed against the DICOM image (sidecar ``flipped_axes``; none when absent)."""
+    try:
+        info = json.loads((Path(image_root) / SIDECAR_DIR / f"{uid}.json").read_text(encoding="utf-8"))
+        return tuple(int(a) for a in info.get("flipped_axes") or ())
+    except (OSError, ValueError, AttributeError):
+        return ()
+
+
+def mirror_box(box: Box, shape: Sequence[int], axes: Sequence[int]) -> Box:
+    """Half-open array box after the ``axes`` of an image of ``shape`` were reversed."""
+    starts = tuple(shape[a] - box[1][a] if a in axes else box[0][a] for a in range(3))
+    ends = tuple(shape[a] - box[0][a] if a in axes else box[1][a] for a in range(3))
+    return starts, ends  # type: ignore[return-value]
+
+
 def to_array_box(box: Box, convention: str, slice_count: int, descending: bool = False) -> Box:
-    """Workbook box (as stored by :func:`boxes_from_frame`) -> half-open array indices."""
+    """Workbook box (as stored by :func:`boxes_from_frame`) -> half-open array indices on the DICOM rows and columns
+    (:func:`mirror_box` for a converted series with ``flipped_axes``)."""
     if convention == "legacy":
         return box
     if convention != "tcia":
@@ -195,6 +214,11 @@ def annotation_coverage(studies: pd.DataFrame, boxes: Mapping[str, Box], image_r
                     break
                 reference = (shape, affine)
             array_box = box
+            flips = {series_flipped_axes(image_root, uid) for uid in uids} if status == "eligible" else set()
+            if len(flips) > 1:
+                status, detail = "inconsistent_slice_order", f"axes reversed by the converter differ: {sorted(flips)}"
+            elif convention == "legacy" and status == "eligible" and reference is not None:
+                array_box = mirror_box(box, reference[0], next(iter(flips)))
             if status == "eligible" and reference is not None and convention != "legacy":
                 orders = {series_slice_order(image_root, uid) for uid in uids}
                 if "missing" in orders:
@@ -207,7 +231,9 @@ def annotation_coverage(studies: pd.DataFrame, boxes: Mapping[str, Box], image_r
                     detail = ", ".join(sorted(orders))
                 else:
                     descending = orders == {"descending"}
-                    array_box = to_array_box(box, convention, reference[0][2], descending)
+                    # the slice direction is already in ``descending``: instance numbers follow the array axis
+                    array_box = mirror_box(to_array_box(box, convention, reference[0][2], descending), reference[0],
+                                           [a for a in next(iter(flips)) if a != 2])
                     if any(a < 0 for a in array_box[0]) or any(e > n for e, n in zip(array_box[1], reference[0])):
                         status = "out_of_volume_box"
                         detail = (f"Annotation for {patient} ({convention}: {array_box}) exceeds image shape "

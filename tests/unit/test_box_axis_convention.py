@@ -51,7 +51,8 @@ class S:
         self.target_size, self.box_margin = tuple(target_size), float(box_margin)
 
 
-def _write_duke_series(directory, series_uid, study_uid, *, rows, cols, file_numbers, descending):
+def _write_duke_series(directory, series_uid, study_uid, *, rows, cols, file_numbers, descending,
+                       directions=(1, 0, 0, 0, 1, 0)):
     """Write M axial slices named like a TCIA download (``1-01.dcm`` ...).
 
     ``descending=False``: file 1 is the lowest slice (position rises with the file number).
@@ -74,7 +75,7 @@ def _write_duke_series(directory, series_uid, study_uid, *, rows, cols, file_num
         ds.Rows, ds.Columns = ROWS, COLS
         ds.PixelSpacing = [0.7, 0.7]
         ds.SliceThickness = 1.1
-        ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+        ds.ImageOrientationPatient = list(directions)
         ds.ImagePositionPatient = [-100.0, -80.0, 10.0 + 1.1 * height]
         ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
         ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 1
@@ -86,16 +87,16 @@ def _write_duke_series(directory, series_uid, study_uid, *, rows, cols, file_num
 
 
 def _crop_marker(tmp_path, *, rows, cols, files, descending, box_slices, margin=0.0, box_rows=None, box_cols=None,
-                 convention="tcia"):
+                 convention="tcia", directions=(1, 0, 0, 0, 1, 0), orientation=None):
     """Run the real chain and return (crop of the raw volume, marker voxels in the whole volume).
 
     ``rows``/``cols`` are 0-based DICOM pixel indices of the marker; the workbook gets them in ``convention``
     (1-based for tcia) unless ``box_rows``/``box_cols`` give workbook values directly."""
     series, study = generate_uid(), generate_uid()
     _write_duke_series(tmp_path / "dl" / series, series, study, rows=rows, cols=cols,
-                       file_numbers=set(range(files[0], files[1] + 1)), descending=descending)
+                       file_numbers=set(range(files[0], files[1] + 1)), descending=descending, directions=directions)
     nifti = tmp_path / "nifti"
-    assert d2n.convert_series(tmp_path / "dl" / series, series, nifti)["status"] == "converted"
+    assert d2n.convert_series(tmp_path / "dl" / series, series, nifti, orientation=orientation)["status"] == "converted"
     base = 1 if convention == "tcia" else 0
     box_rows = box_rows or (rows[0] + base, rows[1] + base)
     box_cols = box_cols or (cols[0] + base, cols[1] + base)
@@ -288,3 +289,24 @@ def test_x11_sidecar_without_instance_numbers_is_rebuilt(tmp_path):
     side.write_text(json.dumps(info))
     assert d2n.convert_series(tmp_path / "dl" / series, series, tmp_path / "nifti")["status"] == "skipped_existing"
     assert json.loads(side.read_text())["instance_numbers"] == list(range(M, 0, -1))
+
+# 87 of 120 sampled real Duke series are stored RAS (row direction -x, column direction -y), the others LPS
+RAS_DICOM = (-1, 0, 0, 0, -1, 0)
+
+
+@pytest.mark.parametrize("convention", ["tcia", "legacy"])
+@pytest.mark.parametrize("directions", [(1, 0, 0, 0, 1, 0), RAS_DICOM, (-1, 0, 0, 0, 1, 0), (1, 0, 0, 0, -1, 0)])
+@pytest.mark.parametrize("descending", [False, True])
+def test_x10_boxes_follow_the_reorientation_to_lps(tmp_path, directions, descending, convention):
+    """Off-centre lesion, every in-plane direction: the converted image is LPS and the box still holds the lesion."""
+    import nibabel as nib
+
+    if convention == "legacy" and (descending or directions[0] * directions[4] < 0):
+        pytest.skip("the legacy reading ignores the file order")
+    files = (1, 2)
+    crop, total = _crop_marker(tmp_path, rows=(1, 3), cols=(1, 2), files=files, descending=descending,
+                               box_slices=files if convention == "tcia" else (0, 1), directions=directions,
+                               orientation="LPS", convention=convention)
+    _assert_crop_is_lesion(crop, total)
+    image = nib.load(str(next((tmp_path / "nifti").glob("*.nii.gz"))))
+    assert "".join(nib.aff2axcodes(image.affine)) == "LPS"

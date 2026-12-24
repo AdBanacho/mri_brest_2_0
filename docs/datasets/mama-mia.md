@@ -191,8 +191,8 @@ time. Current behaviour: `docs/data-and-tabular.md` §10, `docs/protocol.md` §1
 ### 5.1 Data layout (code: `src/mribreast/prepare/mama_mia.py`)
 
 `mama-mia-convert` writes `<out>/nifti/mamamia-<CASE>-<phase:04d>.nii.gz`. Phases are reoriented losslessly
-(permutation/flip with an updated affine, **no resampling**) to `LPS`, the codes our Duke converter gives standard
-axial DICOM. MAMA-MIA published axial cases as LAS and sagittal ones as PSR (Sci Data, "Data Records"), so without
+(permutation/flip with an updated affine, **no resampling**) to `LPS`, the codes our Duke stage converts to
+(`--orientation LPS`; without it about 70 % of the Duke series would be RAS). MAMA-MIA published axial cases as LAS and sagittal ones as PSR (Sci Data, "Data Records"), so without
 reorientation a Duke case from MAMA-MIA would be AP-flipped against our own Duke NIfTI. The tool also writes
 `masks/<CASE>.nii.gz` (uint8 on the phase-0 grid), `study_table.csv` (`patient_id, study_id, series_uids`
 pre→post `|`-joined, `collection, case_id, tcia_series_uid, n_phases, source_axcodes, axcodes, shape, spacing`)

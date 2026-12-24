@@ -82,7 +82,8 @@ row. Existing Duke-only targets keep their keys and ids.
 From the MAMA-MIA table: Duke and ISPY2 are axial, ISPY1 and NACT are sagittal; the first post-contrast phase is at
 ≈132 s (ISPY2) vs 378–584 s (ISPY1, Duke); 1.5 T and 3 T are mixed; GE dominates. Rules:
 
-1. **Reorientation** to LPS, lossless (`external-reorient`, already in the pipeline).
+1. **Reorientation** to LPS, lossless: `external-reorient` for the external collections, `dicom-to-nifti --orientation LPS` for Duke
+   (added 2026-12-24; before that Duke kept its DICOM axes).
 2. **Phase selection by acquisition time**, not by index: pre-contrast (t = 0), early post (nearest 120–180 s,
    else the first post) and late post (nearest 450–600 s, else the last). Recorded per study. The fallback is
    phases 0–2 by index. Both are pre-specified; time-based is primary.

@@ -17,6 +17,9 @@ geometry.  Here a series is written only after:
 Voxel order and affine follow SimpleITK's ``ImageSeriesReader`` + ``WriteImage``
 (the legacy converter): array axes ``(column, row, slice)`` with slices sorted
 by position along the normal, NIfTI affine = LPS->RAS of the DICOM geometry.
+``orientation="LPS"`` (Duke stage of ``prepare_external.slurm``) flips the axes to these codes: Duke scanners store
+axial images in two in-plane directions, 180 degrees apart. No voxel moves in space. The sidecar keeps the flips
+(``flipped_axes``), which the annotation boxes (DICOM rows and columns) need.
 The ``nibabel`` backend (default) needs only ``pydicom`` + ``nibabel``; the
 ``sitk`` backend uses SimpleITK for pixel reading (legacy-identical) after the
 same checks.  ``pydicom``/SimpleITK are imported lazily (``pip install .[prepare]``).
@@ -69,6 +72,7 @@ class SeriesGeometry:
     dtype: str = ""
     acquisition_time_s: float | None = None     # series start (s after midnight; phases.series_start_time)
     time_source: str = ""                       # DICOM tag it came from (pooled phase selection by time)
+    flipped_axes: list[int] = field(default_factory=list)   # array axes reversed against (column, row, slice)
 
 
 def _require_pydicom():
@@ -106,8 +110,10 @@ def _floats(value: Any, n: int, name: str, path: Path) -> np.ndarray:
 
 
 def inspect_series(series_dir: str | os.PathLike, expected_uid: str, *, expected_study_uid: str | None = None,
-                   orientation_atol: float = 1e-4, spacing_rtol: float = 1e-2, position_atol: float = 1e-2) -> SeriesGeometry:
-    """Verify UID + geometry from headers only (no pixel data) and return the sorted geometry."""
+                   orientation_atol: float = 1e-4, spacing_rtol: float = 1e-2, position_atol: float = 1e-2,
+                   orientation: str | None = None) -> SeriesGeometry:
+    """Verify UID + geometry from headers only (no pixel data) and return the sorted geometry, flipped to the axis
+    codes ``orientation`` when given (``files`` and ``instance_numbers`` then follow the flipped slice axis)."""
     series_dir = Path(series_dir)
     headers = _read_headers(series_dir)
     if not headers:
@@ -170,12 +176,38 @@ def inspect_series(series_dir: str | os.PathLike, expected_uid: str, *, expected
     instances = [getattr(headers[i][1], "InstanceNumber", None) for i in order]
     slopes = {float(getattr(ds, "RescaleSlope", 1) or 1) for _, ds in headers}
     intercepts = {float(getattr(ds, "RescaleIntercept", 0) or 0) for _, ds in headers}
-    return SeriesGeometry(
+    geometry = SeriesGeometry(
         series_uid=str(expected_uid), study_uid=study_uid, patient_id=str(getattr(first, "PatientID", "")),
         shape=(cols, rows, len(files)), spacing=(float(pixel_spacing[1]), float(pixel_spacing[0]), step),
         affine=ras.tolist(), orientation="".join(nib.aff2axcodes(ras)), files=files,
         instance_numbers=[None if v is None else int(v) for v in instances],
         rescale=slopes != {1.0} or intercepts != {0.0}, acquisition_time_s=start, time_source=time_tag)
+    return geometry if orientation is None else _flip_to(geometry, orientation)
+
+
+def _flip_to(geometry: SeriesGeometry, target: str) -> SeriesGeometry:
+    """Reverse axes until the codes are ``target``; :class:`GeometryError` when axes would have to be swapped."""
+    opposite = {"L": "R", "R": "L", "A": "P", "P": "A", "S": "I", "I": "S"}
+    codes = geometry.orientation
+    if len(target) != 3 or any(t not in (c, opposite[c]) for c, t in zip(codes, target)):
+        raise GeometryError(f"{geometry.series_uid}: orientation {codes} needs an axis swap to become {target}; "
+                            "only flips are supported (axial series)")
+    affine = np.asarray(geometry.affine)
+    geometry.flipped_axes = [a for a in range(3) if codes[a] != target[a]]
+    for a in geometry.flipped_axes:
+        affine[:3, 3] += affine[:3, a] * (geometry.shape[a] - 1)
+        affine[:3, a] *= -1
+    if 2 in geometry.flipped_axes:
+        geometry.files, geometry.instance_numbers = geometry.files[::-1], geometry.instance_numbers[::-1]
+    geometry.affine, geometry.orientation = affine.tolist(), target
+    return geometry
+
+
+def _read_volume(series_dir: Path, geometry: SeriesGeometry, backend: str) -> np.ndarray:
+    """Pixels on the axes of ``geometry``."""
+    if backend == "nibabel":          # reads the files in the (possibly reversed) order of geometry.files
+        return np.flip(_volume_nibabel(geometry), [a for a in geometry.flipped_axes if a != 2])
+    return np.flip(_volume_sitk(series_dir, geometry), geometry.flipped_axes)
 
 
 def _volume_nibabel(geometry: SeriesGeometry) -> np.ndarray:
@@ -207,7 +239,7 @@ def _volume_sitk(series_dir: Path, geometry: SeriesGeometry) -> np.ndarray:
 
 
 def _write_sidecar(sidecar: Path, geometry, backend: str, reconstructed: bool = False) -> None:
-    """``_conversion/<uid>.json``: geometry + ``files`` and ``instance_numbers`` in ascending slice position (atomic)."""
+    """``_conversion/<uid>.json``: geometry + ``files`` and ``instance_numbers`` in array slice order (atomic)."""
     sidecar.parent.mkdir(parents=True, exist_ok=True)
     info = asdict(geometry)
     info["files"] = [Path(f).name for f in info["files"]]
@@ -230,20 +262,32 @@ def _sidecar_complete(sidecar: Path) -> bool:
 
 def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root: str | os.PathLike, *,
                    expected_study_uid: str | None = None, backend: str = "nibabel", overwrite: bool = False,
-                   write_sidecar: bool = True) -> dict[str, Any]:
-    """Verify and convert one series directory. Returns a report row (status ``converted``/``skipped_existing``)."""
+                   write_sidecar: bool = True, orientation: str | None = None) -> dict[str, Any]:
+    """Verify and convert one series directory. Returns a report row (status ``converted``/``skipped_existing``).
+
+    An existing NIfTI with other axis codes than ``orientation`` is an error, not a skip: it is never overwritten
+    without ``overwrite``."""
+    import nibabel as nib
+
     if backend not in BACKENDS:
         raise ValueError(f"backend must be one of {BACKENDS}")
     series_dir, output_root = Path(series_dir), Path(output_root)
     target = output_root / f"{expected_uid}.nii.gz"
     sidecar = output_root / SIDE_CAR_DIR / f"{expected_uid}.json"
     if target.exists() and not overwrite:
+        stored = nib.load(str(target)).affine if orientation is not None or not _sidecar_complete(sidecar) else None
+        if orientation is not None and "".join(nib.aff2axcodes(stored)) != orientation:
+            raise ConversionError(f"{target} exists with axes {''.join(nib.aff2axcodes(stored))}, not {orientation}: "
+                                  "an older conversion; use another image_root or --overwrite")
         if write_sidecar and not _sidecar_complete(sidecar):
             # NIfTI from an earlier run without its sidecar (or a sidecar without the acquisition time): annotation
             # boxes need the DICOM file order (box_convention=tcia) and the pooled phase selection the series time,
             # which the headers give without reconverting the pixels.
             try:
-                geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid)
+                geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid,
+                                          orientation=orientation)
+                if not np.allclose(stored, np.asarray(geometry.affine), atol=1e-3):
+                    raise ConversionError(f"{target}: affine differs from the DICOM geometry; no sidecar written")
             except ConversionError:
                 if not sidecar.exists():
                     raise
@@ -251,12 +295,10 @@ def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root
             if geometry is not None:
                 _write_sidecar(sidecar, geometry, backend, reconstructed=True)
         return {"series_uid": expected_uid, "status": "skipped_existing", "output": str(target), "error": ""}
-    geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid)
-    volume = _volume_nibabel(geometry) if backend == "nibabel" else _volume_sitk(series_dir, geometry)
+    geometry = inspect_series(series_dir, expected_uid, expected_study_uid=expected_study_uid, orientation=orientation)
+    volume = _read_volume(series_dir, geometry, backend)
     if tuple(volume.shape) != geometry.shape:
         raise GeometryError(f"{series_dir}: pixel volume {volume.shape} != header geometry {geometry.shape}")
-    import nibabel as nib
-
     image = nib.Nifti1Image(volume, np.asarray(geometry.affine))
     image.header.set_xyzt_units("mm")
     geometry.dtype = str(volume.dtype)
@@ -277,7 +319,7 @@ def convert_series(series_dir: str | os.PathLike, expected_uid: str, output_root
 
 
 def verify_series(series_dir: str | os.PathLike, expected_uid: str, output_root: str | os.PathLike, *,
-                  backend: str = "nibabel") -> None:
+                  backend: str = "nibabel", orientation: str | None = None) -> None:
     """Read the published NIfTI back from disk and compare it with the DICOM series, voxel by voxel.
 
     Also requires the download marker (its file count = the DICOM slices read now) and a sidecar with the same slice
@@ -296,13 +338,14 @@ def verify_series(series_dir: str | os.PathLike, expected_uid: str, output_root:
         info = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise VerificationError(f"{expected_uid}: unreadable download marker or sidecar: {error}") from error
-    geometry = inspect_series(series_dir, expected_uid)
+    geometry = inspect_series(series_dir, expected_uid, orientation=orientation)
     if str(marker.get("series_uid")) != str(expected_uid) or marker.get("files") != len(geometry.files):
         raise VerificationError(f"{expected_uid}: {len(geometry.files)} DICOM slices, download marker says "
                                 f"{marker.get('files')} files of {marker.get('series_uid')}")
-    if info.get("files") != [Path(f).name for f in geometry.files] or "acquisition_time_s" not in info:
+    if info.get("files") != [Path(f).name for f in geometry.files] or "acquisition_time_s" not in info \
+            or info.get("flipped_axes", []) != geometry.flipped_axes:
         raise VerificationError(f"{expected_uid}: the sidecar does not hold the slice order of the DICOM series")
-    volume = _volume_nibabel(geometry) if backend == "nibabel" else _volume_sitk(series_dir, geometry)
+    volume = _read_volume(series_dir, geometry, backend)
     try:
         image = nib.load(str(target))
         stored = np.asanyarray(image.dataobj)            # reads the whole file, so the gzip checksum is verified too
@@ -345,7 +388,8 @@ def _remove_series(series_dir: Path, uid: str, output_root: Path) -> None:
 
 def convert_tree(download_root: str | os.PathLike, output_root: str | os.PathLike, *,
                  expected: Iterable[tuple[str, str]] | None = None, backend: str = "nibabel",
-                 overwrite: bool = False, purge_verified: bool = False) -> list[dict[str, Any]]:
+                 overwrite: bool = False, purge_verified: bool = False,
+                 orientation: str | None = None) -> list[dict[str, Any]]:
     """Convert every series directory below ``download_root``.
 
     ``expected`` yields ``(directory name, SeriesInstanceUID)``; by default the
@@ -365,10 +409,10 @@ def convert_tree(download_root: str | os.PathLike, output_root: str | os.PathLik
     for directory, uid in pairs:
         try:
             report.append(convert_series(download_root / directory, uid, output_root, backend=backend,
-                                         overwrite=overwrite))
+                                         overwrite=overwrite, orientation=orientation))
             if purge_verified:
                 try:
-                    verify_series(download_root / directory, uid, output_root, backend=backend)
+                    verify_series(download_root / directory, uid, output_root, backend=backend, orientation=orientation)
                     _remove_series(download_root / directory, uid, Path(output_root))
                 except (ConversionError, OSError) as error:
                     report[-1].update(status="verify_failed", error=f"{type(error).__name__}: {error}")

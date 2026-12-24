@@ -212,14 +212,14 @@ def synthetic_case(shape=(96, 96, 24), seed=7):
     return phases, box
 
 
-def workbook_to_array_box(row, slice_count, descending):
+def workbook_to_array_box(row, shape, descending, flipped=()):
     """Workbook numbers (SR, ER, SC, EC, SS, ES) -> 0-based inclusive array box (C0, C1, R0, R1, S0, S1), with the
     pipeline's own conversion (``box_convention=tcia``), so the figure shows the box the models were given."""
-    from mribreast.imaging.annotations import to_array_box
+    from mribreast.imaging.annotations import mirror_box, to_array_box
 
     r0, r1, c0, c1, s0, s1 = row
-    (a0, b0, z0), (a1, b1, z1) = to_array_box(((c0, r0, s0), (c1 + 1, r1 + 1, s1 + 1)), "tcia", slice_count,
-                                              descending)
+    box = to_array_box(((c0, r0, s0), (c1 + 1, r1 + 1, s1 + 1)), "tcia", shape[2], descending)
+    (a0, b0, z0), (a1, b1, z1) = mirror_box(box, shape, [a for a in flipped if a != 2])
     return a0, a1 - 1, b0, b1 - 1, z0, z1 - 1
 
 
@@ -315,7 +315,8 @@ def main(argv=None):
     ap.add_argument("--image_root", help="Duke NIfTI root with _conversion/<uid>.json sidecars (slice order)")
     ap.add_argument("--series_uid", help="series whose sidecar gives the slice order (with --image_root)")
     ap.add_argument("--slice_order", choices=("ascending", "descending"),
-                    help="slice order of the series, instead of --image_root/--series_uid")
+                    help="slice order of the series, instead of --image_root/--series_uid (only for images on "
+                         "the DICOM rows and columns, not converted to LPS)")
     ap.add_argument("--n_patients", type=int, help="analysed Duke patients, shown in panel a (from Figure 1)")
     ap.add_argument("--patient", help="patient id, e.g. Breast_MRI_123")
     ap.add_argument("--predictions", help="predictions_validation.csv of the reference evaluation (B1, alpha 0.5)")
@@ -330,16 +331,17 @@ def main(argv=None):
         if args.box:
             box = tuple(args.box)
         else:
-            order = args.slice_order
+            order, flipped = args.slice_order, ()
             if order is None:
                 if not (args.image_root and args.series_uid):
                     ap.error("--workbook_box needs --slice_order or --image_root with --series_uid")
-                from mribreast.imaging.annotations import series_slice_order
+                from mribreast.imaging.annotations import series_flipped_axes, series_slice_order
                 order = series_slice_order(args.image_root, args.series_uid)
+                flipped = series_flipped_axes(args.image_root, args.series_uid)
                 if order not in ("ascending", "descending"):
                     ap.error(f"slice order of {args.series_uid} is {order!r} (sidecar missing or unordered): "
                              "re-run the Duke conversion or pass --slice_order")
-            box = workbook_to_array_box(args.workbook_box, phases[0].shape[2], order == "descending")
+            box = workbook_to_array_box(args.workbook_box, phases[0].shape, order == "descending", flipped)
     else:
         phases, box = synthetic_case()
         synthetic = True

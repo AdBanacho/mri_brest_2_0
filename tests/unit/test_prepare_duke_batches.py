@@ -48,6 +48,16 @@ def test_verified_dicom_is_deleted_and_the_rest_is_kept(tmp_path):
     assert not d2n.is_verified(out, good)
 
 
+def test_verified_deletion_with_reorientation(tmp_path):
+    dl, out = tmp_path / "dl", tmp_path / "nifti"
+    uid = generate_uid()
+    path = _write_series(dl / uid, uid, generate_uid(), iop=(-1, 0, 0, 0, -1, 0))
+    (path / COMPLETE_MARKER).write_text(json.dumps({"series_uid": uid, "files": SLICES}))
+    assert _convert(dl, out, orientation="LPS") == {uid: "converted"}
+    assert not (dl / uid).exists() and d2n.is_verified(out, uid)
+    assert "".join(nib.aff2axcodes(nib.load(str(out / f"{uid}.nii.gz")).affine)) == "LPS"
+
+
 @pytest.mark.parametrize("damage", ["reversed", "voxel", "affine", "truncated", "sidecar"])
 def test_existing_nifti_that_differs_keeps_its_dicom(tmp_path, damage):
     dl, out = tmp_path / "dl", tmp_path / "nifti"

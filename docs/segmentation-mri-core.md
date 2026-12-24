@@ -108,7 +108,7 @@ Conclusions:
 ## 3. Findings: mri_brest_2_0
 
 * **Axes:** NIfTI is read with nibabel without reorientation. For Duke, array axes `(0, 1, 2)` = DICOM
-  `(column, row, slice)`. The Duke box is half-open `((c0, r0, s0), (c1, r1, s1))` on that grid
+  `(column, row, slice)`, reversed where the sidecar lists `flipped_axes` (LPS conversion). The Duke box is half-open `((c0, r0, s0), (c1, r1, s1))` on that grid
   (`imaging/annotations.py`). The open assumption in `docs/imaging.md` §4 (mapping never checked against
   overlays) applies here even more strongly. A wrong mapping prompts SAM at the wrong place.
 * **2D slices:** slicing along `slice_axis=2` keeps the remaining axes in increasing order, so a slice is

@@ -54,7 +54,7 @@ VENV_ROOT=${VENV_ROOT:-$SCRATCH/.venvs}
 # ML-bundle exists only for aarch64 (GH200 nodes). The x86_64 login node, where fetch/download run, gets plain Python.
 if [[ "$(uname -m)" == x86_64 ]]; then DEFAULT_MODULE=Python/3.11.5; else DEFAULT_MODULE=ML-bundle; fi
 MODULES=${MODULES-$DEFAULT_MODULE}
-REORIENT_TO=${REORIENT_TO-LPS}   # cohort stage: lossless reorientation to the Duke axis codes; empty = skip
+REORIENT_TO=${REORIENT_TO-LPS}   # common axes of all collections: cohort stage, Duke while converting; empty = skip
 BASE_PYTHON=${BASE_PYTHON:-python3}
 DOWNLOAD_TASKS=${DOWNLOAD_TASKS:-8}
 DOWNLOAD_CONCURRENT=${DOWNLOAD_CONCURRENT:-4}
@@ -222,6 +222,8 @@ convert_stage() {
     duke)
       local -a purge=()
       [[ "$PURGE_DICOM" == 0 ]] || purge=(--purge_verified)
+      # Duke has no cohort stage: its images get the common axes here, before the verified DICOM is deleted.
+      [[ -z "$REORIENT_TO" ]] || purge+=(--orientation "$REORIENT_TO")
       py mribreast.prepare dicom-to-nifti --download_root "$ROOT/download" --image_root "$ROOT/nifti" "${purge[@]}" ;;
   esac
 }

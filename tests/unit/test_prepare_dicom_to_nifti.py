@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import random
 
@@ -133,3 +134,69 @@ def test_matches_legacy_simpleitk_conversion(tmp_path):
         new = nib.load(str(tmp_path / backend / f"{series}.nii.gz"))
         assert np.array_equal(np.asarray(new.dataobj), np.asarray(legacy.dataobj)), backend
         assert np.allclose(new.affine, legacy.affine, atol=1e-4), backend
+
+
+# ------------------------------------------------------------------ orientation (Duke: LPS like the other collections)
+def _rotated_series(tmp_path, directions=(-1, 0, 0, 0, -1, 0)):
+    from tests.unit.test_box_axis_convention import _write_duke_series
+
+    series = pydicom.uid.generate_uid()
+    _write_duke_series(tmp_path / "dl" / series, series, pydicom.uid.generate_uid(), rows=(1, 3), cols=(1, 2),
+                       file_numbers={2}, descending=False, directions=directions)
+    return tmp_path / "dl" / series, series
+
+
+def test_lps_conversion_keeps_every_voxel_at_its_place(tmp_path):
+    import nibabel as nib
+
+    source, uid = _rotated_series(tmp_path)
+    d2n.convert_series(source, uid, tmp_path / "native")
+    d2n.convert_series(source, uid, tmp_path / "lps", orientation="LPS")
+    a, b = (nib.load(str(tmp_path / d / f"{uid}.nii.gz")) for d in ("native", "lps"))
+    assert ["".join(nib.aff2axcodes(i.affine)) for i in (a, b)] == ["RAS", "LPS"]
+    hit_a, hit_b = (nib.affines.apply_affine(i.affine, np.argwhere(np.asarray(i.dataobj) == 1000)) for i in (a, b))
+    assert len(hit_a) == 6
+    np.testing.assert_allclose(sorted(hit_a.round(4).tolist()), sorted(hit_b.round(4).tolist()), atol=1e-3)
+    info = json.loads((tmp_path / "lps" / d2n.SIDE_CAR_DIR / f"{uid}.json").read_text(encoding="utf-8"))
+    assert info["orientation"] == "LPS" and info["flipped_axes"] == [0, 1]
+    assert json.loads((tmp_path / "native" / d2n.SIDE_CAR_DIR / f"{uid}.json").read_text())["flipped_axes"] == []
+
+
+def test_lps_conversion_refuses_other_planes_and_older_native_files(tmp_path):
+    sagittal = generate_uid()
+    _write_series(tmp_path / "dl" / sagittal, sagittal, generate_uid(), iop=(0, 1, 0, 0, 0, -1))
+    with pytest.raises(d2n.GeometryError, match="axis swap"):
+        d2n.convert_series(tmp_path / "dl" / sagittal, sagittal, tmp_path / "sag", orientation="LPS")
+    source, uid = _rotated_series(tmp_path)
+    d2n.convert_series(source, uid, tmp_path / "out")
+    before = (tmp_path / "out" / f"{uid}.nii.gz").read_bytes()
+    with pytest.raises(d2n.ConversionError, match="RAS"):
+        d2n.convert_series(source, uid, tmp_path / "out", orientation="LPS")
+    assert (tmp_path / "out" / f"{uid}.nii.gz").read_bytes() == before             # never overwritten silently
+
+
+def test_lost_sidecar_is_not_rebuilt_with_the_wrong_flips(tmp_path):
+    source, uid = _rotated_series(tmp_path)
+    d2n.convert_series(source, uid, tmp_path / "out", orientation="LPS")
+    sidecar = tmp_path / "out" / d2n.SIDE_CAR_DIR / f"{uid}.json"
+    sidecar.unlink()
+    with pytest.raises(d2n.ConversionError):
+        d2n.convert_series(source, uid, tmp_path / "out")
+    assert not sidecar.exists()
+    d2n.convert_series(source, uid, tmp_path / "out", orientation="LPS")
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["flipped_axes"] == [0, 1]
+
+
+def test_box_check_grid_is_the_dicom_grid_after_reorientation(tmp_path):
+    import pandas as pd
+
+    from mribreast.prepare import mama_mia
+
+    source, uid = _rotated_series(tmp_path)
+    grids = []
+    for name, orientation in (("native", None), ("lps", "LPS")):
+        d2n.convert_series(source, uid, tmp_path / name, orientation=orientation)
+        info = pd.DataFrame({"dataset": ["DUKE"], "patient_id": ["DUKE_001"], mama_mia.LEGACY_UID_COLUMN: [uid]})
+        grids.append(mama_mia.reference_grids(info, tmp_path / name))
+    np.testing.assert_allclose(grids[0][0]["DUKE_001"][0], grids[1][0]["DUKE_001"][0], atol=1e-3)
+    assert grids[0][1] == grids[1][1] == {"DUKE_001": False}
