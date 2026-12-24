@@ -38,7 +38,7 @@
 #
 # Settings (environment): EXTERNAL_ROOT (default <base.conf SCRATCH>/external)  STATE_DIR (<SCRATCH>/pipeline)
 #   COMPUTE_INTERNET=0|1 (default 0: downloads run on the login node; 1: as Slurm jobs, compute-node HTTPS unverified)
-#   ACCOUNT PARTITION (CPU jobs of prepare_external.slurm; empty = Slurm default; GPU jobs use base.conf)
+#   ACCOUNT PARTITION (CPU jobs: a CPU grant, on Helios *-cpu; without one nothing that needs a CPU job is downloaded)
 #   SUBSET=pilot|full (I-SPY2)  SYNAPSE (MAMA-MIA token: interactive shell only; never reaches a job or a command line)
 #   MRI_FOUNDATION_REPO (default <project>/../mri_foundation)  CAMPAIGN_RUNS="B01 A01" (campaign run-file filter)
 #   TARGETS_RUNS="T01 T02" (targets run-file filter)  FULL_COHORT_IMAGES=0|1 (targets image runs, default 0)
@@ -397,7 +397,10 @@ link_input() { # source dest: create dest -> source unless dest exists
 stage_fetch() {
   header "fetch: non-image files (external-fetch, login node with internet)"
   local ds
-  for ds in duke "${EXT[@]+"${EXT[@]}"}"; do
+  local -a sets=(duke ${EXT[@]+"${EXT[@]}"})
+  # paper A's treatment-arm table reads the I-SPY2 clinical workbook (tables only, about 45 MB; no images)
+  ! selected pooled_data || [[ " ${sets[*]} " == *' ispy2 '* ]] || sets+=(ispy2)
+  for ds in "${sets[@]}"; do
     if fetch_complete "$ds" && [[ $FORCE == false ]]; then say "$ds: done ($EXTERNAL_ROOT/$ds/meta/FETCHED.csv)"; continue; fi
     if [[ "$ds" == mama_mia ]]; then with_token act env DATASET=mama_mia EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" fetch
     else act env DATASET="$ds" EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" fetch; fi
@@ -408,12 +411,19 @@ stage_fetch() {
   done
 }
 
+cpu_account() { # what -> status 1 (submit) when its CPU jobs have no CPU grant; asked before any download
+  [[ -z "${ACCOUNT:-}" || "$ACCOUNT" == *-gpu-* ]] || return 0
+  say "BLOCKED: $1 needs a CPU grant in ACCOUNT (now '${ACCOUNT:-}'): the CPU partition does not accept the GPU account"
+  is_dry || { say 'nothing downloaded or started'; return 1; }
+}
+
 stage_duke() {
   header "duke: Duke images (select -> check -> download -> convert; restores _conversion sidecars)"
   local report=$C_IMAGE_ROOT/_conversion/conversion_report.csv id advice
   if [[ -f "$report" && $FORCE == false ]]; then say "done: $report"; return 0; fi
   id=$(queued duke.convert)
   if [[ -n "$id" ]]; then say "queued: convert job $id"; DEP_DUKE=afterany:$id; return 0; fi
+  cpu_account 'the Duke conversion' || return 0
   if [[ -e "$C_IMAGE_ROOT" || -L "$C_IMAGE_ROOT" ]]; then
     [[ -L "$C_IMAGE_ROOT" && "$(realpath -m -- "$C_IMAGE_ROOT")" == "$(realpath -m -- "$DUKE_NIFTI")" ]] || {
       if [[ -L "$C_IMAGE_ROOT" ]]; then advice="It is a link to $(readlink -- "$C_IMAGE_ROOT"). Remove only the link, never its target:
@@ -572,6 +582,7 @@ stage_external() {
   for ds in "${EXT[@]}"; do
     if [[ -f "$EXTERNAL_ROOT/$ds/cohort.csv" && $FORCE == false ]]; then say "$ds: done ($EXTERNAL_ROOT/$ds/cohort.csv)"; continue; fi
     id=$(queued "ext.$ds.cohort"); if [[ -n "$id" ]]; then say "$ds: queued: cohort job $id"; EXT_COHORT[$ds]=$id; continue; fi
+    cpu_account "$ds: conversion and cohort table" || continue
     from=select
     if login_downloads "$ds"; then
       for s in select check download; do
@@ -708,6 +719,7 @@ stage_pooled_data() {
     else say "$MAMA_ROOT/converted/cohort.csv is missing (records of an older version): the records job runs again"; fi
   fi
   id=$(queued pooled.phases); if [[ -n "$id" ]]; then say "queued: phase-records job $id"; P_DEP=afterok:$id; return 0; fi
+  cpu_account 'the conversion of the images and the phase records' || return 0
   if [[ "$(json_value "$POOLED_ROOT/completeness/images.json" source_tcga_breast)" == incomplete ]]; then
     say "NOTE: the last check missed TCGA studies ($POOLED_ROOT/completeness/images_missing.csv): first run --only external --datasets duke,tcga_breast --force"
   fi
@@ -876,7 +888,7 @@ stage_pooled_features() {
       feat_job mricore ''
     fi
   fi
-  if [[ $todo_r == true ]]; then
+  if [[ $todo_r == true ]] && cpu_account 'radiomics'; then
     if [[ -n "$merge_dep" ]]; then feat_job merge "$merge_dep"; else feat_job radiomics ''; fi
   fi
 }

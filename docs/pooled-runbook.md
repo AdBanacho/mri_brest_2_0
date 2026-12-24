@@ -81,11 +81,16 @@ Write the result (date, free space) into `docs/acceptance.md`. All sizes are est
 ### Step 1. Data
 
 ```bash
+export ACCOUNT=<CPU grant, ends in -cpu> PARTITION=<CPU partition>
 P=env,fetch,external,pooled_data
 bash pipeline.sh plan   --only $P --datasets duke,tcga_breast
 bash pipeline.sh submit --only $P --datasets duke,tcga_breast
 bash pipeline.sh status
 ```
+
+Conversion, phase records and radiomics are CPU jobs. Without a CPU grant in `ACCOUNT` the stages say `BLOCKED` and download
+nothing. `fetch` also gets the I-SPY2 tables (about 45 MB, no images); step 10 reads the clinical workbook
+`$S/external/ispy2/meta/ISPY2-Imaging-Cohort-1-Clinical-Data.xlsx`.
 
 `--datasets` selects the cohorts of the older external check. MAMA-MIA for the pooled study is fetched by `pooled_data`,
 so it does not belong in that list. Downloads run on the login node and can take many hours; `submit` resumes them.
@@ -262,7 +267,7 @@ ls -d $S/.venvs/aarch64/runtime-*/        # built by the training jobs; use the 
 PY=<that directory>/bin/python
 $PY -m mribreast paper --study pcr --journal radiology-ai --validation_root runs/pooled/validation \
   --checkpoint_root $S/pooled_v1/checkpoints --segmentation_dir $S/pooled/segmentation/evaluation \
-  --ispy2_clinical_file <ISPY2-Imaging-Cohort-1-Clinical-Data.xlsx> --out runs/pooled/paper_a --render_images
+  --ispy2_clinical_file $S/external/ispy2/meta/ISPY2-Imaging-Cohort-1-Clinical-Data.xlsx --out runs/pooled/paper_a --render_images
 $PY -m mribreast paper --study receptor --journal eur-radiol --validation_root runs/pooled/validation \
   --checkpoint_root $S/pooled_v1/checkpoints --segmentation_dir $S/pooled/segmentation/evaluation \
   --oncotype_root runs/campaign_v2/validation --out runs/pooled/paper_b --render_images

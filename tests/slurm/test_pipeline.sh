@@ -73,6 +73,21 @@ expect_fail_msg 'was decided against' bash "$P/configs/campaign/submit.sh" A01
 expect_fail_msg 'was decided against' bash "$P/configs/targets/submit.sh" T01
 assert_eq "$(nsub)" 0 'the Oncotype campaigns start nothing without ONCOTYPE_V2=1'
 export ONCOTYPE_V2=1     # the wiring of the full campaigns is still tested
+
+# CPU jobs need a CPU grant: said before any download, not by sbatch after it
+for acc in '' plgx-gpu-gh200; do
+  out=$(ACCOUNT=$acc SYNAPSE=tok-SECRET bash "$PIPE" submit --only duke,external,pooled_data --datasets duke,tcga_breast)
+  assert_eq "$(grep -c 'BLOCKED: .*needs a CPU grant in ACCOUNT' <<< "$out")" 3 "duke, external and pooled data wait for a CPU grant ('$acc')"
+  assert_eq "$(nsub) $(py_steps | wc -l | tr -d ' ')" '0 0' 'nothing downloaded or submitted without a CPU grant'
+done
+out=$(bash "$PIPE" plan --only duke); assert_contains "$out" 'needs a CPU grant in ACCOUNT'; assert_contains "$out" 'STAGE=download'
+export ACCOUNT=plgx-cpu
+assert_not_contains "$(bash "$PIPE" plan --only duke)" 'needs a CPU grant'
+out=$(bash "$PIPE" plan --only fetch,external,pooled_data --datasets duke,tcga_breast)
+assert_contains "$out" 'DATASET=ispy2'                                        # clinical table of paper A
+assert_not_contains "$out" 'DATASET=ispy2 STAGE='                             # tables only, no images
+assert_not_contains "$(bash "$PIPE" plan --only fetch --datasets duke,tcga_breast)" 'DATASET=ispy2'
+pass 'CPU jobs: a CPU grant is asked for before any download; pooled data fetches the I-SPY2 clinical table'
 out=$(bash "$PIPE" plan --only "$ALL")
 assert_not_contains "$out" 'left out (on request only'
 assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features pooled extcheck ' 'stage order'
