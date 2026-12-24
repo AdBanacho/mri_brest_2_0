@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake scancel: records the ids in $FAKE_CANCELLED and takes them out of the fake queue; never reaches real Slurm.
+set -euo pipefail
+for id in "$@"; do echo "$id" >> "$FAKE_CANCELLED"; sed -i "/^$id\$/d" "$FAKE_SQUEUE_ACTIVE"; done

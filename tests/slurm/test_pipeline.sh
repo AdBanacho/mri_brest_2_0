@@ -12,7 +12,7 @@
 # by a temporary directory, so the real campaign configs, submit.sh, prepare_external.slurm, segment_mri_core.slurm
 # and the controller run unmodified and nothing is written outside $TMP.
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
-for f in sbatch squeue sacct; do cp "$SLURM_TEST_DIR/fakes_prepare/$f" "$TMP/bin/$f"; done
+for f in sbatch squeue sacct scancel; do cp "$SLURM_TEST_DIR/fakes_prepare/$f" "$TMP/bin/$f"; done
 chmod +x "$TMP/bin/"*
 
 HELIOS_SCRATCH=/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0
@@ -37,7 +37,7 @@ export BASE_PYTHON="$TMP/bin/bootstrap-python" MODULES=stub-module MRI_FOUNDATIO
 export PYTHON_BIN="$TMP/bin/bootstrap-python" MODULE_NAME=stub-module   # prepare_mama_mia.slurm (login-node fetch)
 export CAMPAIGN_RUNS='A03 B01 C02'   # one run per dependency kind: embeddings, plain, segmentation masks
 export TARGETS_RUNS='T01 T03'           # one tabular run + the image run (skipped: FULL_COHORT_IMAGES unset)
-export FAKE_SQUEUE_ACTIVE=$TMP/active FAKE_SACCT_STATES=$TMP/sacct
+export FAKE_SQUEUE_ACTIVE=$TMP/active FAKE_SACCT_STATES=$TMP/sacct FAKE_SQUEUE_NEVER=$TMP/never FAKE_CANCELLED=$TMP/cancelled
 unset SYNAPSE COMPUTE_INTERNET EXTERNAL_ROOT STATE_DIR ACCOUNT PARTITION SUBSET DATASET STAGE FROM_STAGE TMUX STY \
   FULL_COHORT_IMAGES POOLED_ROOT MAMA_ROOT POOLED_DUKE_FULL SELECTION AFTER \
   POOLED_FEATURES_ROOT RADIOMICS_SHARDS PHASE_RULE POOLED_TIERS POOLED_RUNS POOLED_FINAL MEDICALNET_WEIGHTS \
@@ -403,6 +403,38 @@ cut -f3 "$JOBS" > "$FAKE_SQUEUE_ACTIVE"; before=$(nsub)
 out=$(bash "$PIPE" submit --only pooled_seg)
 assert_contains "$out" "queued: prediction job $spred"
 assert_eq "$(nsub)" "$before" 'queued pooled_seg jobs are reused'
+
+# One fold failed: evaluation and prediction wait for a job that can never succeed. Slurm keeps them in the queue.
+printf '%s\n' "$seval" "$spred" | tee "$FAKE_SQUEUE_NEVER" > "$FAKE_SQUEUE_ACTIVE"; printf '%s\n' "$strain TIMEOUT" "$seval PENDING" "$spred PENDING" > "$FAKE_SACCT_STATES"
+: > "$FAKE_CANCELLED"
+out=$(bash "$PIPE" plan --only pooled_seg 2>&1)
+assert_contains "$out" "job $spred (pooled.seg.predict) can never start"
+assert_eq "$(nsub)$(cat "$FAKE_CANCELLED")" "$before" 'plan neither submits nor cancels'
+assert_contains "$(bash "$PIPE" status)" "job $spred PENDING, can never start"
+out=$(bash "$PIPE" submit --only pooled_seg 2>&1)
+assert_contains "$out" "job $spred (pooled.seg.predict) can never start"
+assert_not_contains "$out" 'queued: prediction job'
+assert_eq "$(sort "$FAKE_CANCELLED" | tr '\n' ' ')" "$(printf '%s\n' "$seval" "$spred" | sort | tr '\n' ' ')" 'only the two dead jobs are cancelled'
+[[ $(nsub) -gt $before ]] || die 'the folds are not trained again'
+[[ $(job_of pooled.seg.predict) != "$spred" ]] || die 'the prediction is not submitted again'
+: > "$FAKE_SQUEUE_NEVER"; : > "$FAKE_SACCT_STATES"
+pass 'jobs behind a failed fold are named, cancelled and submitted again'
+
+# Two submits at the same time: the second one stops, whoever holds the lock.
+LOCK=$P/runs/pooled/submit.lock; before=$(nsub)
+[[ ! -e "$LOCK" ]] || die 'the lock stays after a submit'
+mkdir -p "$LOCK"; printf '%s %s\n' "$(hostname)" "$$" > "$LOCK/owner"
+expect_fail_msg 'another submit is running' bash "$PIPE" submit --only pooled_seg
+expect_fail_msg 'another submit is running' bash "$P/configs/pooled/submit.sh" G01
+printf 'otherhost 1\n' > "$LOCK/owner"
+expect_fail_msg 'otherhost' bash "$PIPE" submit --only pooled_seg
+assert_eq "$(nsub)" "$before" 'nothing is submitted behind a lock'
+bash "$PIPE" plan --only pooled_seg > /dev/null 2>&1 || die 'plan needs no lock'
+sleep 0 & dead=$!; wait "$dead"; printf '%s %s\n' "$(hostname)" "$dead" > "$LOCK/owner"
+cut -f3 "$JOBS" > "$FAKE_SQUEUE_ACTIVE"
+bash "$PIPE" submit --only pooled_seg > /dev/null 2>&1 || die 'the lock of a killed submit is not taken over'
+[[ ! -e "$LOCK" ]] || die 'the lock stays after a submit'
+pass 'one submit at a time; the lock of a killed one is taken over'
 : > "$FAKE_SQUEUE_ACTIVE"
 mkdir -p "$SEGR/items" "$SEGR/evaluation"; touch "$SEGR/items/COMPLETE"; printf 'patient_id\nA\nB\n' > "$SEGR/items/items.csv"
 for f in loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final; do

@@ -41,6 +41,27 @@ job_states() { # comma list from sacct, or nothing
   sacct -n -X -P -j "$1" -o State 2> /dev/null | awk '{print $1}' | sort -u | paste -sd, -
 }
 
+# ---------------------------------------------------------------- one submit at a time
+submit_lock() { # taken by pipeline.sh submit and submit.sh, released at exit; a second submit stops instead of waiting
+  local lock owner host pid
+  lock=$(dirname -- "$POOLED_LEDGER")/submit.lock host=$(hostname)
+  [[ ${POOLED_LOCK_HELD:-} != "$lock" ]] || return 0          # pipeline.sh holds it and calls submit.sh
+  mkdir -p -- "$(dirname -- "$lock")"
+  if ! mkdir -- "$lock" 2> /dev/null; then                     # mkdir is atomic on NFS too, also between login nodes
+    owner=$(cat -- "$lock/owner" 2> /dev/null || true); pid=${owner##* }
+    if [[ ${owner% *} == "$host" && $pid =~ ^[0-9]+$ ]] && ! kill -0 "$pid" 2> /dev/null &&
+       mv -- "$lock" "$lock.stale.$$" 2> /dev/null; then       # its process is gone: only one submit wins this mv
+      rm -rf -- "$lock.stale.$$"; mkdir -- "$lock" 2> /dev/null || { echo "another submit is running (lock $lock)" >&2; exit 1; }
+    else
+      echo "another submit is running: host and process ${owner:-unknown} (lock $lock). Nothing was started." >&2
+      echo "If that process no longer exists on that host: rm -r '$lock'" >&2; exit 1
+    fi
+  fi
+  printf '%s %s\n' "$host" "$$" > "$lock/owner"
+  export POOLED_LOCK_HELD=$lock
+  trap 'rm -rf -- "$POOLED_LOCK_HELD"' EXIT
+}
+
 # ---------------------------------------------------------------- ledger
 ledger_add() { # kind name job gpus hours
   mkdir -p -- "$(dirname -- "$POOLED_LEDGER")"

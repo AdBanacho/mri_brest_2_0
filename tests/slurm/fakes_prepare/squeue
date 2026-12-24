@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Fake squeue for pipeline.sh: `squeue -h -j <id> -o %T` prints PENDING for ids listed (one per line) in
-# $FAKE_SQUEUE_ACTIVE and fails like Slurm ("Invalid job id specified") for any other id.
+# $FAKE_SQUEUE_ACTIVE and fails like Slurm ("Invalid job id specified") for any other id. `-o %r` prints the reason:
+# DependencyNeverSatisfied for ids listed in $FAKE_SQUEUE_NEVER, else Dependency.
 set -euo pipefail
-id=
-while (($#)); do case "$1" in -j) id=$2; shift 2;; *) shift;; esac; done
-if [[ -n "$id" && -f "${FAKE_SQUEUE_ACTIVE:-}" ]] && grep -qx -- "$id" "$FAKE_SQUEUE_ACTIVE"; then echo PENDING; exit 0; fi
+id= f=%T
+while (($#)); do case "$1" in -j) id=$2; shift 2;; -o) f=$2; shift 2;; *) shift;; esac; done
+if [[ -n "$id" && -f "${FAKE_SQUEUE_ACTIVE:-}" ]] && grep -qx -- "$id" "$FAKE_SQUEUE_ACTIVE"; then
+  if [[ "$f" != %r ]]; then echo PENDING
+  elif [[ -f "${FAKE_SQUEUE_NEVER:-}" ]] && grep -qx -- "$id" "$FAKE_SQUEUE_NEVER"; then echo DependencyNeverSatisfied
+  else echo Dependency; fi
+  exit 0
+fi
 echo 'slurm_load_jobs error: Invalid job id specified' >&2
 exit 1

@@ -275,6 +275,10 @@ any pre-specified test is pending. Never share `private/`. Details: `docs/articl
 
 * Logs: `$S/pooled_v1/slurm/` (study runs), `$S/slurm/` (data and features), `$S/pooled/segmentation/pooled_seg_*`.
 * Fix the cause and run `submit` again. Finished folds and finished seeds are kept.
+* Only one `submit` runs at a time (`runs/pooled/submit.lock`). A second one stops and names the host and process of the
+  first. The lock of a killed `submit` is taken over on the same login node; on another one, remove it as the message says.
+* A segmentation, feature or preparation job behind a failed one never starts. `submit` names it, cancels it and submits
+  the step again; `status` shows it as `can never start`.
 * If a training failed, its validation job can wait for ever (`DependencyNeverSatisfied`). `submit` says so, cancels that one
   job and submits the run again. If only the evaluation failed, only the evaluation is repeated.
 * `CHANGED INPUTS`: a finished training read another version of a file (cohort, phase records, masks or features) than the

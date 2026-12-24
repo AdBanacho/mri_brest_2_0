@@ -190,7 +190,7 @@ read -r -a POOLED_FILTERS <<< "${POOLED_RUNS:-}"
 SEG_FOLDS=(loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final)   # segment_mri_core.slurm SEG_ARRAY 0-4, in this order
 SEG_MIN_STEPS=${SEG_MIN_STEPS:-6000}   # steps of a real segmentation fold (prepare/segmentation/train.py default)
 if [[ -f "$POOLED_DIR/budget.sh" ]]; then source "$POOLED_DIR/budget.sh"
-else prep_budget_open() { :; }; ledger_add() { :; }; declare -A PREP_HOURS=(); fi
+else prep_budget_open() { :; }; ledger_add() { :; }; submit_lock() { :; }; job_never() { false; }; declare -A PREP_HOURS=(); fi
 DUKE_DIGEST_NAME=$(basename -- "${CV[3]}")
 MRI_FOUNDATION_REPO=$(realpath -m -- "${MRI_FOUNDATION_REPO:-$ROOT/../mri_foundation}")
 DUKE_NIFTI=$EXTERNAL_ROOT/duke/nifti
@@ -257,8 +257,15 @@ job_active() { # id still known to squeue (pending/running)?
   grep -Eq 'PENDING|RUNNING|CONFIGURING|COMPLETING|SUSPENDED|REQUEUE|RESIZING' <<< "$out"   # -j also lists recently ended jobs
 }
 queued() { # unit -> id when its recorded job is still queued/running
-  local id; id=$(last_job "$1")
-  if job_active "$id"; then printf '%s' "$id"; fi
+  # Slurm keeps a job in the queue when a job it waits for (afterok) failed. Such a job is named and, in a real submit,
+  # cancelled (it is this pipeline's own, from jobs.tsv); it does not count as queued, so the stage submits it again.
+  local id note=; id=$(last_job "$1")
+  job_active "$id" || return 0
+  if ! job_never "$id"; then printf '%s' "$id"; return 0; fi
+  if is_dry; then note='submit cancels it and starts the step again'
+  elif [[ "$(squeue -h -j "$id" -o %T 2>/dev/null | sort -u)" == PENDING ]] && scancel "$id" 2>/dev/null; then note='cancelled; the step starts again'
+  else note="cancel it: scancel $id"; fi
+  say "NOTE: job $id ($1) can never start: a job it waits for failed ($note)" >&2
 }
 job_state() { # id -> comma list of Slurm states (sacct, else squeue), or 'unknown'
   local id=$1 s=
@@ -269,6 +276,7 @@ job_state() { # id -> comma list of Slurm states (sacct, else squeue), or 'unkno
   if [[ -z "$s" ]] && command -v squeue >/dev/null 2>&1; then
     s=$(squeue -h -j "$id" -o %T 2>/dev/null | sort -u | paste -sd, -)
   fi
+  if [[ "$s" == *PENDING* ]] && job_never "$id"; then s="$s, can never start: a job it waits for failed"; fi
   printf '%s' "${s:-unknown}"
 }
 placeholder() { if is_dry; then printf '@%s' "${1//[^A-Za-z0-9_.-]/_}"; fi; }   # dry-run stand-in for a job id
@@ -1109,6 +1117,7 @@ if ! is_dry && [[ -z "${TMUX:-}${STY:-}" ]]; then
     fi
   done
 fi
+is_dry || submit_lock   # the job record and the GPU ledger allow one submit at a time (configs/pooled/budget.sh)
 adopt_queued
 if selected warmup || selected extcheck; then init_gen_dir; fi
 for s in "${STAGES[@]}"; do if selected "$s"; then "stage_$s"; fi; done

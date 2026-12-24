@@ -219,6 +219,7 @@ if [[ $list == true ]]; then
 fi
 
 set +u; source "$HERE/base.conf" >/dev/null; set -u    # guard functions and the paths they need
+[[ $dry == true ]] || submit_lock
 complete() { describe "$HERE/$1.conf"; evaluated; ((FRESH >= R[evals])); }
 decide() { # write the gate decision once the gate runs it needs are evaluated
   local gates
