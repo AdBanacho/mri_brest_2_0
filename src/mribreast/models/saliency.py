@@ -61,6 +61,14 @@ def _members(predictor: Any) -> list[Any]:
     return list(getattr(predictor, "members", [predictor]))
 
 
+def to_best_device(predictor: Any) -> Any:
+    """Move every member's network to the GPU when there is one (checkpoints are loaded on the CPU)."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    for member in _members(predictor):
+        member.network.to(device)
+    return predictor
+
+
 def _items(member: Any, frame: pd.DataFrame) -> list[tuple[int, Any]]:
     source = getattr(member.owner, "source", None)
     if source is None or not hasattr(member.network, "backbone"):
@@ -116,4 +124,4 @@ def penultimate_features(predictor: Any, frame: pd.DataFrame,
     return pd.concat([out, pd.DataFrame(values, columns=[f"r2_{k:04d}" for k in range(values.shape[1])])], axis=1)
 
 
-__all__ = ["CaseImage", "case_images", "class_evidence", "grad_cam", "penultimate_features"]
+__all__ = ["CaseImage", "case_images", "class_evidence", "grad_cam", "penultimate_features", "to_best_device"]

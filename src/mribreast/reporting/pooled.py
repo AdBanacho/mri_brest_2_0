@@ -579,7 +579,7 @@ class Paper:
             return
         try:
             images = self._case_images(cell, picks)
-        except (Missing, OSError, ValueError, TypeError, KeyError) as error:
+        except (Missing, OSError, ValueError, TypeError, KeyError, RuntimeError) as error:   # RuntimeError: out of memory
             slot.lack(f"images not rendered: {type(error).__name__}: {error}")
             return
         if self.study == "pcr":
@@ -603,6 +603,7 @@ class Paper:
     def _predictor(self, cell: Cell) -> tuple[Any, pd.DataFrame]:
         """Image predictor of the fold that held ``cell`` out, and the cohort rows it can read."""
         from mribreast import cli
+        from mribreast.models.saliency import to_best_device
 
         folds = cell.frame["fold"].unique()
         if len(folds) != 1:
@@ -614,7 +615,7 @@ class Paper:
         cohort = cli.build_cohort(config)
         trainer = cli.build_trainers({**config, "branches": ["image"]}, cohort)["image"]
         fold = int(folds[0])
-        return trainer.load(self.train_dir(cell) / f"fold_{fold}" / "image", fold), cohort.frame
+        return to_best_device(trainer.load(self.train_dir(cell) / f"fold_{fold}" / "image", fold)), cohort.frame
 
     def _case_images(self, cell: Cell, picks: pd.DataFrame) -> dict[str, Any]:
         from mribreast.models.saliency import case_images
@@ -879,7 +880,7 @@ class Paper:
                     features = penultimate_features(predictor, cohort)
                     probe(f"Image model held out on {GROUP_NAMES[g]} (R2, seed 1)", features,
                           [c for c in features if c.startswith("r2_")], cell.source)
-                except (Missing, OSError, ValueError, TypeError, KeyError) as error:
+                except (Missing, OSError, ValueError, TypeError, KeyError, RuntimeError) as error:   # RuntimeError: out of memory
                     slot.lack(f"R2 probe ({g}): {type(error).__name__}: {error}")
         else:
             slot.lack("R2 probe: needs the images (--render_images)")

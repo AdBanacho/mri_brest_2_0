@@ -458,3 +458,35 @@ def test_er_and_pr_on_ispy2_are_not_recorded_and_not_pending(full):
     slots = pd.read_csv(out / "slots.csv", keep_default_na=False).set_index("slot")
     for slot in ("fig4", "table2", "S1"):
         assert "er_pos" not in slots.loc[slot, "reasons"] and "pr_pos" not in slots.loc[slot, "reasons"], slot
+
+
+def test_a_runtime_error_while_rendering_keeps_the_tables(small, tmp_path, monkeypatch):
+    """Out of memory is a RuntimeError: the slot says so and everything else is still written."""
+    from mribreast.reporting.pooled import Paper
+
+    def broken(*_):
+        raise RuntimeError("CUDA out of memory")
+    monkeypatch.setattr(Paper, "_predictor", broken)
+    small.run("tn_hr", "R2", name="P01_R2")
+    out = tmp_path / "out"
+    assert study_main(argv(small, "receptor", out, *DRAFT, "--render_images")) == 0
+    slots = _slots(out)
+    for slot in ("fig6", "S5"):
+        assert "CUDA out of memory" in slots.loc[slot, "reasons"], slot
+    assert (out / "tables" / "table2_performance.md").is_file() and (out / "numbers.json").is_file()
+
+
+def test_networks_go_to_the_gpu_for_the_images(monkeypatch):
+    """The checkpoints are loaded on the CPU; saliency and the probe follow the device of the network."""
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    from mribreast.models.saliency import to_best_device
+
+    moved = []
+    member = SimpleNamespace(network=SimpleNamespace(to=lambda device: moved.append(str(device))))
+    for available, expected in ((False, ["cpu"] * 2), (True, ["cuda"] * 2)):
+        moved.clear()
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
+        predictor = SimpleNamespace(members=[member, member])
+        assert to_best_device(predictor) is predictor and moved == expected

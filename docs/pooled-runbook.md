@@ -258,21 +258,20 @@ Each head of the final model can be evaluated with one setting only. A second se
 
 ### Step 10. Tables and figures
 
-The login node has no suitable Python, and there is no job script for this step. Use an interactive GH200 job (this
-command sequence has not been tried):
+One GPU job per paper, booked in the GPU ledger (1.5 GPU-h each, a guess). The script was tested with fakes only, not on
+Helios:
 
 ```bash
-srun -A <gpu-account> -p plgrid-gpu-gh200 --gres=gpu:1 -c 8 --mem=48G -t 2:00:00 --pty bash -l
-S=<SCRATCH>; export PYTHONNOUSERSITE=1; module load ML-bundle; export PYTHONNOUSERSITE=1 PYTHONPATH=src
-ls -d $S/.venvs/aarch64/runtime-*/        # built by the training jobs; use the one named in a training log
-PY=<that directory>/bin/python
-$PY -m mribreast paper --study pcr --journal radiology-ai --validation_root runs/pooled/validation \
-  --checkpoint_root $S/pooled_v1/checkpoints --segmentation_dir $S/pooled/segmentation/evaluation \
-  --ispy2_clinical_file $S/external/ispy2/meta/ISPY2-Imaging-Cohort-1-Clinical-Data.xlsx --out runs/pooled/paper_a --render_images
-$PY -m mribreast paper --study receptor --journal eur-radiol --validation_root runs/pooled/validation \
-  --checkpoint_root $S/pooled_v1/checkpoints --segmentation_dir $S/pooled/segmentation/evaluation \
-  --oncotype_root runs/campaign_v2/validation --out runs/pooled/paper_b --render_images
+bash pooled_paper.slurm submit pcr --dry-run
+bash pooled_paper.slurm submit pcr            # -> runs/pooled/paper_a
+bash configs/oncotype_two/submit.sh           # the two Oncotype runs of paper B's appendix; needs the new Duke conversion
+bash pooled_paper.slurm submit receptor       # -> runs/pooled/paper_b, after the two Oncotype runs are evaluated
 ```
+
+The job writes all tables and figures that need no images first, then repeats with `--render_images` (Fig 6, site probe). If
+the second step fails, the tables are kept. For commands on a compute node by hand (`$PY`, step 3) use the newest finished
+environment: `PY=$(dirname "$(ls -t $S/.venvs/aarch64/runtime-*/.ready | head -n 1)")/bin/python`, after
+`module load ML-bundle` and `export PYTHONNOUSERSITE=1 PYTHONPATH=src`.
 
 Read `slots.csv` and `paper_report.md` first: they say what is done, incomplete or pending. q values are provisional while
 any pre-specified test is pending. Never share `private/`. Details: `docs/article/figures-and-tables.md`, "Pooled papers".
