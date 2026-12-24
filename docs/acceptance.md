@@ -768,5 +768,9 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
   `pooled_campaign`, `pipeline`. The full Python suite was not repeated.
 * Timed on the login node (x86_64, one core, synthetic 512x512x170 volumes): Duke conversion with read-back check 20 s per
   series; real PyRadiomics 7, 11 and 24 s for lesions of 20, 40 and 80 mm, without loading the images; peak memory 1.1 and 1.6 GB.
-* Open: nothing ran on a GH200 node. Unknown: PyRadiomics build on aarch64, speed of 40-64 processes on scratch, and whether
-  the grant's terms allow jobs that leave the GPU idle.
+* GH200 job 28631071 (`configs/smoke/pack_test.slurm`, commit `5dc08c7`, synthetic data only): passed in 12.5 min, peak
+  memory 43.8 GB. 128 Duke-size series converted, read back and their DICOM deleted in 22 s (64 processes); 40 radiomics
+  studies with 386 features and no empty value in under 10 s (40 processes). PyRadiomics compiles on aarch64 (about 8 min, once).
+* Limits: the input files had just been written, so reading real data from scratch may be slower. The packed MAMA-MIA and
+  TCGA conversions have not run on a node, and no real patient image was processed.
+* Open: whether the grant's terms allow jobs that leave the GPU idle.
