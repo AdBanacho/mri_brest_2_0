@@ -310,7 +310,7 @@ for f in "${files[@]}"; do
     [[ ${R[missing]} != "$MEDICALNET_WEIGHTS" ]] || reason+=' (MedicalNet weights: README.md; set MEDICALNET_WEIGHTS)'
   fi
   if [[ $TRAINED == true ]]; then t_h=0; else t_h=$(run_hours "${R[kind]}" "${R[trainings]}" 0); fi
-  v_h=$(run_hours "${R[kind]}" 0 "${R[members]}"); gpus=1; [[ ${R[kind]} != cpu ]] || gpus=0
+  v_h=$(run_hours "${R[kind]}" 0 "${R[members]}"); gpus=1
   w_h=0 WARM= WARM_JOB= WARM_TODO=false WARM_NOTE=
   if [[ -z $reason && $gpus == 1 ]]; then
     if [[ ${R[tier]} == deferred && -z $planned ]]; then PLANNED; describe "$f"; fi

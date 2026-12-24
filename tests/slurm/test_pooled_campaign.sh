@@ -241,5 +241,10 @@ grep -Eq '^total primary +60 GPU trainings' <<< "$out" || die "primary count: $o
 awk '/^total planned/ {n = 1; h = $3} /^total deferred/ {d = $(NF-1)} END {exit !(n && h > 0 && h <= 400 && h + d > 400)}' <<< "$out" ||
   die "everything outside the deferred tier, with segmentation and the reserve, must fit 400 GPU-h: $out"
 grep -Eq '^primary +P06_RAD__receptors +5 +5 +13 ' <<< "$out" || die 'ER and PR have two folds, not three'
+awk '$2 ~ /^P0[3-6]_/ {n++; if (!($NF > 0)) bad = 1} END {exit !(n == 4 && !bad)}' <<< "$out" || die "P03-P06 hold a GPU: their hours count: $out"
+for f in "$P"/configs/pooled/P0[3-6]_*.conf; do
+  gpus=$(set +u; unset stage dry_run; source "$f" > /dev/null; echo "${JOB_TRAIN[gpus]}${JOB_VALIDATE[gpus]}")
+  assert_eq "$gpus" 11 "$(basename "$f"): no CPU-only job on the GPU account"
+done
 pass 'budget: all runs outside the deferred tier + segmentation + rerun reserve stay within 400 GPU-h (estimates)'
 printf 'All %d pooled campaign checks passed\n' "$PASSED"

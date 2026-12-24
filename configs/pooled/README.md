@@ -97,13 +97,13 @@ decoder, 0.5 h in 2D, 3.5 h for R3; 0.05 h (3D) to evaluate one trained member f
 | Tier | GPU trainings | GPU-h | Content |
 |---|---|---|---|
 | gates | 10 | 20.5 | G01, G02: G-init, G-HR |
-| primary | 60 | 65.8 | P01 pCR (R2, T0, F); P02 TN and five heads (R2, AGE, AGE+R2); R1-mt; on CPU: R1, single-collection R1, RAD |
+| primary | 60 + 30 CPU fits | 70.4 | P01 pCR (R2, T0, F); P02 TN and five heads (R2, AGE, AGE+R2); R1-mt; CPU fits on a job with one GPU (P03–P06, 4.6 GPU-h, a guess): R1, single-collection R1, RAD |
 | secondary | 60 | 85.8 | S03/S04 R2-2D; F01 TCGA; O14 inside Duke with grade 3 |
 | optional | 45 | 92.2 | O07 strict pCR; O10/O11 Duke box crops |
 | crop warm-ups | – | 7.5 | 5 distinct caches (gate runs; all collections; Duke box; 2D; with TCGA), 1.5 h each |
 | segmentation + embeddings | – | 70 | upper estimate, counted in full from the start |
 | rerun reserve | – | 40 | failed or repeated jobs |
-| **planned total** | **175** | **381.9** | 18.1 GPU-h below the limit |
+| **planned total** | **175 + 30 CPU fits** | **386.4** | 13.6 GPU-h below the limit |
 | deferred | 295 | 677 | below |
 
 **Deferred: pre-specified, does not fit.** In the order in which they should return if G01 measures less than 2 h:

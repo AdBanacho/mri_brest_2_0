@@ -14,9 +14,9 @@ POOLED_PREP_HOURS=70      # upper estimate of segmentation + embeddings; counted
 # Estimated hours of the GPU preparation jobs (pipeline.sh); they add up to POOLED_PREP_HOURS.
 declare -A PREP_HOURS=([items]=1 [train]=50 [eval]=5 [predict]=7 [mricore]=7)
 # Hours of one training (one fold, one seed) on a GH200 if a 3D training takes 2 h; and of one evaluated fold member.
-declare -A HOURS=([3d]=2.0 [seg]=2.6 [2d]=0.5 [r3]=3.5 [mlp]=0.02 [cpu]=0)
+declare -A HOURS=([3d]=2.0 [seg]=2.6 [2d]=0.5 [r3]=3.5 [mlp]=0.02 [cpu]=0.1)   # cpu: a guess, never measured; it holds one GPU
 WARM_HOURS=1.5            # one crop warm-up (submit.sh); an estimate like the others, does not scale with the 3D time
-declare -A VALIDATE_HOURS=([3d]=0.05 [seg]=0.05 [2d]=0.02 [r3]=0.1 [mlp]=0 [cpu]=0)
+declare -A VALIDATE_HOURS=([3d]=0.05 [seg]=0.05 [2d]=0.02 [r3]=0.1 [mlp]=0 [cpu]=0.05)
 
 hours_3d() { # measured hours of one 3D training (gate G01), else the estimate
   local v=
@@ -25,7 +25,8 @@ hours_3d() { # measured hours of one 3D training (gate G01), else the estimate
 }
 calc() { awk "BEGIN {printf \"%.2f\", $1}"; }
 calc_true() { awk "BEGIN {exit !($1)}"; }
-run_hours() { # kind trainings evaluated_members -> GPU-h; every kind scales with the measured 3D time
+run_hours() { # kind trainings evaluated_members -> GPU-h; every kind but cpu scales with the measured 3D time
+  [[ $1 != cpu ]] || { calc "$2 * ${HOURS[cpu]} + $3 * ${VALIDATE_HOURS[cpu]}"; return; }
   calc "$(hours_3d) / ${HOURS[3d]} * ($2 * ${HOURS[$1]} + $3 * ${VALIDATE_HOURS[$1]})"
 }
 
