@@ -1,5 +1,59 @@
 # Final validation before the Helios campaign
 
+## Status after the fixes (2026-12-24, branch `fix/final-validation`)
+
+You approved decisions 1–7 as recommended and the fixes F1–F14. They are committed, one per finding. The rest of this report
+is the state **before** the fixes (commit `0c5b931`) and is unchanged. Nothing was submitted, downloaded or deleted.
+
+| | Verdict now | What is still missing |
+|---|---|---|
+| **Paper A (pCR)** | **GO for data preparation** once the CPU grant is there. Training after the checks on real data below | CPU grant, Synapse token, two weight files; gates; you fix the plan |
+| **Paper B (receptors)** | **GO for data preparation**, as paper A | the same, and your choice of the TCGA `.les` convention after looking at overlays |
+| **Oncotype appendix** | **GO** for the two runs only, after the new Duke conversion | replace the link `data/duke/nifti` (it points to the old images) |
+
+**GO means: the code is ready as far as it can be tested here.** No GPU job, no real conversion and no training has run with it.
+
+| Fix | Commit | Result |
+|---|---|---|
+| F1 Duke pCR only with neoadjuvant chemotherapy | `906d360` | real workbook: 281 labelled, 76 pCR, 19 left out |
+| F2 Duke converted to LPS | `2c28038` | boxes and expert masks follow; synthetic series only |
+| F3 Duke scanner columns | `4f50d7c` | real workbook: 628 GE, 294 Siemens; 468 at 1.5 T, 454 at 3 T; median slice 2 mm |
+| F4 TCGA masks on the original grid | `a927660` | synthetic images only |
+| F5 jobs that can never start; one submit at a time | `e4a7621` | fake Slurm |
+| F6 ER and PR on I-SPY2 "not recorded" | `4a42d9c` | paper B's Fig 4, Table 2 and S1 no longer wait for them |
+| F7 P03–P06 on one GPU, in the ledger | `a0f5fbc` | 4.6 GPU-h, a guess |
+| F8 two Oncotype runs; full campaigns need `ONCOTYPE_V2=1` | `cb9e98b` | same run ids as the campaign's own rows |
+| F9 job script for tables and figures | `8b5affc` | `pooled_paper.slurm`; fake Slurm and Python |
+| F10 no download without a CPU grant; I-SPY2 table fetched | `4245a53` | fake Slurm; seen in the real `plan` |
+| F11 damaged or outdated slice cache; 64 GB for `predict` | `d6adff6` | memory of `predict` still unmeasured |
+| F12 hours per fold size, manual jobs, unused preparation hours | `b9bbbe7` | enter G01's hours as printed: the factor 1.5 of section 12 is no longer needed |
+| F13 training starts from MedicalNet | `f651271` | the test fails when the loading is removed |
+| F14 runbook, reversed series, phase times, backup, draft plan | `ee21955` | the plan is still a DRAFT |
+
+**Tests:** on commit `ee21955`, login node, CPU only: 1,428 passed, 11 skipped, 1 failed (`test_class_weights_match_legacy`: the test environment has no `tensorboard`; it failed the same way before the fixes). All 16 Bash suites pass (fake Slurm). Run ids are unchanged (identity tests). Most new tests were seen to fail before their fix; for F7 and the id test of F8 this was not done.
+
+**Budget:** `submit.sh --list` plans 388.1 of 400 GPU-h with the old upper estimates (2 h per 3D training). The expected
+figure of section 4 is about 77. G01 decides.
+
+**New `pipeline.sh plan`:** without a CPU grant every data stage says `BLOCKED` and nothing is downloaded; later stages say
+`WAITING`. The plain `plan` still ends with exit code 2 at stage `duke`, because `data/duke/nifti` links to the old images.
+The pooled steps do not use that link.
+
+**Changed behaviour you should know**
+
+* After G01, a pCR run counts 1.77 times and a receptor run 1.62 times the measured hours. The factors come from expected cohort sizes.
+* O08 and O09 (index phases) are approved but stay in the deferred tier: 61.5 GPU-h by the old estimate would break the limit.
+  Start them after G01: `POOLED_RUNS="O08 O09"`.
+
+**Still open**
+
+* **Decision 8:** you have not confirmed the "decided by the user" entries ([assumption-register.md](assumption-register.md), section 2).
+* Decision 5: which deferred runs to keep. After G01, before you fix the plan.
+* Paper B prints 7 main tables, European Radiology allows 5. Not fixed: which tables move is your choice.
+* Sections 12 and 13 still hold, except where F5, F8, F9 and F12 replace a step. Follow `docs/pooled-runbook.md`.
+
+---
+
 Commit `0c5b931`, branch `fun/super-fun`, clean tree. Run on the Helios login node (x86_64), 2026-12-24. No Slurm job was
 submitted and no image or weight was downloaded. Seven agents audited; an eighth, which took no part, tried to refute every
 BLOCKER and HIGH finding. Severities below are the verified ones. Labels: PROVEN, TESTED, READ, UNKNOWN.

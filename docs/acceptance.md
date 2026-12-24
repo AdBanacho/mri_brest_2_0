@@ -723,6 +723,18 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
   synthetic TCGA data without `series_uid`, 2 from an int8 overflow in a test under NumPy 2). All 10 were fixed and pass.
 * Open: no real batch was downloaded, converted or deleted, and no job ran on an x86_64 CPU node.
 
+### Fixes of the final validation (2026-12-24, branch `fix/final-validation`)
+
+* Full suite on commit `ee21955`, Helios login node, CPU only, in 16 chunks: 1,428 passed, 11 skipped, 1 failed
+  (`test_class_weights_match_legacy`: no `tensorboard` in the test environment). The 16 Bash suites in `tests/slurm/` pass
+  against fake Slurm.
+* On the real Duke workbook: pCR labels (281, 76 pCR, 19 patients left out) and scanner columns (628 GE, 294 Siemens).
+* On synthetic data only: Duke conversion to LPS, TCGA masks on the original grid, slice cache, training from a MedicalNet-type
+  file, images of the papers.
+* `bash pipeline.sh plan` was run on Helios; no `submit`, no job, no download. `pooled_paper.slurm` and
+  `configs/oncotype_two/submit.sh` have not started a real job.
+* Planned total 388.1 GPU-h (estimate; replaces 381.9 above). `predict` now asks for 64G; its memory is not measured.
+
 ## 5. Not verified: requires data or the cluster
 
 * **Real Duke data.** No training or evaluation has been run on real Duke images. The NBIA
