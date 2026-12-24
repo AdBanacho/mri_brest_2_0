@@ -64,7 +64,7 @@ comparison), ACRIN-6698 extra 119 patients (no Cohort-1 labels), I-SPY2 T1–T3 
 
 | Target | Definition | Per collection | Notes |
 |---|---|---|---|
-| `pcr_pooled` (primary A) | ypT0/is ypN0 (I-SPY definition) | Duke from the workbook: code 1 complete, 3 DCIS only, 4 LCIS only → 1; 2 → 0; 5 unavailable → missing. Others: MAMA-MIA `pcr` | Duke strict codes differ from MAMA-MIA's Duke `pcr` (12 cases flip) |
+| `pcr_pooled` (primary A) | ypT0/is ypN0 (I-SPY definition) | Duke from the workbook: code 1 complete, 3 DCIS only, 4 LCIS only → 1; 2 → 0; 5 unavailable → missing; only patients with "Neoadjuvant Chemotherapy" = 1 (user decision 2026-12-24: 281 labelled, 76 pCR; 19 with another or no neoadjuvant therapy left out). Others: MAMA-MIA `pcr` | Duke strict codes differ from MAMA-MIA's Duke `pcr` (12 cases flip) |
 | `pcr_pooled_strict` | ypT0 ypN0 | Duke code 1 only; others as reported | sensitivity analysis |
 | `hr_pos` | ER+ or PR+ | Duke from ER/PR; MAMA-MIA `hr`; TCGA ER/PR | positive control |
 | `her2_pos` | HER2+ (IHC 3+ or ISH+), borderline → missing | all | weak / negative control |

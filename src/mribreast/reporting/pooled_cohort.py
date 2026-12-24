@@ -207,6 +207,8 @@ def characteristics_table(patients: Sequence[str], info: pd.DataFrame, study: st
 #: (pattern on the audit reason, text); the first hit decides
 REASONS = (
     (r"duplicate_patient", "Duplicate of a patient in another source"),
+    (r"no_neoadjuvant_chemotherapy", "No neoadjuvant chemotherapy"),
+    (r"neoadjuvant_chemotherapy_unknown", "Neoadjuvant chemotherapy not recorded"),
     (r"excluded_code_pcr_response", "pCR status unavailable"),
     (r"target_pcr\w*:", "No pCR record (no neoadjuvant therapy or not reported)"),
     (r"target_\w+:", "Receptor status unknown or HER2 borderline"),

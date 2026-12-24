@@ -390,7 +390,7 @@ survival) say why they are not implemented and are rejected by `validate_combina
 * **Labels** come from the target registry: Duke rows from the target's workbook encoder, all other rows from its
   `external` rule over the harmonised columns. Rows without a label are audited (`target_<key>:no_label`).
   New rows (pooled design §2.2): `pcr_pooled` (ypT0/is ypN0: Duke response categories complete, DCIS only, LCIS only
-  → 1, not complete → 0, unavailable → missing; others `pcr`), `pcr_pooled_strict` (ypT0: Duke complete only → 1,
+  → 1, not complete → 0, unavailable → missing; no label without neoadjuvant chemotherapy; others `pcr`), `pcr_pooled_strict` (ypT0: Duke complete only → 1,
   DCIS/LCIS only → 0; others as reported), `tn_hr` and `subtype4_hr` (HR = ER+ or PR+ / ER− and PR−, × HER2;
   HER2 borderline → missing; externally `hr_pos`, falling back to `er`/`pr`, × `her2`; never the free-text
   subtype). Duke categories are read from the coding text of the response column, which must name complete / not

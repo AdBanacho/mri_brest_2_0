@@ -62,7 +62,8 @@ def test_every_active_target_derives_on_the_synthetic_workbook(tables, key):
     assert set(known) <= set(range(T.get_target(key).num_classes))
     assert known.nunique() >= 2, f"{key}: both classes present on synthetic data"
     assert labels.loc[labels["label"].isna(), "reason"].astype(str).str.len().gt(0).all()
-    assert set(table.letters) == set(T.get_target(key).sources)
+    spec = T.get_target(key)
+    assert set(table.letters) == {*spec.sources, *T.RULE_SOURCES.get(spec.rule, ())}
 
 
 def test_derivations_follow_the_codings(tables):

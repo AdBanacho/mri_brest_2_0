@@ -24,7 +24,8 @@ signal.
 
 Multi-target columns (``mribreast.data.targets``; headers as in the real workbook where known,
 codings parsed from the third header row): Manufacturer (C), ER/PR/HER2 (X-Z), Mol Subtype (AA),
-staging T/N/M (AC-AE), Nottingham grade (AI), pathologic response to neoadjuvant therapy (BQ).
+staging T/N/M (AC-AE), Nottingham grade (AI), pathologic response to neoadjuvant therapy (BQ),
+neoadjuvant chemotherapy (CE; 1 for every patient with a response).
 Their values come from a SEPARATE random generator and are written after the workbook is filled,
 so the random stream behind every other value and table is unchanged. Planted signals (through
 the patient latent ``signal`` that also drives age and the imaging features): grade 3,
@@ -92,9 +93,10 @@ _CLINICAL_LAYOUT = {
     "BQ": ("Tumor Response", "Pathologic Response to Neoadjuvant Therapy",
            "{1 = complete response,\n2 = not complete response,\n3 = DCIS only remaining,\n4 = LCIS only remaining,"
            "\n5 = unavailable}"),
+    "CE": ("Chemotherapy", "Neoadjuvant Chemotherapy", "{0 = no, 1 = yes}"),
 }
 #: letters overwritten with planted multi-target values (separate generator; see the module docstring)
-TARGET_LETTERS = ("C", "X", "Y", "Z", "AA", "AC", "AD", "AE", "AI", "BQ")
+TARGET_LETTERS = ("C", "X", "Y", "Z", "AA", "AC", "AD", "AE", "AI", "BQ", "CE")
 N_CLINICAL_COLUMNS = 98  # A..CT
 
 
@@ -133,6 +135,7 @@ def _planted_targets(seed: int, signal: np.ndarray) -> dict[str, list[Any]]:
         "C": manufacturer.tolist(), "X": er.tolist(), "Y": pr.tolist(), "Z": her2.tolist(), "AA": subtype.tolist(),
         "AC": t_stage.tolist(), "AD": n_stage.tolist(), "AE": m_stage.tolist(), "AI": grade.tolist(),
         "BQ": [int(r) if k else None for r, k in zip(response, nat)],
+        "CE": nat.astype(int).tolist(),
     }
     for letter in ("X", "AI"):   # a few missing-value tokens, as in the real workbook
         for j in rng.choice(n, size=max(1, n // 25), replace=False):

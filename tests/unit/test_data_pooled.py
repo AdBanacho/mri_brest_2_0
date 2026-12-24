@@ -164,6 +164,7 @@ def test_duke_12_case_flip_logic(inputs):
     codes = [1] * 10 + [3] * 11 + [4] + [2] * 5 + [5] * 3
     raw.iloc[3:3 + len(codes), j] = codes
     raw.iloc[3 + len(codes):, j] = None
+    raw.iloc[3:, _response_and_chemo(raw)[1]] = 1
     pooled, _ = T.target_labels(path, T.get_target("pcr_pooled"), raw=raw)
     strict, _ = T.target_labels(path, T.get_target("pcr_pooled_strict"), raw=raw)
     assert int(pooled["label"].sum()) == 22 and int(strict["label"].sum()) == 10
@@ -174,6 +175,37 @@ def test_duke_12_case_flip_logic(inputs):
                          "pcr": [1 if c == 1 else (np.nan if c == 5 else 0) for c in codes]})
     check = duke_pcr_crosscheck(path, mama, raw=raw)
     assert check == {"n_compared": 27, "strict_agree": 27, "flips": 12, "workbook_ypt0is_vs_ypt0_differ": 12}
+
+
+def _response_and_chemo(raw):
+    names = [T.normalise_header(v) for v in raw.iloc[1]]
+    return names.index("Pathologic Response to Neoadjuvant Therapy"), names.index("Neoadjuvant Chemotherapy")
+
+
+@pytest.mark.parametrize("target", ["pcr_pooled", "pcr_pooled_strict"])
+def test_duke_pcr_needs_neoadjuvant_chemotherapy(inputs, target):
+    """A response recorded after endocrine or anti-HER2 therapy alone is no pCR label (analysis plan: chemotherapy)."""
+    path = inputs["duke"]["clinical_features_file"]
+    raw = T.read_workbook_sheet(path)
+    response, chemo = _response_and_chemo(raw)
+    raw.iloc[3:, response] = None
+    raw.iloc[3:9, response] = [1, 2, 1, 2, 1, 2]
+    raw.iloc[3:, chemo] = 1
+    raw.iloc[3:9, chemo] = [1, 1, 0, 0, None, "NC"]
+    labels, _ = T.target_labels(path, T.get_target(target), raw=raw)
+    assert labels["label"].iloc[:2].tolist() == [1, 0] and labels["label"].iloc[2:].isna().all()
+    assert labels["reason"].iloc[:2].tolist() == ["", ""]
+    assert labels["reason"].iloc[2:4].tolist() == ["no_neoadjuvant_chemotherapy"] * 2
+    assert labels["reason"].iloc[4:6].tolist() == ["neoadjuvant_chemotherapy_unknown"] * 2
+    assert not labels["reason"].iloc[6:].str.contains("chemotherapy").any()     # no response at all: reason as before
+
+
+def test_duke_pcr_without_a_chemotherapy_column_is_refused(inputs):
+    path = inputs["duke"]["clinical_features_file"]
+    raw = T.read_workbook_sheet(path)
+    raw.iloc[1, _response_and_chemo(raw)[1]] = "Something else"
+    with pytest.raises(T.TargetError, match="neoadjuvant_chemotherapy"):
+        T.target_labels(path, T.get_target("pcr_pooled"), raw=raw)
 
 
 def test_pcr_coding_must_name_the_categories(inputs):

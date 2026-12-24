@@ -71,7 +71,11 @@ SOURCE_COLUMNS: dict[str, SourceColumn] = {s.key: s for s in (
     SourceColumn("manufacturer", r"^manufacturer$", "C", "proposal section 1 (MRI technical B-S)"),
     SourceColumn("pcr_response", r"^pathologic response to neoadjuvant therapy$", "",
                  "TCIA variable description (pCR); letter unknown until the G0 inventory"),
+    SourceColumn("neoadjuvant_chemotherapy", r"^neoadjuvant chemotherapy$", "CE", "TCIA workbook, 2026-12-24"),
 )}
+
+#: columns a rule reads besides ``sources`` of targets.tsv: who is eligible, not what the label means
+RULE_SOURCES = {"pcr_pooled": ("neoadjuvant_chemotherapy",), "pcr_pooled_strict": ("neoadjuvant_chemotherapy",)}
 
 
 def normalise_header(text: Any) -> str:
@@ -429,15 +433,22 @@ def _pcr_category(table: SourceTable) -> pd.Series:
 
 
 def _enc_pcr_pooled(strict: bool) -> Callable[[SourceTable], pd.DataFrame]:
-    """pooled design 2.2: ypT0/is (DCIS / LCIS only count as pCR) or, ``strict``, ypT0 (in-situ residual = no pCR)."""
+    """pooled design 2.2: ypT0/is (DCIS / LCIS only count as pCR) or, ``strict``, ypT0 (in-situ residual = no pCR).
+
+    Only patients with neoadjuvant chemotherapy count (user decision 2026-12-24): the workbook also records a response
+    after endocrine or anti-HER2 therapy alone, and the other collections are chemotherapy cohorts."""
     def encode(table: SourceTable) -> pd.DataFrame:
         category = _pcr_category(table)
         label = pd.Series(np.nan, index=category.index)
         label[category == "complete"] = 1.0
         label[category == "not_complete"] = 0.0
         label[category.isin(["dcis_only", "lcis_only"])] = 0.0 if strict else 1.0
-        return _result(table, _numeric(table.frame["pcr_response"]), label,
-                       _reason_missing(table, "pcr_response", label.isna()))
+        reason = _reason_missing(table, "pcr_response", label.isna())
+        chemo = _code_text(table, "neoadjuvant_chemotherapy")
+        without = label.notna() & _match(chemo, r"^\s*no\b")
+        unknown = label.notna() & ~without & ~_match(chemo, r"^\s*yes\b")
+        reason = reason.mask(without, "no_neoadjuvant_chemotherapy").mask(unknown, "neoadjuvant_chemotherapy_unknown")
+        return _result(table, _numeric(table.frame["pcr_response"]), label.mask(without | unknown), reason)
     return encode
 
 
@@ -579,7 +590,7 @@ def target_labels(path: str | Path, spec: TargetSpec, *, raw: pd.DataFrame | Non
     """Per workbook patient: ``patient_id, target_value, label, reason`` for an active non-default target."""
     if spec.is_default or spec.status != "active":
         raise TargetError(f"target_labels needs an active non-default target, got {spec.key} ({spec.status})")
-    table = read_sources(path, spec.sources, raw=raw, purpose=f"target {spec.key}")
+    table = read_sources(path, (*spec.sources, *RULE_SOURCES.get(spec.rule, ())), raw=raw, purpose=f"target {spec.key}")
     labels = ENCODERS[spec.rule](table)
     bad = labels["label"].dropna()
     if not bad.isin(range(spec.num_classes)).all():
