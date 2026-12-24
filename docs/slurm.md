@@ -435,6 +435,19 @@ and writes one phase record per study. Nothing here downloads on the local PC.
 | TCGA | the `external` stage (`tcga_breast`, reoriented to LPS) | as `external` | `<EXTERNAL_ROOT>/tcga_breast/{cohort.csv,tables/tcga_study_table.csv,nifti/}` |
 | Phase records | `STAGE=phases bash prepare_mama_mia.slurm` -> `python -m mribreast.prepare.phases pooled-phases` (also `python -m mribreast.prepare pooled-phases`) | CPU job, `afterany` on the three parts; exits 3 without records when a selected study was never processed (`prepare/completeness.py`) | `<POOLED_ROOT>/{phase_records.csv,phase_audit.csv,phase_summary.json}` |
 
+`CPU_ON_GPU=1` (no CPU grant; default 0) sends the CPU jobs of the stages `duke`, `external`, `pooled_data` and
+`pooled_features` to the GPU account, one GPU per job:
+
+| Job | Request | Parallel processes |
+|---|---|---|
+| Duke conversion (each batch) | 1 GPU, 72 cores, 119 GB, 6 h | `PACK_WORKERS=64` (`dicom-to-nifti --workers`) |
+| TCGA / I-SPY2 conversion | the same, one job instead of the array | `CONVERT_TASKS=16` shards; logs in `<dataset>/logs/` |
+| MAMA-MIA conversion | the same | `WORKERS=40` (`mama-mia-convert --workers`) |
+| Radiomics | 1 GPU, 72 cores, 119 GB, 12 h; parts and assembly in one job | `PACK_WORKERS=40` shards; logs in `radiomics/logs/` |
+| Cohort tables, phase records | 1 GPU, 4 cores | 1 |
+
+`COMPUTE_INTERNET=1` is refused with it. Hours are booked as ledger kind `pack` (`PACK_HOURS` in `configs/pooled/budget.sh`).
+
 ```bash
 read -rs SYNAPSE && export SYNAPSE             # paste the token at the silent prompt
 bash pipeline.sh plan --only pooled_data       # what would run

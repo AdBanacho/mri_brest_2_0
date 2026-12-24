@@ -70,4 +70,21 @@ assert_eq "$(arg_value --checkpoint "$call")" "$MRICORE_REPO/pretrained_weights/
 FAKE_PY_EXIT=1 STAGE=merge bash "$JOB" run > "$TMP/task.out" 2>&1 && die 'exit code not propagated'
 pass 'jobs run the prepare commands; environments built once per kind; exit codes propagate'
 
+# CPU_ON_GPU=1: one job with one GPU does the parts and the assembly
+out=$(CPU_ON_GPU=1 STAGE=radiomics PACK_WORKERS=3 ACCOUNT=x PARTITION=y bash "$JOB" submit --dependency afterok:5)
+assert_eq "$(job_id radiomics)" '' 'no array'
+g=$(cat "$FAKE_SBATCH_LOG.job$(job_id merge)")
+for want in --gres=gpu:1 --cpus-per-task=72 --mem=119G --account=plgvirtudrel2026-gpu-gh200 --partition=plgrid-gpu-gh200 \
+  --dependency=afterok:5 CPU_ON_GPU=1 PACK_WORKERS=3; do assert_contains "$g" "$want"; done
+assert_not_contains "$g" '--array'
+reset_py
+CPU_ON_GPU=1 PACK_WORKERS=3 STAGE=merge bash "$JOB" run > "$TMP/task.out" 2>&1 || die "packed run failed: $(cat "$TMP/task.out")"
+assert_eq "$(py_calls)" 4 'three parts, then the assembly'
+assert_eq "$(for f in "$FAKE_PY_LOG"/*.lines; do arg_value --shard "$f"; done | grep . | sort | tr '\n' ' ')" '0/3 1/3 2/3 ' 'every part once'
+assert_contains "$(cat "$TMP/task.out")" '3 parts, 0 failed'
+FAKE_PY_EXIT=1 CPU_ON_GPU=1 PACK_WORKERS=3 STAGE=merge bash "$JOB" run > "$TMP/task.out" 2>&1 && die 'failed parts not reported'
+assert_contains "$(cat "$TMP/task.out")" 'more than a quarter of the parts failed'
+expect_fail_msg 'CPU_ON_GPU must be' env CPU_ON_GPU=2 STAGE=radiomics bash "$JOB" submit
+pass 'CPU_ON_GPU=1: radiomics in one GPU job, parts side by side'
+
 printf 'All %d pooled-feature job checks passed\n' "$PASSED"

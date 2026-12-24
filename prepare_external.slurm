@@ -65,11 +65,20 @@ SELECTION=${SELECTION:-}
 BATCH=${BATCH:-}                 # k/n: STAGE=download fetches only part k (0-based) of n (login node; jobs use the array)
 PURGE_DICOM=${PURGE_DICOM:-0}   # 1: Duke convert deletes the DICOM of each series whose NIfTI was read back and equals it
 AFTER=${AFTER:-}
+# 1: no CPU grant. convert and cohort run as jobs with one GPU on the GPU account; convert fills the 72 cores that come
+# with the card (Slurm bills one GPU = 72 cores = 119 GB), so the array becomes one job with parallel processes.
+CPU_ON_GPU=${CPU_ON_GPU:-0}
+PACK_WORKERS=${PACK_WORKERS:-64}
+if [[ "$CPU_ON_GPU" == 1 ]]; then
+  ACCOUNT=${GPU_ACCOUNT:-plgvirtudrel2026-gpu-gh200} PARTITION=${GPU_PARTITION:-plgrid-gpu-gh200}
+fi
 STAGES=(select check download convert cohort)
 
 case "$DATASET" in ispy2|tcga_breast|mama_mia|duke) ;; *) fail "DATASET must be ispy2, tcga_breast, mama_mia or duke (got '$DATASET')";; esac
 [[ -z "$BATCH" || "$BATCH" =~ ^[0-9]+/[1-9][0-9]*$ ]] || fail "BATCH must be k/n (got '$BATCH')"
 [[ "$PURGE_DICOM" == 0 || "$PURGE_DICOM" == 1 ]] || fail "PURGE_DICOM must be 0 or 1"
+[[ "$CPU_ON_GPU" == 0 || "$CPU_ON_GPU" == 1 ]] || fail "CPU_ON_GPU must be 0 or 1"
+[[ "$PACK_WORKERS" =~ ^[1-9][0-9]*$ ]] || fail "PACK_WORKERS must be a positive integer"
 case "$SUBSET" in ""|pilot|full) ;; *) fail "SUBSET must be pilot or full";; esac
 [[ "$LIMIT" =~ ^[0-9]+$ ]] || fail "LIMIT must be a non-negative integer"
 [[ " ${STAGES[*]} " == *" $FROM_STAGE "* ]] || fail "FROM_STAGE must be one of: ${STAGES[*]}"
@@ -81,7 +90,7 @@ ROOT=$EXTERNAL_ROOT/$DATASET
 META=$ROOT/meta
 
 # Convert stage of each dataset runs as one task where the converter writes whole-dataset tables.
-convert_tasks() { case "$DATASET" in ispy2|tcga_breast) printf '%s' "$CONVERT_TASKS" ;; *) printf 1 ;; esac; }
+convert_tasks() { [[ "$CPU_ON_GPU" == 0 ]] || { printf 1; return; }; case "$DATASET" in ispy2|tcga_breast) printf '%s' "$CONVERT_TASKS" ;; *) printf 1 ;; esac; }
 selection_value() { # key -> value of configs/datasets/<dataset>.selection.csv ('|' -> ' ')
   awk -F, -v key="$1" '$1 == key {print $2; exit}' "$PROJECT_ROOT/configs/datasets/$DATASET.selection.csv" | tr '|' ' '
 }
@@ -135,6 +144,8 @@ fetch() {
 # ----------------------------------------------------------------------------- login node: submit the chain
 submit() {
   local dry=$1 id deps=$AFTER stage started=false tasks
+  [[ "$CPU_ON_GPU" == 0 || "$FROM_STAGE" == convert || "$FROM_STAGE" == cohort ]] ||
+    fail "CPU_ON_GPU=1: downloads never hold a GPU; run select, check and download with 'run' on the login node, then FROM_STAGE=convert submit"
   if [[ "$FROM_STAGE" == select || "$FROM_STAGE" == check || "$FROM_STAGE" == download ]]; then
     [[ "$DATASET" != mama_mia ]] || fail "mama_mia: the Synapse token never goes into a job; run select, check and download with 'run' on the login node, then FROM_STAGE=convert submit"
     [[ "$dry" == true || -d "$META" ]] || fail "$META missing: run 'DATASET=$DATASET bash prepare_external.slurm fetch' first"
@@ -149,13 +160,17 @@ submit() {
     [[ "$started" == true ]] || continue
     [[ "$stage" != cohort || "$DATASET" != duke ]] || continue
     local -a args=("${common[@]}" --job-name="ext_${DATASET}_$stage"
-                   --export="ALL,STAGE=$stage,DATASET=$DATASET,EXTERNAL_ROOT=$EXTERNAL_ROOT,SUBSET=$SUBSET,LIMIT=$LIMIT,VENV_ROOT=$VENV_ROOT,MAX_GB_PER_TASK=$MAX_GB_PER_TASK,SELECTION=$SELECTION,PURGE_DICOM=$PURGE_DICOM,BATCH=,AFTER=")
+                   --export="ALL,STAGE=$stage,DATASET=$DATASET,EXTERNAL_ROOT=$EXTERNAL_ROOT,SUBSET=$SUBSET,LIMIT=$LIMIT,VENV_ROOT=$VENV_ROOT,MAX_GB_PER_TASK=$MAX_GB_PER_TASK,SELECTION=$SELECTION,PURGE_DICOM=$PURGE_DICOM,CPU_ON_GPU=$CPU_ON_GPU,PACK_WORKERS=$PACK_WORKERS,CONVERT_TASKS=$CONVERT_TASKS,BATCH=,AFTER=")
     case "$stage" in
       select|check) args+=(--time=00:30:00 --mem=8G) ;;
       download) args+=(--array="0-$((DOWNLOAD_TASKS - 1))%$DOWNLOAD_CONCURRENT" --time=24:00:00 --mem=8G) ;;
       convert) tasks=$(convert_tasks); args+=(--array="0-$((tasks - 1))" --time=12:00:00 --mem=32G) ;;
       cohort) args+=(--time=01:00:00 --mem=8G) ;;
     esac
+    if [[ "$CPU_ON_GPU" == 1 ]]; then
+      args+=(--gres=gpu:1)
+      [[ "$stage" != convert ]] || args+=(--cpus-per-task=72 --mem=119G --time=06:00:00)   # the last value counts
+    fi
     [[ -z "$deps" ]] || args+=(--dependency="$deps")
     if [[ "$dry" == true ]]; then
       printf 'sbatch'; printf ' %q' "${args[@]}" "$SELF"; printf '\n'
@@ -201,8 +216,26 @@ run_stage() {
   esac
 }
 
+convert_packed() { # the shards of the array as processes of this job; fails when one of them fails
+  local k failed=0 log; local -a pids=()
+  mkdir -p -- "$ROOT/logs"
+  for ((k = 0; k < CONVERT_TASKS; k++)); do
+    log=$ROOT/logs/convert-${SLURM_JOB_ID:-local}-$k.log
+    ( CPU_ON_GPU=0; convert_stage "$k" "$CONVERT_TASKS" ) > "$log" 2>&1 & pids+=($!)
+  done
+  for k in "${!pids[@]}"; do
+    wait "${pids[$k]}" || { failed=$((failed + 1)); printf 'part %s of %s failed: %s\n' "$k" "$CONVERT_TASKS" "$ROOT/logs/convert-${SLURM_JOB_ID:-local}-$k.log" >&2; }
+  done
+  printf 'convert: %s parts, %s failed (logs: %s)\n' "$CONVERT_TASKS" "$failed" "$ROOT/logs"
+  ((failed == 0))
+}
 convert_stage() {
   local shard=$1 shards=$2
+  local -a workers=()
+  if [[ "$CPU_ON_GPU" == 1 ]]; then
+    export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1
+    case "$DATASET" in ispy2|tcga_breast) convert_packed; return ;; *) workers=(--workers "$PACK_WORKERS") ;; esac
+  fi
   case "$DATASET" in
     ispy2)
       py mribreast.prepare.ispy2 ispy2-convert --selected "$ROOT/selected_series.csv" --download_root "$ROOT/download" \
@@ -218,13 +251,13 @@ convert_stage() {
       read -r -a collections <<< "$(selection_value image_collections)"
       py mribreast.prepare.mama_mia mama-mia-convert --table "$META/41597_2025_4707_MOESM2_ESM.xlsx" \
         --images_root "$ROOT/download/images" --masks_root "$META/segmentations/expert" --out_root "$ROOT" \
-        --collections "${collections[@]}" ;;
+        --collections "${collections[@]}" ${workers[@]+"${workers[@]}"} ;;
     duke)
       local -a purge=()
       [[ "$PURGE_DICOM" == 0 ]] || purge=(--purge_verified)
       # Duke has no cohort stage: its images get the common axes here, before the verified DICOM is deleted.
       [[ -z "$REORIENT_TO" ]] || purge+=(--orientation "$REORIENT_TO")
-      py mribreast.prepare dicom-to-nifti --download_root "$ROOT/download" --image_root "$ROOT/nifti" "${purge[@]}" ;;
+      py mribreast.prepare dicom-to-nifti --download_root "$ROOT/download" --image_root "$ROOT/nifti" "${purge[@]}" ${workers[@]+"${workers[@]}"} ;;
   esac
 }
 

@@ -81,6 +81,21 @@ for acc in '' plgx-gpu-gh200; do
   assert_eq "$(nsub) $(py_steps | wc -l | tr -d ' ')" '0 0' 'nothing downloaded or submitted without a CPU grant'
 done
 out=$(bash "$PIPE" plan --only duke); assert_contains "$out" 'needs a CPU grant in ACCOUNT'; assert_contains "$out" 'STAGE=download'
+out=$(CPU_ON_GPU=1 SYNAPSE=tok-SECRET bash "$PIPE" plan --only duke,external,pooled_data --datasets duke,tcga_breast)
+assert_not_contains "$out" 'needs a CPU grant'; assert_not_contains "$out" 'tok-SECRET'
+assert_contains "$out" 'WORKERS=40'; assert_contains "$out" '--gres=gpu:1'
+assert_eq "$(nsub)" 0 'plan submits nothing'
+expect_fail_msg 'a download never holds a GPU' env CPU_ON_GPU=1 COMPUTE_INTERNET=1 bash "$PIPE" plan --only duke
+( cp -r "$P" "$TMP/packed"; cd "$TMP/packed"
+  export CPU_ON_GPU=1 STATE_DIR="$TMP/packed-state" POOLED_LEDGER="$TMP/packed-ledger.tsv" FAKE_SBATCH_LOG="$TMP/packed-sbatch" FAKE_PY_LOG="$TMP/packed-py"
+  mkdir -p "$FAKE_PY_LOG"
+  export EXTERNAL_ROOT="$TMP/packed-ext" LOG_DIR="$TMP/packed-logs"
+  mkdir -p "$EXTERNAL_ROOT/tcga_breast/meta"
+  touch "$EXTERNAL_ROOT/tcga_breast/download_list.csv"
+  bash pipeline.sh submit --only external --datasets tcga_breast ) > "$TMP/packed.out" 2>&1 || die "packed submit: $(cat "$TMP/packed.out")"
+assert_eq "$(cut -f2,3,5,6 "$TMP/packed-ledger.tsv" | tr '\t\n' '  ')" 'pack ext.tcga_breast.convert 1 1 pack ext.tcga_breast.cohort 1 1 ' 'packed jobs are in the GPU ledger'
+rm -rf -- "$TMP"/packed* "${SCR:?}"        # the submit above made its log and venv folders there
+pass 'CPU_ON_GPU=1: no CPU grant needed, jobs with one GPU, booked in the ledger'
 export ACCOUNT=plgx-cpu
 assert_not_contains "$(bash "$PIPE" plan --only duke)" 'needs a CPU grant'
 out=$(bash "$PIPE" plan --only fetch,external,pooled_data --datasets duke,tcga_breast)

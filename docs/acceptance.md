@@ -760,3 +760,13 @@ Papers, tasks and models in `workflow-viewer/pooled.js` are written by hand and 
 * **Legacy controller test on Windows.** `tests/slurm_controller_test.slurm` passes up to the
   auto-venv block on Git Bash, then needs `flock`/`rg`. It passes on WSL bash with an `rg` shim
   (`docs/reference-test-results.md`).
+
+### CPU work packed on one GPU, `CPU_ON_GPU=1` (2026-12-24, branch `feat/pack-cpu-on-gpu`)
+
+* Unit tests: `--workers` gives the same reports, images and DICOM deletions as one process (synthetic Duke and MAMA-MIA data).
+* Bash suites with fake Slurm: `pooled_features`, `prepare_external`, `prepare_mama_mia`, `prepare_modules`,
+  `pooled_campaign`, `pipeline`. The full Python suite was not repeated.
+* Timed on the login node (x86_64, one core, synthetic 512x512x170 volumes): Duke conversion with read-back check 20 s per
+  series; real PyRadiomics 7, 11 and 24 s for lesions of 20, 40 and 80 mm, without loading the images; peak memory 1.1 and 1.6 GB.
+* Open: nothing ran on a GH200 node. Unknown: PyRadiomics build on aarch64, speed of 40-64 processes on scratch, and whether
+  the grant's terms allow jobs that leave the GPU idle.

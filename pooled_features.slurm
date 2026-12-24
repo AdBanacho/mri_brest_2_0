@@ -44,6 +44,10 @@ LOG_DIR=${LOG_DIR:-$SCRATCH/slurm}
 GPU_ACCOUNT=${GPU_ACCOUNT:-plgvirtudrel2026-gpu-gh200}
 GPU_PARTITION=${GPU_PARTITION:-plgrid-gpu-gh200}
 PYTHON_BIN=${PYTHON_BIN:-python3}
+# 1: no CPU grant. The radiomics become one job with one GPU (72 cores, 119 GB): stage merge first runs PACK_WORKERS
+# shards side by side, then assembles the table. The GPU itself is not used.
+CPU_ON_GPU=${CPU_ON_GPU:-0}
+PACK_WORKERS=${PACK_WORKERS:-40}
 # ML-bundle exists only for aarch64 (GH200); x86_64 CPU nodes have plain Python, and radiomics needs no PyTorch.
 if [[ "$(uname -m)" == x86_64 ]]; then DEFAULT_MODULE=Python/3.11.5; else DEFAULT_MODULE=ML-bundle; fi
 MODULE_NAME=${MODULE_NAME:-$DEFAULT_MODULE}
@@ -62,6 +66,9 @@ case "$mode" in submit|run) ;; *) fail 'usage: STAGE=mricore|radiomics|merge bas
 case "$STAGE" in mricore|radiomics|merge) ;; *) fail "unknown STAGE='$STAGE' (mricore|radiomics|merge)" ;; esac
 [[ "$PHASE_RULE" == time || "$PHASE_RULE" == index ]] || fail 'PHASE_RULE must be time or index'
 [[ "$RADIOMICS_SHARDS" =~ ^[1-9][0-9]*$ ]] || fail "RADIOMICS_SHARDS must be a positive integer, got '$RADIOMICS_SHARDS'"
+
+[[ "$CPU_ON_GPU" == 0 || "$CPU_ON_GPU" == 1 ]] || fail 'CPU_ON_GPU must be 0 or 1'
+[[ "$PACK_WORKERS" =~ ^[1-9][0-9]*$ ]] || fail "PACK_WORKERS must be a positive integer, got '$PACK_WORKERS'"
 
 # Inputs; behind --dependency an upstream job may still have to write the phase records and masks.
 preflight() {
@@ -120,6 +127,19 @@ if [[ "$mode" == run ]]; then
   fi
   exec {LOCK_FD}>&-
   export OMP_NUM_THREADS=${SLURM_CPUS_PER_TASK:-1} ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=${SLURM_CPUS_PER_TASK:-1}
+  if [[ "$CPU_ON_GPU" == 1 && "$STAGE" == merge ]]; then
+    export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1
+    logs=$FEATURES_ROOT/radiomics/logs; mkdir -p -- "$logs"
+    pids=() failed=0
+    for ((k = 0; k < PACK_WORKERS; k++)); do
+      PYTHONPATH="src${PYTHONPATH:+:$PYTHONPATH}" "$ENV_DIR/bin/python" -m mribreast.prepare "${COMMAND[@]}" \
+        --shard "$k/$PACK_WORKERS" > "$logs/part-${SLURM_JOB_ID:-local}-$k.log" 2>&1 & pids+=($!)
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || failed=$((failed + 1)); done
+    # the assembly below computes what a failed part left, one study at a time
+    printf 'radiomics: %s parts, %s failed (logs: %s)\n' "$PACK_WORKERS" "$failed" "$logs"
+    ((failed * 4 <= PACK_WORKERS)) || fail 'more than a quarter of the parts failed: fix the cause and submit again (finished studies are kept)'
+  fi
   printf '%q ' python -m mribreast.prepare "${COMMAND[@]}"; printf '\n'
   PYTHONPATH="src${PYTHONPATH:+:$PYTHONPATH}" "$ENV_DIR/bin/python" -m mribreast.prepare "${COMMAND[@]}"
   exit 0
@@ -135,6 +155,8 @@ submit() { # stage dependency
   [[ -z "$dep" ]] || args+=(--dependency="$dep")
   if [[ "$stage" == mricore ]]; then
     args+=(--gres=gpu:1 --cpus-per-task=8 --mem=24G --time=12:00:00 --account="$GPU_ACCOUNT" --partition="$GPU_PARTITION")
+  elif [[ "$CPU_ON_GPU" == 1 ]]; then
+    args+=(--gres=gpu:1 --cpus-per-task=72 --mem=119G --time=12:00:00 --account="$GPU_ACCOUNT" --partition="$GPU_PARTITION")
   else
     [[ "$stage" != radiomics ]] || args+=(--array="0-$((RADIOMICS_SHARDS - 1))")
     args+=(--cpus-per-task=2 --mem=8G --time=12:00:00)
@@ -142,7 +164,7 @@ submit() { # stage dependency
     [[ -z "${PARTITION:-}" ]] || args+=(--partition="$PARTITION")
   fi
   args+=(--job-name="pooled_feat_$stage" --chdir="$ROOT" --output="$log.out" --error="$log.err"
-    --export="ALL,PROJECT_ROOT=$ROOT,STAGE=$stage,POOLED_ROOT=$POOLED_ROOT,FEATURES_ROOT=$FEATURES_ROOT,PHASE_RECORDS=$PHASE_RECORDS,MASKS=$MASKS,PHASE_RULE=$PHASE_RULE,MRICORE_REPO=$MRICORE_REPO,CHECKPOINT=$CHECKPOINT,RADIOMICS_SHARDS=$RADIOMICS_SHARDS,VENV_ROOT=$VENV_ROOT")
+    --export="ALL,PROJECT_ROOT=$ROOT,STAGE=$stage,POOLED_ROOT=$POOLED_ROOT,FEATURES_ROOT=$FEATURES_ROOT,PHASE_RECORDS=$PHASE_RECORDS,MASKS=$MASKS,PHASE_RULE=$PHASE_RULE,MRICORE_REPO=$MRICORE_REPO,CHECKPOINT=$CHECKPOINT,RADIOMICS_SHARDS=$RADIOMICS_SHARDS,CPU_ON_GPU=$CPU_ON_GPU,PACK_WORKERS=$PACK_WORKERS,VENV_ROOT=$VENV_ROOT")
   args+=("$ROOT/pooled_features.slurm" run)
   ((${#extra[@]} == 0)) || args+=(-- "${extra[@]}")
   if [[ "$dry_run" == true ]]; then
@@ -154,7 +176,9 @@ submit() { # stage dependency
   printf 'pooled-features %s: Slurm ID %s\n' "$stage" "$JOB_ID"
 }
 [[ "$dry_run" == true ]] || command -v sbatch >/dev/null 2>&1 || fail 'sbatch is unavailable (use --dry-run to inspect)'
-if [[ "$STAGE" == radiomics ]]; then
+if [[ "$STAGE" == radiomics && "$CPU_ON_GPU" == 1 ]]; then
+  submit merge "$dependency"       # one job does both steps
+elif [[ "$STAGE" == radiomics ]]; then
   submit radiomics "$dependency"
   # afterany: the assembly computes what a failed or timed-out task left, so one bad task does not block the table
   submit merge "afterany:$JOB_ID"

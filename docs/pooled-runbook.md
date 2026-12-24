@@ -93,6 +93,12 @@ Conversion, phase records and radiomics are CPU jobs. Without a CPU grant in `AC
 nothing. `fetch` also gets the I-SPY2 tables (about 45 MB, no images); step 10 reads the clinical workbook
 `$S/external/ispy2/meta/ISPY2-Imaging-Cohort-1-Clinical-Data.xlsx`.
 
+**Without a CPU grant:** `export CPU_ON_GPU=1` instead of `ACCOUNT`/`PARTITION`, in every shell that runs `pipeline.sh`.
+Each of these jobs then takes one GH200 on the GPU account and runs many processes side by side on its 72 cores (one GPU
+is billed like 72 cores or 119 GB). The GPU is not used. The jobs count against the 400 GPU-h (ledger kind `pack`).
+Downloads stay on the login node. Not run on Helios yet: try the first job on a few studies, and check that PyRadiomics
+compiles on aarch64 (step 4: put `CPU_ON_GPU=1 PACK_WORKERS=3` before the `STAGE=radiomics` command).
+
 `--datasets` selects the cohorts of the older external check. MAMA-MIA for the pooled study is fetched by `pooled_data`,
 so it does not belong in that list. Downloads run on the login node and can take many hours; `submit` resumes them.
 

@@ -169,6 +169,7 @@ import tempfile  # noqa: E402
 import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
 import zipfile  # noqa: E402
+from concurrent.futures import ProcessPoolExecutor  # noqa: E402
 from dataclasses import dataclass, field  # noqa: E402
 from datetime import date  # noqa: E402
 from typing import Callable, Sequence  # noqa: E402
@@ -694,10 +695,69 @@ def _same_grid(a, b, atol: float = 1e-3) -> bool:
     return tuple(a.shape[:3]) == tuple(b.shape[:3]) and np.allclose(a.affine, b.affine, atol=atol)
 
 
+def _convert_case(job: tuple) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
+    """One case of :func:`convert_cases` (also in a worker process): study row, mask row (or None), audit row."""
+    import nibabel as nib
+
+    row, study_of_series, images_root, masks_root, out, axcodes, mask_source = job
+    out_root = Path(out)
+    case = row["patient_id"]
+    uid = str(row.get(LEGACY_UID_COLUMN, "") or "").strip()
+    uid = "" if uid == "nan" else uid
+    patient = patient_id_for_case(case)
+    study = study_of_series.get(uid) or f"mamamia-{case}"
+    phases = case_phase_files(images_root, case)
+    if not phases:
+        return None, None, {"case_id": case, "status": "missing_images", "detail": ""}
+    mask_row = None
+    try:
+        loaded = [nib.load(str(p)) for p in phases]
+        reference = loaded[0]
+        bad = [p.name for p, img in zip(phases, loaded) if not _same_grid(img, reference)]
+        if bad:
+            return None, None, {"case_id": case, "status": "phase_geometry_mismatch", "detail": ";".join(bad)}
+        series = [series_id_for(case, _phase_of(case, p)) for p in phases]
+        for image, sid in zip(loaded, series):
+            target = out_root / "nifti" / f"{sid}.nii.gz"
+            if not target.is_file():
+                _save_atomic(_reorient(image, axcodes), target)
+        converted = _reorient(reference, axcodes)
+        status, detail = "ok", ""
+        mask_path = Path(masks_root) / f"{case}.nii.gz"
+        if not mask_path.is_file():
+            status = "missing_mask"
+        else:
+            mask = nib.load(str(mask_path))
+            if not _same_grid(mask, reference):
+                status, detail = "mask_geometry_mismatch", f"mask {mask.shape[:3]} vs image {reference.shape[:3]}"
+            else:
+                target = out_root / "masks" / f"{case}.nii.gz"
+                if not target.is_file():
+                    data = (np.asanyarray(mask.dataobj) > 0).astype(np.uint8)
+                    binary = nib.Nifti1Image(data, mask.affine)
+                    binary.set_qform(mask.affine, code=1)
+                    binary.set_sform(mask.affine, code=1)
+                    _save_atomic(_reorient(binary, axcodes), target)
+                mask_row = {"patient_id": patient, "study_id": study, "series_id": series[0], "slice_id": "",
+                            "path": f"masks/{case}.nii.gz", "class_codes": CLASS_CODES_JSON, "source": "manual",
+                            "model_id": f"mama-mia-{mask_source}", "model_version": PROJECT_ID,
+                            "grid_source": series[1] if len(series) > 1 else series[0],
+                            "training_provenance": "frozen_external", "known_overlap": MASK_KNOWN_OVERLAP}
+        study_row = {"patient_id": patient, "study_id": study, "series_uids": "|".join(series),
+                     "collection": collection_of(case), "case_id": case, "tcia_series_uid": uid,
+                     "n_phases": len(series), "source_axcodes": "".join(nib.aff2axcodes(reference.affine)),
+                     "axcodes": "".join(nib.aff2axcodes(converted.affine)),
+                     "shape": "x".join(str(int(v)) for v in converted.shape[:3]),
+                     "spacing": "x".join(f"{float(v):.4g}" for v in converted.header.get_zooms()[:3])}
+        return study_row, mask_row, {"case_id": case, "status": status, "detail": detail}
+    except Exception as error:  # noqa: BLE001 - recorded per case; the run continues
+        return None, mask_row, {"case_id": case, "status": "error", "detail": f"{type(error).__name__}: {error}"}
+
+
 def convert_cases(info: pd.DataFrame, images_root: str | os.PathLike, masks_root: str | os.PathLike,
                   out_root: str | os.PathLike, *, collections: Iterable[str] | None = None, limit: int = 0,
-                  axcodes: str = "LPS", duke_metadata: pd.DataFrame | None = None, mask_source: str = "expert"
-                  ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+                  axcodes: str = "LPS", duke_metadata: pd.DataFrame | None = None, mask_source: str = "expert",
+                  workers: int = 1) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """MAMA-MIA images + masks -> our layout under ``out_root``.
 
     * ``nifti/<series_id>.nii.gz`` per phase (:func:`series_id_for`), reoriented losslessly (axis permutation
@@ -710,9 +770,8 @@ def convert_cases(info: pd.DataFrame, images_root: str | os.PathLike, masks_root
 
     Resumable: existing outputs are reused, and ``conversion.json`` pins the settings (a different value
     raises).  Duke cases get ``patient_id = Breast_MRI_NNN`` and, with ``duke_metadata``, their Study UID.
+    ``workers`` processes convert cases side by side; the result is the same.
     """
-    import nibabel as nib
-
     from mribreast.artifacts.core import read_json, write_json_atomic, write_text_atomic
     from mribreast.imaging.masks.local import mask_manifest_frame
 
@@ -731,60 +790,16 @@ def convert_cases(info: pd.DataFrame, images_root: str | os.PathLike, masks_root
         rows = rows[rows["dataset"].isin({c.upper() for c in collections})]
     if limit:
         rows = rows.head(limit)
-    studies, masks, audit = [], [], []
-    for row in rows.to_dict("records"):
-        case = row["patient_id"]
-        uid = str(row.get(LEGACY_UID_COLUMN, "") or "").strip()
-        uid = "" if uid == "nan" else uid
-        patient = patient_id_for_case(case)
-        study = study_of_series.get(uid) or f"mamamia-{case}"
-        phases = case_phase_files(images_root, case)
-        if not phases:
-            audit.append({"case_id": case, "status": "missing_images", "detail": ""})
-            continue
-        try:
-            loaded = [nib.load(str(p)) for p in phases]
-            reference = loaded[0]
-            bad = [p.name for p, img in zip(phases, loaded) if not _same_grid(img, reference)]
-            if bad:
-                audit.append({"case_id": case, "status": "phase_geometry_mismatch", "detail": ";".join(bad)})
-                continue
-            series = [series_id_for(case, _phase_of(case, p)) for p in phases]
-            for image, sid in zip(loaded, series):
-                target = out_root / "nifti" / f"{sid}.nii.gz"
-                if not target.is_file():
-                    _save_atomic(_reorient(image, axcodes), target)
-            converted = _reorient(reference, axcodes)
-            status, detail = "ok", ""
-            mask_path = Path(masks_root) / f"{case}.nii.gz"
-            if not mask_path.is_file():
-                status = "missing_mask"
-            else:
-                mask = nib.load(str(mask_path))
-                if not _same_grid(mask, reference):
-                    status, detail = "mask_geometry_mismatch", f"mask {mask.shape[:3]} vs image {reference.shape[:3]}"
-                else:
-                    target = out_root / "masks" / f"{case}.nii.gz"
-                    if not target.is_file():
-                        data = (np.asanyarray(mask.dataobj) > 0).astype(np.uint8)
-                        binary = nib.Nifti1Image(data, mask.affine)
-                        binary.set_qform(mask.affine, code=1)
-                        binary.set_sform(mask.affine, code=1)
-                        _save_atomic(_reorient(binary, axcodes), target)
-                    masks.append({"patient_id": patient, "study_id": study, "series_id": series[0], "slice_id": "",
-                                  "path": f"masks/{case}.nii.gz", "class_codes": CLASS_CODES_JSON, "source": "manual",
-                                  "model_id": f"mama-mia-{mask_source}", "model_version": PROJECT_ID,
-                                  "grid_source": series[1] if len(series) > 1 else series[0],
-                                  "training_provenance": "frozen_external", "known_overlap": MASK_KNOWN_OVERLAP})
-            studies.append({"patient_id": patient, "study_id": study, "series_uids": "|".join(series),
-                            "collection": collection_of(case), "case_id": case, "tcia_series_uid": uid,
-                            "n_phases": len(series), "source_axcodes": "".join(nib.aff2axcodes(reference.affine)),
-                            "axcodes": "".join(nib.aff2axcodes(converted.affine)),
-                            "shape": "x".join(str(int(v)) for v in converted.shape[:3]),
-                            "spacing": "x".join(f"{float(v):.4g}" for v in converted.header.get_zooms()[:3])})
-            audit.append({"case_id": case, "status": status, "detail": detail})
-        except Exception as error:  # noqa: BLE001 - recorded per case; the run continues
-            audit.append({"case_id": case, "status": "error", "detail": f"{type(error).__name__}: {error}"})
+    jobs = [(row, study_of_series, str(images_root), str(masks_root), str(out_root), axcodes, mask_source)
+            for row in rows.to_dict("records")]
+    if workers > 1 and len(jobs) > 1:
+        with ProcessPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
+            results = list(pool.map(_convert_case, jobs))      # in the order of the cases, as with one process
+    else:
+        results = [_convert_case(job) for job in jobs]
+    studies = [study for study, _, _ in results if study is not None]
+    masks = [mask for _, mask, _ in results if mask is not None]
+    audit = [row for _, _, row in results]
     study_frame = pd.DataFrame(studies, columns=list(STUDY_COLUMNS))
     mask_frame = mask_manifest_frame(masks) if masks else mask_manifest_frame(
         [{"patient_id": "", "study_id": "", "series_id": "", "slice_id": "", "path": ""}]).iloc[0:0]
@@ -1183,7 +1198,7 @@ def _cmd_convert(args) -> int:
     collections = pooled_image_collections(args.collections, allow_duke_images=args.allow_duke_images)
     studies, masks, audit = convert_cases(info, args.images_root, args.masks_root, args.out_root,
                                           collections=collections, limit=args.limit, axcodes=args.axcodes,
-                                          duke_metadata=duke, mask_source=args.mask_source)
+                                          duke_metadata=duke, mask_source=args.mask_source, workers=args.workers)
     counts = _counts(audit["status"])
     print(f"mama-mia-convert: {len(studies)} studies, {len(masks)} masks, status {counts}")
     return 0 if set(counts) <= {"ok"} else 1
@@ -1265,6 +1280,7 @@ def add_parser(sub) -> None:
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--axcodes", default="LPS", help="target nibabel axis codes or 'keep' (default LPS, as our converter)")
     p.add_argument("--mask_source", default="expert", choices=("expert", "automatic"))
+    p.add_argument("--workers", type=int, default=1, help="cases converted side by side (processes)")
     p.set_defaults(func=_cmd_convert)
     p = sub.add_parser("mama-mia-box-check", help="Duke annotation boxes vs MAMA-MIA expert-mask boxes")
     p.add_argument("--table", required=True)

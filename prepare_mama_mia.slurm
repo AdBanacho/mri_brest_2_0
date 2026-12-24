@@ -66,6 +66,11 @@ TCGA_ROOT=${TCGA_ROOT:-/net/scratch/hscra/plgrid/plgabanacho/mri_brest_2_0/exter
 PHASE_SOURCES=${PHASE_SOURCES:-mama_mia tcga_breast duke}
 # Published patient counts (docs/datasets/): another number selected goes to the list the user approves.
 EXPECTED_PATIENTS=${EXPECTED_PATIENTS:-DUKE=922 ISPY1=171 ISPY2=980 NACT=64 TCGA-BRCA=91}
+# Processes of the conversion. pipeline.sh CPU_ON_GPU=1 sets 40 and asks for one GPU with its 72 cores and 119 GB; memory
+# sets the number (all phases of one study at a time in each process).
+WORKERS=${WORKERS:-1}
+[[ "$WORKERS" =~ ^[1-9][0-9]*$ ]] || { echo "prepare_mama_mia: WORKERS must be a positive integer" >&2; exit 2; }
+((WORKERS == 1)) || export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1
 ALLOW_INCOMPLETE=${ALLOW_INCOMPLETE:-0}   # 1: write phase records although studies were never processed (tests)
 
 case "$STAGE" in
@@ -124,7 +129,7 @@ if [[ "$STAGE" == convert || "$STAGE" == all ]]; then
   [[ ! -e "$METADATA" ]] || meta=(--metadata_file "$METADATA")
   run mama-mia-convert --table "$TABLE" --images_root "$OUT_ROOT/raw/images" \
     --masks_root "$OUT_ROOT/raw/segmentations/expert" --out_root "$OUT_ROOT/converted" \
-    --collections "${image_collections[@]}" --axcodes "$AXCODES" "${meta[@]}" "${extra[@]}"
+    --collections "${image_collections[@]}" --axcodes "$AXCODES" --workers "$WORKERS" "${meta[@]}" "${extra[@]}"
 fi
 if [[ "$STAGE" == box-check || "$STAGE" == all ]]; then
   run mama-mia-box-check --table "$TABLE" --annotation_boxes_file "$BOXES" \

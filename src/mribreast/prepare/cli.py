@@ -60,7 +60,7 @@ def _dicom_to_nifti(args: argparse.Namespace) -> int:
 
     report = dicom_to_nifti.convert_tree(args.download_root, args.image_root, backend=args.backend,
                                          overwrite=args.overwrite, purge_verified=args.purge_verified,
-                                         orientation=args.orientation)
+                                         orientation=args.orientation, workers=args.workers)
     out = Path(args.image_root) / dicom_to_nifti.SIDE_CAR_DIR / "conversion_report.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     frame = pd.DataFrame(report)
@@ -234,6 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="flip axial series to these axis codes (pooled Duke); default: the axes of the DICOM images")
     p.add_argument("--purge_verified", action="store_true",
                    help="delete the DICOM of a series once its NIfTI was read back and equals it; merge the report")
+    p.add_argument("--workers", type=int, default=1, help="series converted side by side (processes)")
     p.set_defaults(func=_dicom_to_nifti)
     p = sub.add_parser("nifti-info", help="list geometry of converted NIfTI files")
     p.add_argument("--image_root", required=True)

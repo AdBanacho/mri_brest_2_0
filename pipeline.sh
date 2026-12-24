@@ -39,6 +39,8 @@
 # Settings (environment): EXTERNAL_ROOT (default <base.conf SCRATCH>/external)  STATE_DIR (<SCRATCH>/pipeline)
 #   COMPUTE_INTERNET=0|1 (default 0: downloads run on the login node; 1: as Slurm jobs, compute-node HTTPS unverified)
 #   ACCOUNT PARTITION (CPU jobs: a CPU grant, on Helios *-cpu; without one nothing that needs a CPU job is downloaded)
+#   CPU_ON_GPU=1 (default 0; without a CPU grant): conversion, phase records and radiomics run as jobs with one GPU on
+#             the GPU account, many processes side by side on its 72 cores; booked in the GPU ledger (kind pack)
 #   SUBSET=pilot|full (I-SPY2)  SYNAPSE (MAMA-MIA token: interactive shell only; never reaches a job or a command line)
 #   MRI_FOUNDATION_REPO (default <project>/../mri_foundation)  CAMPAIGN_RUNS="B01 A01" (campaign run-file filter)
 #   TARGETS_RUNS="T01 T02" (targets run-file filter)  FULL_COHORT_IMAGES=0|1 (targets image runs, default 0)
@@ -72,7 +74,7 @@ MRI_FOUNDATION_GIT=https://github.com/mazurowski-lab/mri_foundation.git         
 SAM_URL=https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth             # mri_foundation README
 MRICORE_DRIVE='https://drive.google.com/file/d/1nPkTI3H0vsujlzwY8jxjKwAbOCTJv4yW/view'  # mri_foundation README
 
-usage() { sed -n '2,55p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,57p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------------ arguments
 command=${1:-}
@@ -171,6 +173,9 @@ STATE_DIR=${STATE_DIR:-$C_SCRATCH/pipeline}
 JOBS=$STATE_DIR/jobs.tsv
 COMPUTE_INTERNET=${COMPUTE_INTERNET:-0}
 [[ "$COMPUTE_INTERNET" == 0 || "$COMPUTE_INTERNET" == 1 ]] || fail 'COMPUTE_INTERNET must be 0 or 1'
+export CPU_ON_GPU=${CPU_ON_GPU:-0}
+[[ "$CPU_ON_GPU" == 0 || "$CPU_ON_GPU" == 1 ]] || fail 'CPU_ON_GPU must be 0 or 1'
+[[ "$CPU_ON_GPU" == 0 || "$COMPUTE_INTERNET" == 0 ]] || fail 'CPU_ON_GPU=1 needs COMPUTE_INTERNET=0: a download never holds a GPU'
 EXTCHECK_ALPHA=${EXTCHECK_ALPHA:-0.5}
 POOLED_ROOT=${POOLED_ROOT:-$C_SCRATCH/pooled}
 MAMA_ROOT=${MAMA_ROOT:-$C_SCRATCH/mama_mia}
@@ -190,7 +195,7 @@ read -r -a POOLED_FILTERS <<< "${POOLED_RUNS:-}"
 SEG_FOLDS=(loco-DUKE loco-ISPY1 loco-ISPY2 loco-NACT final)   # segment_mri_core.slurm SEG_ARRAY 0-4, in this order
 SEG_MIN_STEPS=${SEG_MIN_STEPS:-6000}   # steps of a real segmentation fold (prepare/segmentation/train.py default)
 if [[ -f "$POOLED_DIR/budget.sh" ]]; then source "$POOLED_DIR/budget.sh"
-else prep_budget_open() { :; }; ledger_add() { :; }; submit_lock() { :; }; job_never() { false; }; declare -A PREP_HOURS=(); fi
+else prep_budget_open() { :; }; ledger_add() { :; }; submit_lock() { :; }; job_never() { false; }; gpu_room() { :; }; declare -A PREP_HOURS=() PACK_HOURS=(); fi
 DUKE_DIGEST_NAME=$(basename -- "${CV[3]}")
 MRI_FOUNDATION_REPO=$(realpath -m -- "${MRI_FOUNDATION_REPO:-$ROOT/../mri_foundation}")
 DUKE_NIFTI=$EXTERNAL_ROOT/duke/nifti
@@ -411,7 +416,15 @@ stage_fetch() {
   done
 }
 
+pack_ledger() { # name job kind-of-work: a CPU job that holds one GPU counts against the 400 GPU-h
+  [[ $CPU_ON_GPU == 0 || -z "$2" ]] || is_dry || ledger_add pack "$1" "$2" 1 "${PACK_HOURS[$3]:-1}"
+}
 cpu_account() { # what -> status 1 (submit) when its CPU jobs have no CPU grant; asked before any download
+  if [[ $CPU_ON_GPU == 1 ]]; then
+    local why; why=$(gpu_room 10 "$1 on a GPU node")      # more than any one stage is booked with
+    [[ -z "$why" ]] || { say "$why"; is_dry || return 1; }
+    say "$1: no CPU grant, one GPU per job on the GPU account (CPU_ON_GPU=1)"; return 0
+  fi
   [[ -z "${ACCOUNT:-}" || "$ACCOUNT" == *-gpu-* ]] || return 0
   say "BLOCKED: $1 needs a CPU grant in ACCOUNT (now '${ACCOUNT:-}'): the CPU partition does not accept the GPU account"
   is_dry || { say 'nothing downloaded or started'; return 1; }
@@ -446,7 +459,7 @@ stage_duke() {
   capture env DATASET=duke FROM_STAGE=$from PURGE_DICOM=1 EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
   id=$(slurm_id 'convert: '); id=${id:-$(placeholder duke.convert)}
   [[ -n "$id" ]] || fail 'no convert job id in the prepare_external.slurm output'
-  record duke.convert "$id"; DEP_DUKE=afterany:$id
+  record duke.convert "$id"; pack_ledger duke "$id" duke; DEP_DUKE=afterany:$id
 }
 
 stage_mricore() {
@@ -595,6 +608,7 @@ stage_external() {
     capture env DATASET="$ds" FROM_STAGE=$from EXTERNAL_ROOT="$EXTERNAL_ROOT" bash "$ROOT/prepare_external.slurm" submit "${dry[@]+"${dry[@]}"}"
     id=$(slurm_id 'cohort: '); id=${id:-$(placeholder "ext.$ds.cohort")}
     [[ -n "$id" ]] || fail "$ds: no cohort job id in the prepare_external.slurm output"
+    pack_ledger "ext.$ds.convert" "$(slurm_id 'convert: ')" external; pack_ledger "ext.$ds.cohort" "$id" external
     record "ext.$ds.cohort" "$id"; EXT_COHORT[$ds]=$id
   done
 }
@@ -661,7 +675,7 @@ duke_full_batches() { # download part k here -> convert job -> its DICOM is dele
     unit=pooled.duke.batch; ((k < DUKE_BATCHES - 1)) || unit=pooled.duke.convert
     id=$(slurm_id 'convert: '); id=${id:-$(placeholder "$unit")}
     [[ -n "$id" ]] || fail 'no Duke full-cohort convert job id in the prepare_external.slurm output'
-    record "$unit" "$id"
+    record "$unit" "$id"; pack_ledger "${unit#pooled.}" "$id" duke
     if ((k == DUKE_BATCHES - 1)); then DUKE_LAST=$id
     elif ! is_dry; then duke_wait_convert "$id"; after=; duke_check_left "$size"; fi
   done
@@ -670,10 +684,16 @@ JOB_ID= DUKE_LAST=
 pooled_job() { # unit dependency KEY=VALUE... -> queue prepare_mama_mia.slurm (CPU job); id in JOB_ID
   local unit=$1 dep=$2; shift 2
   local log=$C_SCRATCH/slurm
+  [[ $CPU_ON_GPU == 0 || $unit != pooled.mama.convert ]] || set -- "$@" WORKERS=40
   local -a args=(--parsable --chdir="$ROOT" --job-name="pooled_${unit##*.}" --output="$log/prepare_mama_mia-%x-%j.out"
                  --error="$log/prepare_mama_mia-%x-%j.err" --export="ALL,$(IFS=,; printf '%s' "$*")")
-  [[ -z "${ACCOUNT:-}" ]] || args+=(--account="$ACCOUNT")
-  [[ -z "${PARTITION:-}" ]] || args+=(--partition="$PARTITION")
+  if [[ $CPU_ON_GPU == 1 ]]; then
+    args+=(--account="${GPU_ACCOUNT:-plgvirtudrel2026-gpu-gh200}" --partition="${GPU_PARTITION:-plgrid-gpu-gh200}" --gres=gpu:1)
+    if [[ $unit == pooled.mama.convert ]]; then args+=(--cpus-per-task=72 --mem=119G --time=06:00:00); fi
+  else
+    [[ -z "${ACCOUNT:-}" ]] || args+=(--account="$ACCOUNT")
+    [[ -z "${PARTITION:-}" ]] || args+=(--partition="$PARTITION")
+  fi
   [[ -z "$dep" ]] || args+=(--dependency="$dep")
   if is_dry; then say "would submit: $(cmdline sbatch "${args[@]}" "$ROOT/prepare_mama_mia.slurm")"; JOB_ID=$(placeholder "$unit"); return 0; fi
   mkdir -p -- "$log"
@@ -682,6 +702,7 @@ pooled_job() { # unit dependency KEY=VALUE... -> queue prepare_mama_mia.slurm (C
   JOB_ID=${JOB_ID%%;*}
   say "submitted $unit: Slurm ID $JOB_ID"
   record "$unit" "$JOB_ID"
+  if [[ $unit == pooled.phases ]]; then pack_ledger phases "$JOB_ID" phases; else pack_ledger mama.convert "$JOB_ID" mama; fi
 }
 
 cohort_note() { local why; why=$(pooled_incomplete "$1"); [[ -z "$why" ]] || say "$why"; }
@@ -848,6 +869,7 @@ feat_job() { # stage dependency -> submit pooled_features.slurm STAGE=<stage>; i
   for s in mricore radiomics merge; do
     id=$(slurm_id "pooled-features $s: "); [[ -z "$id" ]] || record "pooled.feat.$s" "$id"
     [[ -z "$id" || $s != mricore ]] || prep_ledger feat.mricore "$id" "${PREP_HOURS[mricore]:-0}"   # the others use no GPU
+    [[ $s != merge ]] || pack_ledger feat.radiomics "$id" radiomics    # unless CPU_ON_GPU=1
   done
   [[ -n "$(slurm_id)" ]] || fail "no Slurm ID for pooled features ($stage) in the pooled_features.slurm output"
 }

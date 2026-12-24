@@ -31,6 +31,7 @@ import json
 import os
 import shutil
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -386,17 +387,40 @@ def _remove_series(series_dir: Path, uid: str, output_root: Path) -> None:
     shutil.rmtree(trash)
 
 
+def _convert_one(job: tuple[str, str, str, str, bool, str | None, bool]) -> dict[str, Any]:
+    """One series of :func:`convert_tree` (also in a worker process): its report row; errors never leave this function."""
+    directory, uid, output_root, backend, overwrite, orientation, purge_verified = job
+    try:
+        row = convert_series(directory, uid, output_root, backend=backend, overwrite=overwrite, orientation=orientation)
+        if purge_verified:
+            try:
+                verify_series(directory, uid, output_root, backend=backend, orientation=orientation)
+                _remove_series(Path(directory), uid, Path(output_root))
+            except (ConversionError, OSError) as error:
+                row.update(status="verify_failed", error=f"{type(error).__name__}: {error}")
+        return row
+    except SeriesUidMismatch as error:
+        status, text = "uid_mismatch", str(error)
+    except GeometryError as error:
+        status, text = "geometry_error", str(error)
+    except ConversionError as error:
+        status, text = "failed", str(error)
+    except Exception as error:  # noqa: BLE001 - one unreadable series must not stop the others
+        status, text = "failed", f"{type(error).__name__}: {error}"
+    return {"series_uid": uid, "status": status, "output": "", "error": text}
+
+
 def convert_tree(download_root: str | os.PathLike, output_root: str | os.PathLike, *,
                  expected: Iterable[tuple[str, str]] | None = None, backend: str = "nibabel",
                  overwrite: bool = False, purge_verified: bool = False,
-                 orientation: str | None = None) -> list[dict[str, Any]]:
+                 orientation: str | None = None, workers: int = 1) -> list[dict[str, Any]]:
     """Convert every series directory below ``download_root``.
 
     ``expected`` yields ``(directory name, SeriesInstanceUID)``; by default the
     directory name is the expected UID (layout written by :mod:`.nbia` and by
     ``tcia_utils``).  Failures are reported per series and never published.
     ``purge_verified`` deletes the DICOM of each series after :func:`verify_series` passed; a series that fails
-    (status ``verify_failed``) keeps its DICOM.
+    (status ``verify_failed``) keeps its DICOM. ``workers`` processes convert series side by side; the result is the same.
     """
     download_root = Path(download_root)
     if purge_verified and download_root.is_dir():
@@ -405,27 +429,12 @@ def convert_tree(download_root: str | os.PathLike, output_root: str | os.PathLik
                 shutil.rmtree(left)
     pairs: Sequence[tuple[str, str]] = list(expected) if expected is not None else [
         (p.name, p.name) for p in sorted(download_root.iterdir()) if p.is_dir() and not p.name.startswith(".")]
-    report = []
-    for directory, uid in pairs:
-        try:
-            report.append(convert_series(download_root / directory, uid, output_root, backend=backend,
-                                         overwrite=overwrite, orientation=orientation))
-            if purge_verified:
-                try:
-                    verify_series(download_root / directory, uid, output_root, backend=backend, orientation=orientation)
-                    _remove_series(download_root / directory, uid, Path(output_root))
-                except (ConversionError, OSError) as error:
-                    report[-1].update(status="verify_failed", error=f"{type(error).__name__}: {error}")
-        except SeriesUidMismatch as error:
-            report.append({"series_uid": uid, "status": "uid_mismatch", "output": "", "error": str(error)})
-        except GeometryError as error:
-            report.append({"series_uid": uid, "status": "geometry_error", "output": "", "error": str(error)})
-        except ConversionError as error:
-            report.append({"series_uid": uid, "status": "failed", "output": "", "error": str(error)})
-        except Exception as error:  # noqa: BLE001 - one unreadable series must not stop the others
-            report.append({"series_uid": uid, "status": "failed", "output": "",
-                           "error": f"{type(error).__name__}: {error}"})
-    return report
+    jobs = [(str(download_root / directory), uid, str(output_root), backend, overwrite, orientation, purge_verified)
+            for directory, uid in pairs]
+    if workers > 1 and len(jobs) > 1:
+        with ProcessPoolExecutor(max_workers=min(workers, len(jobs))) as pool:
+            return list(pool.map(_convert_one, jobs))          # rows in the order of the series, as with one process
+    return [_convert_one(job) for job in jobs]
 
 
 def merge_report(previous: Iterable[dict[str, Any]], report: Sequence[dict[str, Any]],

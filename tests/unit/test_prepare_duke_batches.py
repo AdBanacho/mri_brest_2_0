@@ -4,6 +4,7 @@ downloaded again; downloads stop before the storage or file limit."""
 from __future__ import annotations
 
 import json
+import shutil
 
 import numpy as np
 import pandas as pd
@@ -199,3 +200,20 @@ def test_quota_of_the_right_file_system(tmp_path, monkeypatch):
         raise FileNotFoundError("hpc-fs")
 
     assert ext.storage_state(tmp_path / "SCRATCH", missing)["source"] == "disk"
+
+
+def test_workers_give_the_same_report_files_and_deletions(tmp_path):
+    dl, good = tmp_path / "dl", []
+    for _ in range(4):
+        good.append(_series(dl))
+    short = _series(dl, files=SLICES + 1)
+    (dl / "not-a-series").mkdir()
+    shutil.copytree(dl, tmp_path / "dl2")
+    one = d2n.convert_tree(dl, tmp_path / "a", purge_verified=True, orientation="LPS")
+    many = d2n.convert_tree(tmp_path / "dl2", tmp_path / "b", purge_verified=True, orientation="LPS", workers=3)
+    assert [(r["series_uid"], r["status"]) for r in one] == [(r["series_uid"], r["status"]) for r in many]
+    assert {r["status"] for r in many} == {"converted", "verify_failed", "failed"}
+    assert sorted(p.name for p in (tmp_path / "dl2").iterdir()) == sorted([short, "not-a-series"])
+    for uid in good:
+        a, b = (nib.load(str(tmp_path / x / f"{uid}.nii.gz")) for x in "ab")
+        assert np.array_equal(np.asanyarray(a.dataobj), np.asanyarray(b.dataobj)) and np.array_equal(a.affine, b.affine)

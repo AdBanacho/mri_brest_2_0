@@ -158,4 +158,24 @@ assert_eq "$(arg_value --shard "$(last_py)")/$(arg_value --num_shards "$(last_py
 expect_fail_msg 'BATCH must be k/n' env DATASET=duke STAGE=download BATCH=4 bash "$JOB" run
 pass 'MAMA-MIA convert/download (login node, token only in the environment) and Duke dicom-to-nifti'
 
+
+# CPU_ON_GPU=1: one job with one GPU instead of a CPU array; the parts run side by side
+out=$(CPU_ON_GPU=1 DATASET=tcga_breast FROM_STAGE=convert bash "$JOB" submit --dry-run)
+for want in --gres=gpu:1 --cpus-per-task=72 --mem=119G --array=0-0 --account=plgvirtudrel2026-gpu-gh200; do assert_contains "$out" "$want"; done
+assert_not_contains "$out" 'test-cpu'
+assert_eq "$(grep -c -- '--cpus-per-task=72' <<< "$out")" 1 'the cohort job stays small'
+expect_fail_msg 'downloads never hold a GPU' env CPU_ON_GPU=1 DATASET=tcga_breast bash "$JOB" submit --dry-run
+mkdir -p "$EXTERNAL_ROOT/tcga_breast/meta" "$EXTERNAL_ROOT/duke/meta"
+touch "$EXTERNAL_ROOT/tcga_breast/download_list.csv" "$EXTERNAL_ROOT/duke/download_list.csv"
+reset_py
+CPU_ON_GPU=1 CONVERT_TASKS=3 DATASET=tcga_breast STAGE=convert SLURM_JOB_ID=8 bash "$JOB" > "$TMP/pack.out" 2>&1 || die "packed convert: $(cat "$TMP/pack.out")"
+assert_eq "$(for f in "$FAKE_PY_LOG"/*.lines; do arg_value --shard "$f"; done | sort | tr '\n' ' ')" '0/3 1/3 2/3 ' 'every part once'
+FAKE_PY_EXIT=1 CPU_ON_GPU=1 CONVERT_TASKS=3 DATASET=tcga_breast STAGE=convert SLURM_JOB_ID=8 bash "$JOB" > "$TMP/pack.out" 2>&1 && die 'failed parts not reported'
+assert_contains "$(cat "$TMP/pack.out")" '3 parts, 3 failed'
+CPU_ON_GPU=1 PACK_WORKERS=50 DATASET=duke STAGE=convert SLURM_JOB_ID=8 bash "$JOB" > /dev/null
+assert_eq "$(arg_value --workers "$(last_py)")" 50 'duke: worker processes'
+CPU_ON_GPU=0 DATASET=duke STAGE=convert SLURM_JOB_ID=8 bash "$JOB" > /dev/null
+! grep -qx -- '--workers' "$(last_py)" || die 'workers on a CPU job'
+pass 'CPU_ON_GPU=1: conversion packed on one GPU; downloads refused; failures reported'
+
 printf 'All %d external-cohort job checks passed\n' "$PASSED"

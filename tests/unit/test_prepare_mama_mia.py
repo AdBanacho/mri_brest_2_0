@@ -418,6 +418,25 @@ def test_mama07_convert_restores_converter_grid_and_writes_manifest(tmp_path):
         mama_mia.convert_cases(info, tmp_path / "images", tmp_path / "masks", out, axcodes="keep")
 
 
+def test_mama07b_workers_give_the_same_tables_and_images(tmp_path):
+    phases = [np.full(SHAPE, k, np.float32) for k in range(2)]
+    mask = np.zeros(SHAPE, np.uint8)
+    mask[5:9, 10:14, 20:25] = 1
+    _write_case(tmp_path, "DUKE_001", phases, mask)
+    _write_case(tmp_path, "ISPY1_1001", phases, mask, axcodes="PSR")
+    _write_case(tmp_path, "NACT_01", phases, None)
+    args = (_info_frame(), tmp_path / "images", tmp_path / "masks")
+    one = mama_mia.convert_cases(*args, tmp_path / "a")
+    many = mama_mia.convert_cases(*args, tmp_path / "b", workers=3)
+    for a, b in zip(one, many):
+        pd.testing.assert_frame_equal(a, b)
+    files = sorted(p.relative_to(tmp_path / "a") for p in (tmp_path / "a").rglob("*.nii.gz"))
+    assert files == sorted(p.relative_to(tmp_path / "b") for p in (tmp_path / "b").rglob("*.nii.gz")) and len(files) == 8
+    for f in files:
+        np.testing.assert_array_equal(np.asanyarray(nib.load(tmp_path / "a" / f).dataobj),
+                                      np.asanyarray(nib.load(tmp_path / "b" / f).dataobj))
+
+
 def test_mama08_phase_geometry_mismatch_is_audited(tmp_path):
     folder = tmp_path / "images" / "DUKE_001"
     folder.mkdir(parents=True)
