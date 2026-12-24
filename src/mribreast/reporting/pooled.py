@@ -28,7 +28,7 @@ from mribreast.reporting import pooled_figures as pf
 from mribreast.reporting.journals import JOURNALS, Journal, describe, estimate_pages, place, text_limits
 from mribreast.reporting.paper import _json_clean, _md, box_reading, compare, load_runs, match_run, model_metrics
 from mribreast.reporting.pooled_analysis import (COMPARATORS, MAIN_TARGET, PRIMARY_GROUP, RECEPTOR_TARGETS, SAHA_2018,
-                                                 STRICT_TARGET, SUBTYPE_TARGET, TARGET_NAMES, Analysis, Test)
+                                                 STRICT_TARGET, SUBTYPE_TARGET, TARGET_NAMES, Analysis, Test, recorded)
 from mribreast.reporting.pooled_cohort import SUBTYPES
 from mribreast.reporting.pooled_runs import (COLLECTION_NAMES, EXTERNAL, GROUP_NAMES, GROUPS, MODEL_NAMES, PRIMARY_SEED, Cell,
                                              Missing, load_book)
@@ -211,6 +211,9 @@ class Paper:
         """Rows for ``(head, model, target, held_out, scheme)``; an absent evaluation gives a "pending" row."""
         rows = []
         for head, model, target, held_out, scheme in entries:
+            if not recorded(target, held_out):
+                rows.append({**head, "AUC (95% CI)": "not recorded"})
+                continue
             try:
                 cell = self.an.cell(model, target, held_out, scheme)
                 rows.append(self.metric_row(cell, head))
@@ -400,15 +403,21 @@ class Paper:
         self.figure(slot, "fig3_roc", pf.roc_panels, panels, 3 if self.study == "pcr" else 4)
 
     # ------------------------------------------------------------------------------------------- Fig 4
-    def _forest_block(self, slot: Slot, header: str, get: Callable[[str], dict[str, Any]], summary: Callable[[], dict[str, Any]]
-                      ) -> list[dict[str, Any]]:
+    def _forest_block(self, slot: Slot, header: str, get: Callable[[str], dict[str, Any]], summary: Callable[[], dict[str, Any]],
+                      target: str) -> list[dict[str, Any]]:
+        """A target that one collection does not record has no random-effects row (user, 2026-12-24)."""
         rows: list[dict[str, Any]] = [{"kind": "header", "label": header}]
         for g in GROUPS:
+            if not recorded(target, g):
+                rows.append({"kind": "absent", "label": GROUP_NAMES[g]})
+                continue
             try:
                 rows.append({"kind": "study", "label": GROUP_NAMES[g], **get(g)})
             except Missing as error:
                 slot.lack(str(error))
                 rows.append({"kind": "pending", "label": GROUP_NAMES[g]})
+        if any(r["kind"] == "absent" for r in rows):
+            return rows
         try:
             s = summary()
             slot.cite(*s["sources"])
@@ -437,7 +446,7 @@ class Paper:
         else:
             blocks = [(TARGET_NAMES[t], "R2", t) for t in RECEPTOR_TARGETS]
         rows = [r for name, m, t in blocks for r in
-                self._forest_block(slot, name, self._auc_entry(slot, m, t), lambda m=m, t=t: self.an.summary_auc(m, t))]
+                self._forest_block(slot, name, self._auc_entry(slot, m, t), lambda m=m, t=t: self.an.summary_auc(m, t), t)]
         panels = [{"title": "AUC by held-out collection", "xlabel": "AUC (95% CI)", "reference": 0.5, "rows": rows, "xlim": (0.2, 1.0)}]
         if self.study == "pcr":
             def delta(g: str) -> dict[str, Any]:
@@ -450,7 +459,7 @@ class Paper:
                         "events": r["events"], **_source(t.sources[0])}
             panels.append({"title": "Difference in AUC", "xlabel": "ΔAUC (95% CI)", "reference": 0.0, "xlim": (-0.25, 0.25),
                            "rows": self._forest_block(slot, "Fused − receptor baseline", delta,
-                                                      lambda: self.an.summary_delta(self.target, "F", "T0"))})
+                                                      lambda: self.an.summary_delta(self.target, "F", "T0"), self.target)})
         if not any(r["kind"] == "study" for p in panels for r in p["rows"]):
             raise Missing("; ".join(slot.reasons))
         data = pd.concat([pd.DataFrame(p["rows"]).assign(panel=p["title"], block=pd.Series(
@@ -461,7 +470,8 @@ class Paper:
                         "with DeLong 95% confidence intervals. Diamonds are DerSimonian-Laird random-effects estimates (AUC "
                         "combined on the logit scale), dashed lines 95% prediction intervals (t distribution, k − 2 = 1 degree of "
                         "freedom, cut at the axis limits). With k = 3 collections, heterogeneity (I²) and both intervals are "
-                        "very uncertain.")
+                        "very uncertain." + ("" if self.study == "pcr" else
+                                             " I-SPY2 does not record ER and PR, so these two targets have no random-effects estimate."))
         self.figure(slot, "fig4_forest", pf.forest_panels, panels)
 
     # ------------------------------------------------------------------------------------------- Fig 5
@@ -630,7 +640,8 @@ class Paper:
             raise Missing("; ".join(slot.reasons))
         self.table(slot, "table2_performance", rows, "Discrimination and calibration on each held-out collection",
                    ["AUC with DeLong and Brier score with bootstrap 95% CI; percentages with n/N and Wilson 95% CI at the threshold "
-                    "chosen inside the training collections.", self.calibration_note(slot), ABBREVIATIONS])
+                    "chosen inside the training collections.", self.calibration_note(slot),
+                    "I-SPY2 does not record ER and PR." if self.study == "receptor" else "", ABBREVIATIONS])
         if self.study == "receptor":
             rows = []
             for g in GROUPS:
@@ -759,6 +770,9 @@ class Paper:
             for g in GROUPS:
                 name = MODEL_NAMES.get(model, "3D CNN, initialisation not chosen")
                 row = {"Target": TARGET_NAMES[target], "Model": name, "Held-out collection": GROUP_NAMES[g]}
+                if not recorded(target, g):
+                    rows.append({**row, "AUC (95% CI)": "not recorded"})
+                    continue
                 try:
                     cell = self.an.cell(model, target, g)
                 except Missing as error:

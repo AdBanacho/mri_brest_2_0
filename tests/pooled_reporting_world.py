@@ -47,6 +47,8 @@ class World:
                 hr, her2 = int(self.rng.random() < 0.55), int(self.rng.random() < 0.35)
                 row = _row(name, "TCGA-BRCA" if collection == "TCGA" else collection, er=hr, pr=hr, her2=her2, hr=hr,
                            pcr="" if collection == "TCGA" else 0, age=int(self.rng.integers(28, 76)))
+                if collection == "ISPY2":          # as in MAMA-MIA: I-SPY2 records HR and HER2 only
+                    row["er"] = row["pr"] = ""
                 row["manufacturer"] = vendors[i % 3] if collection in ("ISPY2", "TCGA") else vendors[0]
                 row["field_strength"] = 3.0 if i % 4 == 0 else 1.5
                 (tcga if collection == "TCGA" else mama).append(row)
@@ -60,6 +62,7 @@ class World:
         c["pcr_pooled_strict"] = c["pcr_pooled"].where(self.rng.random(len(c)) < 0.9, 0).where(c["pcr_pooled"].notna())
         c["tn_hr"] = ((c["hr"] == 0) & (c["her2"] == 0)).astype(float).where(known)
         c["hr_pos"] = c["er_pos"] = c["pr_pos"] = c["hr"].astype(float)
+        c.loc[c["collection"] == "ISPY2", ["er_pos", "pr_pos"]] = np.nan
         c["her2_pos"] = c["her2"].astype(float)
         c["subtype4_hr"] = np.select([(c["hr"] == 1) & (c["her2"] == 0), (c["hr"] == 1) & (c["her2"] == 1),
                                       (c["hr"] == 0) & (c["her2"] == 1)], [0, 1, 2], 3).astype(float)

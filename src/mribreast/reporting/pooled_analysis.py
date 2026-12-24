@@ -27,6 +27,13 @@ TARGET_NAMES = {"pcr_pooled": "pCR", STRICT_TARGET: "pCR, strict (ypT0 ypN0)", "
                 "her2_pos": "HER2+", "er_pos": "ER+", "pr_pos": "PR+", "grade3": "Grade 3", SUBTYPE_TARGET: "Subtype (4 classes)"}
 #: collections that never record a target, so no test on them is pre-specified
 NO_LABELS = {"er_pos": ("ISPY2",), "pr_pos": ("ISPY2",)}
+
+
+def recorded(target: str, held_out: str) -> bool:
+    """False where a collection does not record the target: such a cell is "not recorded", never "pending"."""
+    return held_out not in NO_LABELS.get(target, ())
+
+
 #: image models compared with R2 (plan section 4, "Both", item 2); the other R2 initialisation is added at run time
 COMPARATORS = ("R1", "R1-mt", "R2-seg", "R3", "R2-2D", "RAD")
 #: Saha 2018 (Br J Cancer, doi:10.1038/s41416-018-0185-8), Duke hold-out of 461 patients: AUC (95% CI) as verified in
@@ -86,7 +93,7 @@ def pre_specified(study: str, other_init: str = "R2-pre|R2-scratch") -> list[Tes
         add("other collections", "R2", None, others)
         for t in RECEPTOR_TARGETS[1:]:
             # "where available" (plan section 3): I-SPY2 records HR but neither ER nor PR
-            add("other targets", "R2", None, [g for g in GROUPS if g not in NO_LABELS.get(t, ())], tgt=t)
+            add("other targets", "R2", None, [g for g in GROUPS if recorded(t, g)], tgt=t)
         add("grade", "R2", None, ("DUKE",), tgt="grade3", scheme="internal:DUKE")
         add("added to age", "AGE+R2", "AGE")
     for m in (*COMPARATORS, other_init):

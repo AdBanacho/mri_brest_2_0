@@ -202,8 +202,8 @@ def roc_panels(stem: Path, panels: Sequence[Mapping[str, Any]], ncols: int, form
 # ------------------------------------------------------------------------------------------------- Fig 4, S2
 def forest_panels(stem: Path, panels: Sequence[Mapping[str, Any]], formats: Sequence[str], dpi: int) -> list[str]:
     """``panels``: ``title, xlabel, reference, rows``. Row kinds: ``header`` (label), ``study`` (label, estimate, lo, hi),
-    ``pooled`` (the same, drawn as a diamond), ``interval`` (label, lo, hi: the prediction interval) and ``pending``
-    (label). Each panel has its own value column on the right; prediction intervals are cut at ``xlim``."""
+    ``pooled`` (the same, drawn as a diamond), ``interval`` (label, lo, hi: the prediction interval), ``pending``
+    and ``absent`` (label; the collection does not record the target). Each panel has its own value column on the right; prediction intervals are cut at ``xlim``."""
     from mribreast.reporting.stats import format_ci
 
     plt = figs._plt()
@@ -224,7 +224,7 @@ def forest_panels(stem: Path, panels: Sequence[Mapping[str, Any]], formats: Sequ
             if kind == "interval" and np.isfinite(r["lo"]):
                 spans += [r["lo"], r["hi"]]
                 ax.plot([r["lo"], r["hi"]], [y, y], color=MUTED, linewidth=1.0, linestyle=(0, (3, 1.5)))
-            if kind in ("pending", "interval") or not np.isfinite(r["estimate"]):
+            if kind in ("pending", "absent", "interval") or not np.isfinite(r["estimate"]):
                 continue
             finite += [v for v in (r["estimate"], r["lo"], r["hi"]) if np.isfinite(v)]
             if kind == "pooled":
@@ -249,7 +249,7 @@ def forest_panels(stem: Path, panels: Sequence[Mapping[str, Any]], formats: Sequ
         ax.set_xlabel(panel["xlabel"])
         ax.set_title(panel["title"], loc="left", fontsize=8)
         for y, r in zip(ys, rows):
-            value = {"header": "", "pending": "pending"}.get(r["kind"])
+            value = {"header": "", "pending": "pending", "absent": "not recorded"}.get(r["kind"])
             if r["kind"] == "interval":
                 value = format_ci(0, r["lo"], r["hi"]).split(" ", 1)[1].strip("()") if np.isfinite(r["lo"]) else "undefined"
             if value is None:

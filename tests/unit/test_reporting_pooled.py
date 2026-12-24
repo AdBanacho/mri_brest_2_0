@@ -241,7 +241,7 @@ def test_partial_table_is_marked(small, tmp_path):
     out = tmp_path / "out"
     assert study_main(argv(small, "receptor", out, *DRAFT)) == 0
     table = (out / "tables" / "table2_performance.md").read_text(encoding="utf-8")
-    assert "[INCOMPLETE" in table and table.count("| pending |") == 12
+    assert "[INCOMPLETE" in table and table.count("| pending |") == 10       # 12 cells, two not recorded
     assert _slots(out).loc["table4", "status"] == "pending"
 
 
@@ -435,3 +435,26 @@ def test_er_and_pr_are_not_prespecified_on_ispy2():
     groups = {t: {x.held_out for x in pre_specified("receptor") if x.target == t} for t in ("er_pos", "pr_pos", "hr_pos")}
     assert groups["er_pos"] == groups["pr_pos"] == {"DUKE", "UCSF_SAGITTAL"}
     assert groups["hr_pos"] == {"DUKE", "ISPY2", "UCSF_SAGITTAL"}
+
+
+def test_er_and_pr_on_ispy2_are_not_recorded_and_not_pending(full):
+    """I-SPY2 has no ER/PR: the cells say so, the slot can be complete, and two collections give no pooled estimate."""
+    study, _, out = full
+    if study != "receptor":
+        pytest.skip("paper B")
+    table = pd.read_csv(out / "tables" / "table2_performance.csv", keep_default_na=False)
+    cells = table.set_index(["Target", "Held-out collection"])["AUC (95% CI)"]
+    ispy2 = next(name for name in table["Held-out collection"].unique() if name.startswith("I-SPY2"))
+    for target in ("ER+", "PR+"):
+        assert cells[target, ispy2] == "not recorded"
+        assert not {"pending", "not recorded"} & {v for (t, g), v in cells.items() if t == target and g != ispy2}
+    s1 = pd.read_csv(out / "tables" / "S1_models.csv", keep_default_na=False)
+    s1 = s1[s1["Target"].isin(["ER+", "PR+"]) & (s1["Held-out collection"] == ispy2)]
+    assert len(s1) and set(s1["AUC (95% CI)"]) == {"not recorded"}
+    forest = pd.read_csv(out / "source_data" / "fig4_forest.csv")
+    kinds = forest[forest["block"].isin(["ER+", "PR+"])].groupby("block")["kind"].agg(list).to_dict()
+    assert {k: sorted(v) for k, v in kinds.items()} == {t: ["absent", "study", "study"] for t in ("ER+", "PR+")}
+    assert set(_numbers(out)["random_effects"]) == {"Triple-negative", "HR+", "HER2+"}
+    slots = pd.read_csv(out / "slots.csv", keep_default_na=False).set_index("slot")
+    for slot in ("fig4", "table2", "S1"):
+        assert "er_pos" not in slots.loc[slot, "reasons"] and "pr_pos" not in slots.loc[slot, "reasons"], slot
