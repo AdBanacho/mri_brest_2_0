@@ -3,10 +3,10 @@ window.WORKFLOW = {
  "meta": {
   "project": "mribreast 2.0 (folder mri_brest_2_0)",
   "title": "MRI breast pipeline: Oncotype DX, pCR and receptor status from MRI",
-  "analysedOn": "2026-12-23",
+  "analysedOn": "2026-12-24",
   "schemaVersion": 1,
   "oneLiner": "Two studies on one code base. Oncotype study: high (>18) or low (<=18) Oncotype DX recurrence score from DCE-MRI and tabular features on Duke, with patient-grouped nested cross-validation and late fusion. Pooled study: pCR and receptor status from pre-treatment DCE-MRI, trained on several public collections and tested on a collection the model has never seen.",
-  "howToRead": "Top part, left to right: the Oncotype study. On Helios, pipeline.sh fetches the non-image files, downloads and converts the Duke images, computes MRI-CORE masks and embeddings, warms the image cache, then submits the screening campaign and the multi-target campaign (targets_v1). The controller turns each campaign config into one command per experiment. Train fits one image model and one tabular model per cross-validation fold. Validate scores the held-out patients, fuses the two models and tunes decision thresholds. The external-cohort column prepares I-SPY2, TCGA and MAMA-MIA and applies a finished Duke image model to them unchanged. Summarize ranks all configurations and lists external checks apart. Bottom part: the pooled study (pCR paper and Virtual biopsy). It adds its own data, segmentation and feature stages, stops at gates and at a guard on the analysis plan, and then uses the same controller, train and validate code as the top part. TCGA is its last step. Nothing in the bottom part has run on Helios or on real images yet; its hours are estimates.",
+  "howToRead": "Top part, left to right: the Oncotype study. Its full campaigns (screening v2, multi-target) are switched off by a decision of 2026-12-24; only two runs for the appendix of the Virtual biopsy paper are planned (configs/oncotype_two). The diagram shows how the code works, not what will run. On Helios, pipeline.sh fetches the non-image files, downloads and converts the Duke images, computes MRI-CORE masks and embeddings, warms the image cache, then submits the screening campaign and the multi-target campaign (targets_v1). The controller turns each campaign config into one command per experiment. Train fits one image model and one tabular model per cross-validation fold. Validate scores the held-out patients, fuses the two models and tunes decision thresholds. The external-cohort column prepares I-SPY2, TCGA and MAMA-MIA and applies a finished Duke image model to them unchanged. Summarize ranks all configurations and lists external checks apart. Bottom part: the pooled study (pCR paper and Virtual biopsy). It adds its own data, segmentation and feature stages, stops at gates and at a guard on the analysis plan, and then uses the same controller, train and validate code as the top part. TCGA is its last step. Nothing in the bottom part has run on Helios or on real images yet; its hours are estimates.",
   "entryPoints": [
    {
     "command": "bash pipeline.sh plan | submit | status [--from STAGE] [--only a,b] [--datasets ...] [--runs ...]",
@@ -36,12 +36,17 @@ window.WORKFLOW = {
    {
     "command": "bash configs/campaign/submit.sh [--dry-run] [A01 B01 ...]",
     "file": "configs/campaign/README.md",
-    "role": "Screening campaign (v2 roots runs/campaign_v2, $SCRATCH/campaign_v2): submits MRI-CORE prerequisites, train -> validate per run file, one summarize (+ paper). pipeline.sh calls it with --after/--embed-dep/--seg-dep/--prereqs-only"
+    "role": "NOT PLANNED since 2026-12-24 (needs ONCOTYPE_V2=1). Screening campaign (v2 roots runs/campaign_v2, $SCRATCH/campaign_v2): submits MRI-CORE prerequisites, train -> validate per run file, one summarize (+ paper). pipeline.sh calls it with --after/--embed-dep/--seg-dep/--prereqs-only"
    },
    {
     "command": "bash configs/targets/submit.sh [--dry-run] [--after=SPEC] [T01 T04 ...]",
     "file": "configs/targets/README.md",
-    "role": "Multi-target campaign W1 (roots runs/targets_v1, $SCRATCH/targets_v1, split_scheme=master): train -> validate per run file T01-T05, one summarize (per-target tables, Table S6). T03 (image) only with FULL_COHORT_IMAGES=1. pipeline.sh stage targets"
+    "role": "NOT PLANNED since 2026-12-24 (needs ONCOTYPE_V2=1). Multi-target campaign W1 (roots runs/targets_v1, $SCRATCH/targets_v1, split_scheme=master): train -> validate per run file T01-T05, one summarize (per-target tables, Table S6). T03 (image) only with FULL_COHORT_IMAGES=1. pipeline.sh stage targets"
+   },
+   {
+    "command": "bash configs/oncotype_two/submit.sh [--dry-run]",
+    "file": "configs/oncotype_two/submit.sh",
+    "role": "The two planned Oncotype runs, B1 and A1, for the appendix of the Virtual biopsy paper; after the new Duke conversion. About 1.7 GPU-h (estimate)"
    },
    {
     "command": "bash configs/pooled/submit.sh [--list | --status | --dry-run] [--tier=...] [--set-hours-3d=X] [P01 ...]",
@@ -2278,7 +2283,7 @@ window.WORKFLOW = {
    "row": 0,
    "kind": "core",
    "command": "pipeline.sh (stage campaign) -> bash configs/campaign/submit.sh [--after=...] [--embed-dep=...] [--seg-dep=...]",
-   "summary": "Submits the screening campaign: for each run file one training array, then its validation, then one summary over the whole campaign. New results go to the v2 folders because the first (v1) results are frozen.",
+   "summary": "Switched off since 2026-12-24: only two of its runs (B1, A1) are planned, through configs/oncotype_two/submit.sh. What the stage does: it submits the screening campaign: for each run file one training array, then its validation, then one summary over the whole campaign. New results go to the v2 folders because the first (v1) results are frozen.",
    "purpose": "Chain train -> validate per run file -> one summarize (+ paper) with Slurm dependencies.",
    "inputs": [
     {
@@ -2352,7 +2357,7 @@ window.WORKFLOW = {
    "row": 4,
    "kind": "optional",
    "command": "pipeline.sh (stage targets, after warmup) -> bash configs/targets/submit.sh [--after=<warm-up job>] [TARGETS_RUNS]",
-   "summary": "Runs the same pipeline for other things the Duke workbook can predict (tumour grade, receptors, triple negative, nodes, pCR, plus control targets such as age and scanner). Each run file trains, validates and is summarised per target. These are secondary, exploratory analyses: targets are never ranked against each other or against Oncotype.",
+   "summary": "Switched off since 2026-12-24 (needs ONCOTYPE_V2=1). What the stage does: it runs the same pipeline for other things the Duke workbook can predict (tumour grade, receptors, triple negative, nodes, pCR, plus control targets such as age and scanner). Each run file trains, validates and is summarised per target. These are secondary, exploratory analyses: targets are never ranked against each other or against Oncotype.",
    "purpose": "Submit train -> validate per run file T01-T05 (one train task per target), then one summarize writing per-target tables and Table S6.",
    "inputs": [
     {
@@ -2857,7 +2862,7 @@ window.WORKFLOW = {
    ],
    "example": "PLACEHOLDER: PLACEHOLDER-SERIES-UID_ph0.nii.gz PSR -> LPS, reoriented",
    "uncertain": [
-    "That the real Duke series are LPS is not verified (the external check's geometry audit reports it on Helios, docs/acceptance.md §4j)."
+    "The Duke conversion now turns every series to LPS (2026-12-24). Tested on synthetic series only; older Duke NIfTI files are mostly RAS."
    ]
   },
   {
@@ -4399,8 +4404,12 @@ window.WORKFLOW = {
    "text": "G-S (segmentation), G-init (backbone), G-HR (positive control), G-R3 (fine-tuning pilot), then the fixed analysis plan. Without them submit prints WAITING or BLOCKED with the reason."
   },
   {
+   "title": "CPU grant",
+   "text": "Conversion, phase records and radiomics are CPU jobs and need a CPU grant in ACCOUNT. Without one pipeline.sh says BLOCKED and downloads nothing."
+  },
+  {
    "title": "Computing limit",
-   "text": "400 GPU-h for the whole pooled study, enforced by a ledger. Deferred runs wait until they fit. All hours are estimates."
+   "text": "400 GPU-h for the pooled study and the two Oncotype runs together, enforced by a ledger. Deferred runs wait until they fit. All hours are estimates."
   }
  ],
  "sideTools": [
@@ -4450,7 +4459,7 @@ window.WORKFLOW = {
   },
   {
    "stage": "pipeline_sh",
-   "text": "pipeline.sh tested with fake Slurm only; not yet run on Helios."
+   "text": "On Helios only pipeline.sh plan has been run (2026-12-24); submit is tested with fake Slurm only. The data stages are BLOCKED until there is a CPU grant."
   },
   {
    "stage": "annotation_boxes",

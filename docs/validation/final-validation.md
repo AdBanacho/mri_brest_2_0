@@ -1,13 +1,13 @@
 # Final validation before the Helios campaign
 
-## Status after the fixes (2026-12-24, branch `fix/final-validation`)
+## Status after the fixes (2026-12-24, branch `fix/final-validation`, merged into `fun/super-fun`)
 
 You approved decisions 1–7 as recommended and the fixes F1–F14. They are committed, one per finding. The rest of this report
 is the state **before** the fixes (commit `0c5b931`) and is unchanged. Nothing was submitted, downloaded or deleted.
 
 | | Verdict now | What is still missing |
 |---|---|---|
-| **Paper A (pCR)** | **GO for data preparation** once the CPU grant is there. Training after the checks on real data below | CPU grant, Synapse token, two weight files; gates; you fix the plan |
+| **Paper A (pCR)** | **GO for data preparation** once the CPU grant is there. Training after the checks on real data below | CPU grant, Synapse token; gates; you fix the plan. The two weight files are on Helios (checked 2026-12-24) |
 | **Paper B (receptors)** | **GO for data preparation**, as paper A | the same, and your choice of the TCGA `.les` convention after looking at overlays |
 | **Oncotype appendix** | **GO** for the two runs only, after the new Duke conversion | replace the link `data/duke/nifti` (it points to the old images) |
 
@@ -48,6 +48,7 @@ The pooled steps do not use that link.
 **Still open**
 
 * Decision 8 is closed: you confirmed every entry ([assumption-register.md](assumption-register.md), section 2).
+* Runbook section 6 still lists six open plan decisions: 3, 4, 5, 6, 8 and 9. All must be settled before you fix the plan.
 * Decision 5: which deferred runs to keep. After G01, before you fix the plan.
 * Paper B prints 7 main tables, European Radiology allows 5. Not fixed: which tables move is your choice.
 * Sections 12 and 13 still hold, except where F5, F8, F9 and F12 replace a step. Follow `docs/pooled-runbook.md`.

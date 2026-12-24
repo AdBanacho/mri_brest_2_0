@@ -362,7 +362,7 @@ After that, every change is a dated entry under *Amendments* in the plan.
 | 8 | **Scale of the random-effects summary** | AUCs are combined on the logit scale, ΔAUC on its own scale (DerSimonian–Laird) | the plan does not say it. With three collections the prediction interval is very wide on any scale | none stated. Write the method into the plan |
 | 9 | **One q-value family per paper** | all secondary tests of a paper form one Benjamini–Hochberg family: 52 tests in paper A, 45 in paper B | an unfinished optional analysis keeps every q value provisional. Cutting tests changes the family | matches the plan ("within each paper"). Fix the final list together with decision 4 |
 | 10 | **Checkpoint ties** (**decided 2026-12-23: yes**) | at equal inner AUC, the epoch with the lower inner loss (`checkpoint_tie_break=val_loss`) | the old rule keeps the earliest epoch, which can be the untrained epoch 0. A training choice made before any real result | done: in the plan. Changing it later changes every image `train_id` |
-| 11 | **Heads selected on TN** | HR+, HER2+, ER+, PR+, subtype and grade 3 come from networks whose checkpoints were selected on TN | part of "one model, all targets". A weak result for such a target may partly reflect this | say it in the plan and in the paper |
+| 11 | **Heads selected on TN** (**decided 2026-12-24: yes, one network**) | HR+, HER2+, ER+, PR+, subtype and grade 3 come from networks whose checkpoints were selected on TN | part of "one model, all targets". A weak result for such a target may partly reflect this | confirmed by the user; say it in the paper |
 
 Also correct or confirm in the plan text:
 

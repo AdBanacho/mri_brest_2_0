@@ -105,7 +105,7 @@
     ["P10", "This viewer", "", ""],
   ];
   const NEXT = [
-    "Check the free scratch space on Helios, then supply what no script can fetch: MRI-CORE checkpoint, MedicalNet weights, Synapse token.",
+    "Get a CPU grant and a Synapse token. The MRI-CORE and MedicalNet weights are on Helios. Check the free scratch space.",
     "Prepare the images and phase records. Choose the coordinate convention of the TCGA masks on real images.",
     "Segmentation and gate G-S, then the frozen features.",
     "Gate run G01: measure the GPU time and enter it. Then G02, and gates G-init and G-HR.",
@@ -126,9 +126,9 @@
     root.innerHTML = `
       ${NOTHING_RUN}
       <div class="rs-intro">
-        <p><strong>State 2026-12-23:</strong> tasks P1–P10 and P7b are built. The analysis plan is <strong>${!P || P.planDraft ? "still a draft" : "fixed"}</strong>, no gate has been evaluated,
-          and ${open.length} decisions are open. The study runs cannot start before the gates have passed and the plan is fixed and committed.</p>
-        <p class="rs-note">The Oncotype study is separate: its plan, campaign v2 and the frozen v1 results do not change. The Virtual biopsy paper reports Oncotype as a pre-specified negative result from campaign v2, never from v1.
+        <p><strong>State 2026-12-24:</strong> tasks P1–P10 and P7b are built. The analysis plan is <strong>${!P || P.planDraft ? "still a draft" : "fixed"}</strong>, no gate has been evaluated,
+          and ${open.length} decisions are open. Data preparation is blocked until there is a CPU grant. The study runs cannot start before the gates have passed and the plan is fixed and committed.</p>
+        <p class="rs-note">The Oncotype study is separate: its plan and the frozen v1 results do not change. The full campaign v2 is switched off (2026-12-24). The Virtual biopsy paper reports Oncotype from two new runs (B1 and A1), whatever they show, never from v1.
           Design ${doc("docs/research/pooled-design.md")} · steps ${doc("docs/pooled-runbook.md")} · plan ${doc("docs/article/analysis-plan-pooled.md")}</p>
       </div>
       <div class="pl-two">${PAPERS.map((p) => `<section class="rs-slot"><h3>${esc(p[0])}</h3><p>${esc(p[1])}</p>
