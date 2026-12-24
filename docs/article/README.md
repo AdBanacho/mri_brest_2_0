@@ -24,7 +24,8 @@ these short names in docs, commits and file names:
 | **pCR paper** (paper A) | pooled pCR | Does pre-treatment DCE-MRI add to receptor status for predicting pCR at a new site? | Radiology: AI, then European Radiology ([`radiology-ai.md`](radiology-ai.md)) |
 | **Virtual biopsy** (paper B) | receptors and subtype | Can pre-treatment DCE-MRI predict receptor status and subtype (primary: triple-negative) at a new site, without tissue? | European Radiology ([`eur-radiol.md`](eur-radiol.md)) |
 
-"Virtual biopsy" is the preferred name for paper B (user, 2026-12-23). The term is used in the literature for
+"Virtual biopsy" is the preferred name for paper B (user, 2026-12-23). Define it at first use: a prediction from images that
+does not replace a tissue biopsy (user, confirmed in decision 8). The term is used in the literature for
 image-based prediction of tissue-derived markers. Make clear that the aim is to complement a biopsy, not replace it.
 The Oncotype analysis is reported inside the virtual-biopsy paper as a pre-specified negative result
 (`docs/research/pooled-design.md` §6b).

@@ -47,7 +47,7 @@ The pooled steps do not use that link.
 
 **Still open**
 
-* **Decision 8:** you have not confirmed the "decided by the user" entries ([assumption-register.md](assumption-register.md), section 2).
+* Decision 8 is closed: you confirmed every entry ([assumption-register.md](assumption-register.md), section 2).
 * Decision 5: which deferred runs to keep. After G01, before you fix the plan.
 * Paper B prints 7 main tables, European Radiology allows 5. Not fixed: which tables move is your choice.
 * Sections 12 and 13 still hold, except where F5, F8, F9 and F12 replace a step. Follow `docs/pooled-runbook.md`.

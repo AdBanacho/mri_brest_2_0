@@ -55,11 +55,26 @@ Ordered by risk. Rows marked **confirmed wrong** are findings of the main report
 | 40 | "About 10% of Duke series are reversed" | section 3 | AI | a later sample found 32 of 40 | wrong text only; no logic uses it | A, B, Onc | full-cohort audit (row 9) |
 | 41 | HR = ER or PR everywhere | `mama_mia.py` | Documented | equal in every Duke, I-SPY1 and NACT row. PROVEN | – | B | done, correct |
 
-## 2. "Decided by the user" entries to confirm
+## 2. "Decided by the user" entries: all confirmed
 
-Endpoints (TN; pCR ypT0/is) · R2 as primary model · TCGA held out · 400 GPU-h in total · two papers · one model with all heads ·
-late phase after the early one · `balanced_group` · checkpoint ties by validation loss · treatment arm as a side analysis ·
-journals and submission order · deleting DICOM after verified conversion · the name "virtual biopsy" · Oncotype in paper B.
+The user confirmed each entry one by one after the fixes of 2026-12-24 (decision 8). The limit of 400 GPU-h was already in
+their brief.
+
+| Entry | Confirmed |
+|---|---|
+| Endpoints | A: pCR as ypT0/is ypN0; B: triple-negative |
+| Main image model | R2, mean of 5 seeds, backbone by gate G-init |
+| TCGA | never trained or tuned on; applied once in paper B, descriptive |
+| Papers | two, one primary hypothesis each, no correction across them |
+| Receptor targets | one network with several heads, checkpoints selected on triple-negative |
+| Late phase | only among phases after the early one |
+| Batches | Duke, I-SPY2 and UCSF in equal parts (`balanced_group`) |
+| Tied epochs | lowest inner validation loss |
+| I-SPY2 treatment arm | side analysis of paper A, table S6, no q value |
+| Journals | A: Radiology: Artificial Intelligence, then European Radiology; B: European Radiology |
+| Duke DICOM | deleted per series after the voxel check |
+| "Virtual biopsy" | used, and defined at first use: a prediction from images that does not replace a tissue biopsy |
+| Oncotype | reported in paper B (one paragraph, one supplement table) from the two new runs, whatever they show |
 
 ## 3. Places that still give the old 10% number
 
