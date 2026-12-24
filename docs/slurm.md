@@ -12,7 +12,7 @@ On the Helios **login node**, in the project checkout, inside `tmux`:
 
 ```bash
 bash pipeline.sh plan       # every stage: done / queued / what it would run. Changes nothing
-bash pipeline.sh submit     # runs or submits every stage that is not done. Re-run it to resume
+bash pipeline.sh submit     # runs or submits every default stage that is not done. Re-run it to resume
 bash pipeline.sh status     # read-only: outputs, recorded jobs, sacct states (failed jobs listed)
 bash pipeline.sh approve images   # patients left out (images|masks|masks_tcga): show the list, approve with its code
 ```
@@ -23,6 +23,10 @@ shell history. Never write it into a file; `unset SYNAPSE` when the download is 
 
 **Pooled study (pCR paper, virtual biopsy):** follow `docs/pooled-runbook.md`. It has the inputs to supply, the order,
 the gates and the open decisions. The sections below hold the details of each stage.
+
+**On request only:** `mricore`, `campaign` and `extcheck` belong to the Oncotype screening campaign v2, which is not to be
+run (user, 2026-12-24). `plan` and `submit` leave them out and say so. They run only when `--only` lists them or `--from`
+names that very stage. The pooled stages fetch their own MRI-CORE inputs and do not need `mricore`.
 
 | Stage | What | Where | After | Skipped when |
 |---|---|---|---|---|

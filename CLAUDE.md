@@ -24,13 +24,14 @@ Pytest markers: `slow` (e2e), `parity` and `bash`. Parity tests compare against 
 Running the pipeline:
 
 On Helios everything starts from one file, `pipeline.sh`, run on the login node (in tmux). It fetches the
-non-image files and images, converts them, runs MRI-CORE, warms the cache, trains/validates/summarizes the
-campaign (`runs/campaign_v2`) and runs the external checks. Each stage skips what is already done, so re-running
+non-image files and images, converts them, warms the cache and runs the target campaign and the pooled study. The
+Oncotype campaign v2 (stages `mricore`, `campaign`, `extcheck`; `runs/campaign_v2`) is not to be run (user, 2026-12-24)
+and starts only when `--only` names it. Each stage skips what is already done, so re-running
 `submit` resumes (docs/slurm.md, "One entry point"). `runs/campaign` and `runs/archive/` are frozen v1 results.
 
 ```bash
 bash pipeline.sh plan                                                               # what would run (changes nothing)
-bash pipeline.sh submit                                                             # run/submit every pending stage
+bash pipeline.sh submit                                                             # run/submit every pending default stage
 bash pipeline.sh status                                                             # done / pending / failed per stage
 python -m mribreast make-synthetic --out runs/synthetic/data
 bash run_experiment.sh --local --train     --config configs/synthetic_cpu_3d.conf   # then --validate, --summarize

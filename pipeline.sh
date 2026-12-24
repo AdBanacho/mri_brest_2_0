@@ -3,7 +3,7 @@
 # Run on the LOGIN node from the project checkout (inside tmux: downloads may run here for hours):
 #
 #   bash pipeline.sh plan                 # what would run, per stage; changes nothing (= submit --dry-run)
-#   bash pipeline.sh submit               # run/submit every stage that is not done yet; re-run to resume
+#   bash pipeline.sh submit               # run/submit every default stage that is not done yet; re-run to resume
 #   bash pipeline.sh status               # read-only: done / queued / failed per stage
 #   bash pipeline.sh approve PART [CODE]  # patients left out (images|masks|masks_tcga): shows the list; CODE approves it
 #
@@ -31,6 +31,8 @@
 #   pooled    the pooled pCR + receptor study (P7, configs/pooled/submit.sh): gate runs and primary runs; each run waits
 #             while a gate or the analysis plan is open (WAITING/BLOCKED with the reason; re-run submit afterwards)
 #   extcheck  validate --external_cohort_file for the --runs trainings, then a final summarize (external table)
+# On request only: mricore, campaign, extcheck (Oncotype screening v2, not to be run: user, 2026-12-24). They run only
+# when --only lists them or --from names that stage; every other call leaves them out and says so.
 # A stage is skipped when its outputs exist; a job recorded in $STATE_DIR/jobs.tsv that is still in squeue is
 # reused as the dependency instead of being submitted again. --force ignores the outputs (never a queued job).
 #
@@ -64,12 +66,13 @@ SYNAPSE_TOKEN=${SYNAPSE:-}
 unset SYNAPSE STAGE FROM_STAGE DATASET
 
 STAGES=(env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features pooled extcheck)
+ON_REQUEST=(mricore campaign extcheck)   # Oncotype screening v2 and what only it needs: never started by default
 KNOWN_DATASETS=(duke ispy2 tcga_breast mama_mia)
 MRI_FOUNDATION_GIT=https://github.com/mazurowski-lab/mri_foundation.git                  # docs/slurm.md
 SAM_URL=https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth             # mri_foundation README
 MRICORE_DRIVE='https://drive.google.com/file/d/1nPkTI3H0vsujlzwY8jxjKwAbOCTJv4yW/view'  # mri_foundation README
 
-usage() { sed -n '2,50p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,52p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------------ arguments
 command=${1:-}
@@ -105,16 +108,19 @@ done
 [[ "$command" != plan ]] || DRY=true
 [[ -z "$from" || -z "$only" ]] || fail '--from and --only cannot be combined'
 
-SELECTED=()
+SELECTED=() LEFT_OUT=()
+add_default() { # stage: selected, unless it runs on request only and --from does not name it
+  if [[ " ${ON_REQUEST[*]} " == *" $1 "* && "$1" != "$from" ]]; then LEFT_OUT+=("$1"); else SELECTED+=("$1"); fi
+}
 if [[ -n "$only" ]]; then
   IFS=, read -r -a SELECTED <<< "$only"
   for s in "${SELECTED[@]}"; do [[ " ${STAGES[*]} " == *" $s "* ]] || fail "unknown stage '$s' (${STAGES[*]})"; done
 elif [[ -n "$from" ]]; then
   [[ " ${STAGES[*]} " == *" $from "* ]] || fail "unknown stage '$from' (${STAGES[*]})"
   started=false
-  for s in "${STAGES[@]}"; do [[ "$s" == "$from" ]] && started=true; [[ $started == false ]] || SELECTED+=("$s"); done
+  for s in "${STAGES[@]}"; do [[ "$s" == "$from" ]] && started=true; [[ $started == false ]] || add_default "$s"; done
 else
-  SELECTED=("${STAGES[@]}")
+  for s in "${STAGES[@]}"; do add_default "$s"; done
 fi
 selected() { [[ " ${SELECTED[*]} " == *" $1 "* ]]; }
 
@@ -1088,6 +1094,7 @@ if [[ "$command" == approve ]]; then do_approve; exit 0; fi
 
 printf 'pipeline %s%s: stages %s; datasets duke %s\n' "$command" "$(is_dry && [[ $command != plan ]] && echo ' --dry-run')" \
   "${SELECTED[*]}" "${EXT[*]-}"
+((${#LEFT_OUT[@]} == 0)) || printf 'left out (on request only, with --only): %s\n' "${LEFT_OUT[*]}"
 [[ $MAMA_SKIPPED == false ]] || printf 'mama_mia: skipped: $SYNAPSE is not set (read -rs SYNAPSE && export SYNAPSE in this interactive shell to include it)\n'
 preflight
 if ((${#BLOCKERS[@]})); then

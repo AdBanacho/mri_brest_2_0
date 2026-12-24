@@ -6,6 +6,9 @@ Tabular-only runs (cheap) get a near-full factorial. Every image run is validate
 `fusion_alpha` 0, 0.25, 0.5, 0.75, 1 without retraining (1 = image only, 0 = tabular only).
 v2 (2026-12-22) = the 30 v1 configurations, all kept, + 8 phase-2 seed runs (A09, B18, B20, B22).
 
+**Not to be run (user, 2026-12-24).** `pipeline.sh` leaves this campaign out unless `--only` names its stages
+(`mricore,campaign,extcheck`). `submit.sh` itself has no such guard.
+
 ```bash
 bash configs/campaign/submit.sh --dry-run    # what would be submitted
 bash configs/campaign/submit.sh              # everything, with dependencies
@@ -16,7 +19,7 @@ bash configs/campaign/submit.sh B01 A01      # a subset (prefix match)
 segmentation (needed by C02/C03) unless their outputs exist, then train → validate per run file,
 then one `summarize` over the whole campaign (`runs/campaign_v2/summary`).
 On Helios the whole chain (data, MRI-CORE, cache warm-up, this campaign, external checks) is driven by
-`bash pipeline.sh submit` (docs/slurm.md "One entry point"), which calls `submit.sh` with its hooks `--after=`,
+`bash pipeline.sh submit --only mricore,warmup,campaign,extcheck` (docs/slurm.md "One entry point"), which calls `submit.sh` with its hooks `--after=`,
 `--embed-dep=`, `--seg-dep=` and `--prereqs-only`; without them `submit.sh` behaves as before.
 
 **v1 results are frozen (2026-12-22).** The first screening campaign (Oncotype, 257 Duke patients, before the

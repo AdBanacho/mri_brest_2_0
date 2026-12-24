@@ -56,8 +56,17 @@ mark_fetched() { # write meta/FETCHED.csv with every listed file present (what a
 }
 DUKE_BOOKS=(Clinical_and_Other_Features.xlsx Duke-Breast-Cancer-MRI_v2_20220609-nbia-digest.xlsx Imaging_Features.xlsx Annotation_Boxes.xlsx)
 
+# Oncotype screening v2 (mricore, campaign, extcheck) runs on request only: the full chain is tested by naming every stage.
+ALL=env,fetch,duke,mricore,warmup,campaign,targets,external,pooled_data,pooled_seg,pooled_features,pooled,extcheck
+
 # --------------------------------------------------------------------------------------------- plan: nothing changes
 out=$(bash "$PIPE" plan)
+assert_eq "$(stage_headers "$out")" 'env fetch duke warmup targets external pooled_data pooled_seg pooled_features pooled ' 'default stages'
+assert_contains "$out" 'left out (on request only, with --only): mricore campaign extcheck'
+assert_not_contains "$out" 'BLOCKED (nothing was started)'   # the MRI-CORE stage of the campaign is not selected
+assert_not_contains "$out" '@campaign.'
+out=$(bash "$PIPE" plan --only "$ALL")
+assert_not_contains "$out" 'left out (on request only'
 assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features pooled extcheck ' 'stage order'
 assert_contains "$out" 'T01_tabular_clinical'
 assert_contains "$out" 'T03_image_reference: skipped (needs the full-cohort Duke images'
@@ -80,7 +89,7 @@ assert_contains "$out" 'WAITING: gate G-S not evaluated'
 assert_contains "$out" 'Nothing was changed.'
 [[ "$(nsub)" == 0 && "$(py_calls)" == 0 ]] || die 'plan submitted or ran Python'
 [[ ! -e "$SCR" && ! -e "$P/data" && ! -e "$REPO" ]] || die 'plan wrote files'
-expect_fail_msg 'BLOCKED' bash "$PIPE" submit
+expect_fail_msg 'BLOCKED' bash "$PIPE" submit --only "$ALL"
 [[ "$(nsub)" == 0 && "$(py_calls)" == 0 && ! -e "$SCR" ]] || die 'a blocked submit started something'
 pass 'plan: 13 stages in order, nothing submitted/run/written; a missing MRI-CORE checkpoint blocks submit up front'
 
@@ -90,7 +99,9 @@ expect_fail_msg "unknown stage 'train'" bash "$PIPE" plan --only train
 expect_fail_msg "unknown dataset 'ispy1'" bash "$PIPE" plan --datasets ispy1
 expect_fail_msg 'COMPUTE_INTERNET must be 0 or 1' env COMPUTE_INTERNET=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --from campaign)
-assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data pooled_seg pooled_features pooled extcheck ' '--from campaign'
+assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data pooled_seg pooled_features pooled ' '--from campaign names it'
+out=$(bash "$PIPE" plan --from duke)
+assert_eq "$(stage_headers "$out")" 'duke warmup targets external pooled_data pooled_seg pooled_features pooled ' '--from duke'
 expect_fail_msg 'POOLED_DUKE_FULL must be 0 or 1' env POOLED_DUKE_FULL=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --only env,extcheck)
 assert_eq "$(stage_headers "$out")" 'env extcheck ' '--only'
@@ -100,7 +111,7 @@ pass 'argument checks; --from and --only select stages'
 mkdir -p "$REPO/models/sam" "$REPO/pretrained_weights" "$EXTR/duke/meta" "$EXTR/ispy2/meta" "$EXTR/tcga_breast/meta"
 touch "$REPO/models/sam/__init__.py" "$REPO/pretrained_weights/mri_foundation.pth" "$REPO/pretrained_weights/sam_vit_b_01ec64.pth"
 for b in "${DUKE_BOOKS[@]}"; do touch "$EXTR/duke/meta/$b"; done
-out=$(COMPUTE_INTERNET=1 bash "$PIPE" submit)
+out=$(COMPUTE_INTERNET=1 bash "$PIPE" submit --only "$ALL")
 assert_eq "$(py_steps | sort | uniq -c | awk '{print $1, $3}' | tr '\n' ' ')" '3 external-fetch ' 'login-node Python: fetch only'
 for b in "${DUKE_BOOKS[@]}"; do [[ -e "$P/data/duke/$b" ]] || die "data/duke/$b not linked"; done
 [[ -d "$P/data/duke/nifti" ]] || die 'data/duke/nifti not linked'
@@ -147,7 +158,7 @@ pass 'submit: every stage wired by Slurm dependencies; links, generated configs 
 mark_fetched duke; mark_fetched ispy2; mark_fetched tcga_breast
 cut -f3 "$JOBS" > "$FAKE_SQUEUE_ACTIVE"          # everything still queued
 reset_py; before=$(nsub)
-out=$(COMPUTE_INTERNET=1 bash "$PIPE" submit)
+out=$(COMPUTE_INTERNET=1 bash "$PIPE" submit --only "$ALL")
 assert_eq "$(nsub)" "$before" 'queued jobs are not submitted again'
 assert_eq "$(py_calls)" 0 'nothing to fetch'
 assert_contains "$out" "queued: convert job $convert"
@@ -170,7 +181,7 @@ for ds in ispy2 tcga_breast; do
   d="$P/runs/campaign_v2/validation/tr-y/ext-$ds-4567cdef"; mkdir -p "$d"; touch "$d/COMPLETE"
   printf '{\n  "experiment_id": "B11_lambda",\n  "fusion_alpha": 0.5\n}\n' > "$d/validation_config.json"
 done
-out=$(COMPUTE_INTERNET=1 bash "$PIPE" submit)
+out=$(COMPUTE_INTERNET=1 bash "$PIPE" submit --only "$ALL")
 assert_eq "$(nsub)" "$before" 'finished stages are skipped'
 assert_eq "$(py_calls)" 0 'no Python when everything is done'
 assert_contains "$out" 'done: '
