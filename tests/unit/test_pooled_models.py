@@ -203,6 +203,31 @@ def test_image_variants_fit_save_load(world, tmp_path, overrides):
     _fit_and_reload(cfg, tmp_path)
 
 
+def test_the_trainer_starts_from_the_medicalnet_file(world, tmp_path):
+    """The whole training path, not only the loader: with a tiny learning rate the saved network still is the file."""
+    import json
+
+    torch.manual_seed(11)
+    source = Backbone("resnet18", spatial_dims=3, in_channels=1).net.state_dict()
+    torch.save({"state_dict": {f"module.{k}": v for k, v in source.items()}}, tmp_path / "medicalnet.pth")
+    cfg = world_cfg(world, epoch="1", mri_model="resnet18", lr="1e-12", weight_decay="0", optimizer="adam",
+                    pretrained_weights_file=str(tmp_path / "medicalnet.pth"))
+    _, predictor = _fit_and_reload(cfg, tmp_path)
+    network = predictor.network.backbone.net.state_dict()
+    for key in ("layer1.0.conv1.weight", "layer4.1.conv2.weight"):
+        torch.testing.assert_close(network[key].cpu(), source[key], atol=1e-6, rtol=1e-5)
+    record = json.loads((tmp_path / "out" / "image_branch.json").read_text(encoding="utf-8"))["network"]["initial_weights"]
+    assert record["file"] == str(tmp_path / "medicalnet.pth") and record["tensors_loaded"] == len(source)
+
+
+def test_a_fit_without_the_requested_weights_stops(world, tmp_path, monkeypatch):
+    cfg = world_cfg(world, epoch="1", mri_model="resnet18", pretrained_weights_file=str(tmp_path / "medicalnet.pth"))
+    (tmp_path / "medicalnet.pth").write_bytes(b"x")
+    monkeypatch.setattr("mribreast.models.multitask.load_medicalnet", lambda *a: {})
+    with pytest.raises(RuntimeError, match="no pretrained tensor was loaded"):
+        _fit_and_reload(cfg, tmp_path)
+
+
 def _fit_and_reload(cfg, tmp_path, trainer=None):
     from mribreast.protocol.auxiliary import auxiliary_fit_rows
 

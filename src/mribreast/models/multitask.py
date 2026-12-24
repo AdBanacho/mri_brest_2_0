@@ -548,6 +548,8 @@ class MultiTaskImageBranch:
         sampler = self._sampler(rows, train_ds, seed)
         in_features = len(scaler.table) if scaler is not None else N_CHANNELS
         network, weight_info = self._network(in_features, initialise=True)
+        if self.arch == "cnn" and cfg.get("pretrained_weights_file") and not weight_info.get("tensors_loaded"):
+            raise RuntimeError(f"no pretrained tensor was loaded from {cfg['pretrained_weights_file']}")
         by_loss = str(cfg.get("checkpoint_tie_break", "earliest")) == "val_loss"
         module = MultiTaskModule(network, self.heads, weights, lr=float(cfg["lr"]), optimizer=str(cfg["optimizer"]),
                                  weight_decay=float(cfg["weight_decay"]), scheduler=str(cfg["scheduler"]),
