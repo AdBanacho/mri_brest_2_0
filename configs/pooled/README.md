@@ -102,8 +102,9 @@ decoder, 0.5 h in 2D, 3.5 h for R3; 0.05 h (3D) to evaluate one trained member f
 | optional | 45 | 92.2 | O07 strict pCR; O10/O11 Duke box crops |
 | crop warm-ups | – | 7.5 | 5 distinct caches (gate runs; all collections; Duke box; 2D; with TCGA), 1.5 h each |
 | segmentation + embeddings | – | 70 | upper estimate, counted in full from the start |
+| Oncotype appendix | – | 1.7 | two runs, `configs/oncotype_two/submit.sh` |
 | rerun reserve | – | 40 | failed or repeated jobs |
-| **planned total** | **175 + 30 CPU fits** | **386.4** | 13.6 GPU-h below the limit |
+| **planned total** | **175 + 30 CPU fits** | **388.1** | 11.9 GPU-h below the limit |
 | deferred | 295 | 677 | below |
 
 **Deferred: pre-specified, does not fit.** In the order in which they should return if G01 measures less than 2 h:

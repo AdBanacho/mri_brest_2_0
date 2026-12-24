@@ -208,12 +208,12 @@ if [[ $list == true ]]; then
   for f in "${files[@]}"; do
     describe "$f"; warm_keys; [[ ${R[warm_gpus]} != 0 ]] || WARM= WARM_ALL=
     echo "${R[tier]} $(basename "$f" .conf) ${R[rows]} ${R[evals]} ${R[trainings]} ${R[kind]} $(hours_of) $([[ ${R[tier]} == gates ]] && echo "$WARM" || echo "${WARM_ALL:-$WARM}")"; done |
-    awk -v warm="$WARM_HOURS" -v prep="$POOLED_PREP_HOURS" -v reserve="$POOLED_RERUN_RESERVE" -v limit="$POOLED_GPU_LIMIT" -v h3="$(hours_3d)" '
+    awk -v warm="$WARM_HOURS" -v prep="$POOLED_PREP_HOURS" -v reserve="$POOLED_RERUN_RESERVE" -v onco="$POOLED_ONCOTYPE_HOURS" -v limit="$POOLED_GPU_LIMIT" -v h3="$(hours_3d)" '
          BEGIN {printf "%-10s %-28s %5s %6s %10s %-5s %7s\n", "tier", "run", "rows", "evals", "trainings", "kind", "GPU-h"; split("gates primary secondary optional deferred", T, " ")}
          {printf "%-10s %-28s %5d %6d %10d %-5s %7.1f\n", $1, $2, $3, $4, $5, $6, $7; n[$1] += ($6 == "cpu" ? 0 : $5); c[$1] += ($6 == "cpu" ? $5 : 0); h[$1] += $7
           if (NF > 7 && $1 != "deferred" && !($8 in crops)) {crops[$8]; w += warm}}
          END {for (i = 1; i <= 5; i++) if (T[i] in h) {printf "total %-10s %4d GPU trainings, %3d CPU fits, %7.1f GPU-h\n", T[i], n[T[i]], c[T[i]], h[T[i]]; if (T[i] != "deferred") s += h[T[i]]}
-              printf "total %-10s %7.1f GPU-h = %.1f runs above without deferred + %.1f crop warm-ups + %.1f segmentation and embeddings + %.1f rerun reserve; limit %.1f\n", "planned", s + w + prep + reserve, s, w, prep, reserve, limit
+              printf "total %-10s %7.1f GPU-h = %.1f runs above without deferred + %.1f crop warm-ups + %.1f segmentation and embeddings + %.1f Oncotype appendix + %.1f rerun reserve; limit %.1f\n", "planned", s + w + prep + onco + reserve, s, w, prep, onco, reserve, limit
               printf "(estimates: %s h per 3D training)\n", h3}'
   exit 0
 fi
@@ -244,6 +244,7 @@ else ledger_refresh; fi
 planned= # GPU-h of runs outside the deferred tier that were never submitted; computed when a deferred run asks for it
 PLANNED() {
   local f name; local -A seen=(); planned=0
+  [[ -n $(ledger_job oncotype B01_models) ]] || planned=$POOLED_ONCOTYPE_HOURS
   for f in "$HERE"/[GPSFO][0-9][0-9]_*.conf; do
     name=$(basename "$f" .conf); grep -q '^TIER=deferred' "$f" && continue
     [[ -z $(ledger_job train "$name") ]] || continue

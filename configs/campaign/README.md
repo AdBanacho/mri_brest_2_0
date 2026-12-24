@@ -11,6 +11,8 @@ v2 (2026-12-22) = the 30 v1 configurations, all kept, + 8 phase-2 seed runs (A09
 
 ```bash
 bash configs/campaign/submit.sh --dry-run    # what would be submitted
+# The full campaign was decided against (2026-12-24): a real submit needs ONCOTYPE_V2=1. The two runs of the paper's
+# appendix (B1 and A1) have their own script: bash configs/oncotype_two/submit.sh [--dry-run]
 bash configs/campaign/submit.sh              # everything, with dependencies
 bash configs/campaign/submit.sh B01 A01      # a subset (prefix match)
 ```
@@ -19,7 +21,7 @@ bash configs/campaign/submit.sh B01 A01      # a subset (prefix match)
 segmentation (needed by C02/C03) unless their outputs exist, then train → validate per run file,
 then one `summarize` over the whole campaign (`runs/campaign_v2/summary`).
 On Helios the whole chain (data, MRI-CORE, cache warm-up, this campaign, external checks) is driven by
-`bash pipeline.sh submit --only mricore,warmup,campaign,extcheck` (docs/slurm.md "One entry point"), which calls `submit.sh` with its hooks `--after=`,
+`ONCOTYPE_V2=1 bash pipeline.sh submit --only mricore,warmup,campaign,extcheck` (docs/slurm.md "One entry point"), which calls `submit.sh` with its hooks `--after=`,
 `--embed-dep=`, `--seg-dep=` and `--prereqs-only`; without them `submit.sh` behaves as before.
 
 **v1 results are frozen (2026-12-22).** The first screening campaign (Oncotype, 257 Duke patients, before the

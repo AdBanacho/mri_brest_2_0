@@ -15,6 +15,9 @@
 #   --seg-dep=SPEC     the same for the MRI-CORE segmentation
 #   --prereqs-only     submit only the MRI-CORE prerequisites (as needed by the selected run files), then stop
 #
+# A real submit needs ONCOTYPE_V2=1: the full campaign was decided against (2026-12-24). Its hours go into the ledger of
+# the pooled study and count against its limit (configs/pooled/budget.sh).
+#
 # Prerequisites are skipped when their output already exists. Do not edit or switch the checkout
 # while jobs are queued (tasks run src/ as it is when they start): use a separate git worktree.
 set -euo pipefail
@@ -36,7 +39,7 @@ for arg in "$@"; do
     --after=*) after=${arg#*=};;
     --embed-dep=*) embed_dep=${arg#*=};;
     --seg-dep=*) seg_dep=${arg#*=};;
-    -h|--help) sed -n '2,20p' "$0"; exit 0;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0;;
     -*) echo "Unknown option: $arg (see --help)" >&2; exit 2;;
     *) filters+=("$arg");;
   esac
@@ -53,6 +56,14 @@ for f in "$CAMPAIGN"/[A-D][0-9][0-9]_*.conf; do
 done
 ((${#runs[@]})) || { echo "No run files match: ${filters[*]}" >&2; exit 1; }
 
+source "$ROOT/configs/pooled/budget.sh"   # one GPU ledger and one limit for every study
+if [[ $dry == false ]]; then
+  oncotype_switch "the Oncotype screening campaign v2" || exit 2
+  submit_lock
+  total=0; for f in "${runs[@]}"; do total=$(calc "$total + $(oncotype_hours "$f")"); done
+  why=$(gpu_room "$total" "these runs"); [[ -z $why ]] || { echo "$why" >&2; exit 2; }
+fi
+
 slurm_id() { sed -n 's/.*Slurm ID \([0-9_]*\).*/\1/p' | tail -1; }
 needs() { grep -q "$1" "$2"; }   # does run file $2 reference prerequisite variable $1?
 join_dep() { local out= d; for d in "$@"; do [[ -z $d ]] || out=${out:+$out,}$d; done; printf '%s' "$out"; }
@@ -63,7 +74,7 @@ elif grep -l 'MRICORE_EMBEDDINGS' "${runs[@]}" >/dev/null 2>&1; then
   elif [[ $dry == true ]]; then echo "would submit: sbatch --export=ALL,OUTPUT=$EMBEDDINGS run_mricore_embed.slurm${after:+ after $after}"; embed_dep=afterok:EMBED
   else
     mkdir -p "$SCRATCH/slurm"   # Slurm cannot create the --output directory itself
-    id=$(sbatch --parsable --export="ALL,OUTPUT=$EMBEDDINGS" ${after:+"--dependency=$after"} run_mricore_embed.slurm); id=${id%%;*}; embed_dep=afterok:$id
+    id=$(sbatch --parsable --export="ALL,OUTPUT=$EMBEDDINGS" ${after:+"--dependency=$after"} run_mricore_embed.slurm); id=${id%%;*}; embed_dep=afterok:$id; ledger_add oncotype mricore.embed "$id" 1 2
     echo "MRI-CORE embeddings: Slurm ID $id"
   fi
 fi
@@ -74,7 +85,7 @@ elif grep -l 'MRICORE_MASKS' "${runs[@]}" >/dev/null 2>&1; then
   elif [[ $dry == true ]]; then "${seg[@]}" --dry-run | tail -2; seg_dep=afterok:SEG
   else
     id=$("${seg[@]}" | slurm_id); [[ -n $id ]] || { echo "segmentation submit failed" >&2; exit 1; }
-    seg_dep=afterok:$id; echo "MRI-CORE segmentation: Slurm ID $id"
+    seg_dep=afterok:$id; ledger_add oncotype mricore.seg "$id" 1 2; echo "MRI-CORE segmentation: Slurm ID $id"
   fi
 fi
 [[ $prereqs_only == false ]] || exit 0
@@ -91,8 +102,10 @@ for f in "${runs[@]}"; do
     continue
   fi
   t=$("${train[@]}" | slurm_id); [[ -n $t ]] || { echo "$name: train submit failed" >&2; exit 1; }
+  ledger_add oncotype "$name" "$t" 1 "$(oncotype_hours "$f")"
   v=$(bash run_experiment.sh --validate --config "$f" --dependency "afterok:$t" | slurm_id)
   [[ -n $v ]] || { echo "$name: validate submit failed" >&2; exit 1; }
+  ledger_add oncotype-validate "$name" "$v" 1 0.05
   validations+=("$v"); printf '%-34s train %s -> validate %s\n' "$name" "$t" "$v"
 done
 

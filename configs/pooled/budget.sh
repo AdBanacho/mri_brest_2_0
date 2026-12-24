@@ -9,6 +9,7 @@ POOLED_LEDGER=${POOLED_LEDGER:-$POOLED_PROJECT/runs/pooled/ledger.tsv}
 POOLED_HOURS_FILE=${POOLED_HOURS_FILE:-$POOLED_PROJECT/runs/pooled/hours_3d}      # written by submit.sh --set-hours-3d=X
 POOLED_GPU_LIMIT=400      # user, 2026-12-23
 POOLED_RERUN_RESERVE=40   # kept free for reruns: deferred runs may not use it
+POOLED_ONCOTYPE_HOURS=1.7 # the two appendix runs (configs/oncotype_two), kept free until they are submitted
 POOLED_PREP_HOURS=70      # upper estimate of segmentation + embeddings; counted even before those jobs exist
 
 # Estimated hours of the GPU preparation jobs (pipeline.sh); they add up to POOLED_PREP_HOURS.
@@ -92,6 +93,26 @@ budget_spent() { # [extra prep hours]: committed GPU-h; preparation counts with 
   local prep; prep=$(calc "$(ledger_sum prep) + ${1:-0}")
   calc "($prep > $POOLED_PREP_HOURS ? $prep : $POOLED_PREP_HOURS) + $(ledger_sum runs)"
 }
+gpu_room() { # hours name -> prints why a run outside the pooled tiers does not fit; nothing when it does
+  local total; total=$(calc "$(budget_spent) + $1")
+  calc_true "$total <= $POOLED_GPU_LIMIT" || echo "BLOCKED: GPU budget: $total GPU-h with $2, limit $POOLED_GPU_LIMIT"
+}
+
+# ---------------------------------------------------------------- Oncotype campaigns (configs/campaign, configs/targets)
+oncotype_switch() { # what: the full campaigns were decided against (user, 2026-12-24); a real submit needs the switch
+  [[ ${ONCOTYPE_V2:-0} == 1 ]] && return 0
+  echo "BLOCKED: $1 was decided against (2026-12-24). The two runs of the appendix: configs/oncotype_two/submit.sh." >&2
+  echo "If the decision changed: ONCOTYPE_V2=1 (its hours then count against the $POOLED_GPU_LIMIT GPU-h)." >&2
+  return 1
+}
+oncotype_hours() ( # run file -> estimated GPU-h: 1.5 per trained row (v1 measured 0.91 h for one row of B01), 0.2 without images
+  set +u; unset stage dry_run; rows=1
+  # shellcheck disable=SC1090
+  source "$1" > /dev/null
+  for k in "${!TRAIN_GRID[@]}"; do IFS='|' read -r -a v <<< "${TRAIN_GRID[$k]}"; rows=$((rows * ${#v[@]})); done
+  if [[ ${TRAIN[branches]} == *image* ]]; then calc "$rows * 1.5"; else calc "$rows * 0.2"; fi
+)
+
 prep_budget_open() { # hours -> prints why a preparation job may not start; nothing when it may
   local total; total=$(budget_spent "$1")
   calc_true "$total <= $POOLED_GPU_LIMIT" || echo "BLOCKED: GPU budget: $total GPU-h with this job, limit $POOLED_GPU_LIMIT"

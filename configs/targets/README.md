@@ -9,7 +9,7 @@ never ranked against each other or against Oncotype.
   `campaign_v2`, never the frozen `runs/campaign` / `runs/archive`), `split_scheme=master` (one outer fold per
   patient for every target), the run label (`experiment_id` = run file name), no Oncotype paper selectors.
 * Submit: `bash configs/targets/submit.sh` (`--dry-run`, run-file prefixes, `--after=SPEC`), or from the one entry
-  point: `bash pipeline.sh submit --only targets` (stage `targets`, after `warmup`; `TARGETS_RUNS="T01 T02"` filters).
+  point: `ONCOTYPE_V2=1 bash pipeline.sh submit --only targets` (not planned: user, 2026-12-24; stage `targets`, after `warmup`; `TARGETS_RUNS="T01 T02"` filters).
 * Output: `runs/targets_v1/summary/targets/<target>/` (per-target `configuration_summary.csv`,
   `ranked_configurations.csv`), `targets/target_summary.csv`, `targets/target_report.md` and
   `targets/tableS6_multi_target.{csv,md}` (Table S6: pooled out-of-fold AUC with DeLong 95% CI per branch, controls

@@ -14,8 +14,8 @@ bash pipeline.sh submit    # starts what is ready; run it again to continue
 bash pipeline.sh status    # done / queued / failed, gates, state of the plan
 ```
 
-* Without `--only`, `submit` also runs the target campaign and the external cohorts. The Oncotype campaign and its
-  external checks run only when `--only` names them. The steps below use `--only`.
+* Without `--only`, `submit` also prepares the external cohorts. The full Oncotype campaigns never start by themselves:
+  they need `--only` and `ONCOTYPE_V2=1`. The steps below use `--only`.
 * Pooled runs start through `pipeline.sh` or `configs/pooled/submit.sh`. Both use one ledger (`runs/pooled/ledger.tsv`) with
   the job ids and GPU hours. Do not delete it: it knows what is queued and how much of the 400 GPU-h is used.
 * Do not edit, pull or switch the checkout while jobs are queued. Jobs run the code as it is when they start.

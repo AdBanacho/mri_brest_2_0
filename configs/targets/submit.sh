@@ -11,6 +11,9 @@
 # Environment: FULL_COHORT_IMAGES=1  the Duke images of the whole cohort (~900 patients, design W0.2) are under
 #   data/duke/nifti; without it T03 (image models) is skipped: the current download holds the 261 Oncotype patients.
 #
+# A real submit needs ONCOTYPE_V2=1 (switched off with the Oncotype campaign v2, 2026-12-24); its hours count against the
+# limit of the pooled study (configs/pooled/budget.sh).
+#
 # Do not edit or switch the checkout while jobs are queued (tasks run src/ as it is when they start).
 set -euo pipefail
 TARGETS=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -22,7 +25,7 @@ for arg in "$@"; do
   case $arg in
     --dry-run) dry=true;;
     --after=*) after=${arg#*=};;
-    -h|--help) sed -n '2,15p' "$0"; exit 0;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0;;
     -*) echo "Unknown option: $arg (see --help)" >&2; exit 2;;
     *) filters+=("$arg");;
   esac
@@ -43,6 +46,14 @@ for f in "$TARGETS"/T[0-9][0-9]_*.conf; do
 done
 ((${#runs[@]})) || { echo "No run files to submit${filters[*]:+ for: ${filters[*]}}" >&2; exit 1; }
 
+source "$ROOT/configs/pooled/budget.sh"   # one GPU ledger and one limit for every study
+if [[ $dry == false ]]; then
+  oncotype_switch "the multi-target campaign W1" || exit 2
+  submit_lock
+  total=0; for f in "${runs[@]}"; do total=$(calc "$total + $(oncotype_hours "$f")"); done
+  why=$(gpu_room "$total" "these runs"); [[ -z $why ]] || { echo "$why" >&2; exit 2; }
+fi
+
 slurm_id() { sed -n 's/.*Slurm ID \([0-9_]*\).*/\1/p' | tail -1; }
 
 validations=()
@@ -54,8 +65,10 @@ for f in "${runs[@]}"; do
     continue
   fi
   t=$("${train[@]}" | slurm_id); [[ -n $t ]] || { echo "$name: train submit failed" >&2; exit 1; }
+  ledger_add oncotype "$name" "$t" 1 "$(oncotype_hours "$f")"
   v=$(bash run_experiment.sh --validate --config "$f" --dependency "afterok:$t" | slurm_id)
   [[ -n $v ]] || { echo "$name: validate submit failed" >&2; exit 1; }
+  ledger_add oncotype-validate "$name" "$v" 1 0.05
   validations+=("$v"); printf '%-26s train %s -> validate %s\n' "$name" "$t" "$v"
 done
 

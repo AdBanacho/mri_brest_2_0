@@ -23,7 +23,7 @@ mkdir -p "$P/src/mribreast/config" "$P/configs"
 cp "$ROOT"/pipeline.sh "$ROOT"/run_experiment.sh "$ROOT"/run_experiment.slurm "$ROOT"/prepare_external.slurm \
   "$ROOT"/segment_mri_core.slurm "$ROOT"/run_mricore_embed.slurm "$ROOT"/prepare_mama_mia.slurm \
   "$ROOT"/pooled_features.slurm "$P/"
-cp -r "$ROOT/configs/campaign" "$ROOT/configs/datasets" "$ROOT/configs/targets" "$ROOT/configs/pooled" "$P/configs/"
+cp -r "$ROOT/configs/campaign" "$ROOT/configs/datasets" "$ROOT/configs/targets" "$ROOT/configs/pooled" "$ROOT/configs/oncotype_two" "$P/configs/"
 mkdir -p "$P/docs/article"; printf '# Analysis plan: DRAFT\n' > "$P/docs/article/analysis-plan-pooled.md"
 cp "$ROOT/configs/duke_2d_mri_core_mask.conf" "$P/configs/"
 cp "$ROOT/src/mribreast/config/fields.tsv" "$P/src/mribreast/config/"
@@ -61,10 +61,18 @@ ALL=env,fetch,duke,mricore,warmup,campaign,targets,external,pooled_data,pooled_s
 
 # --------------------------------------------------------------------------------------------- plan: nothing changes
 out=$(bash "$PIPE" plan)
-assert_eq "$(stage_headers "$out")" 'env fetch duke warmup targets external pooled_data pooled_seg pooled_features pooled ' 'default stages'
-assert_contains "$out" 'left out (on request only, with --only): mricore campaign extcheck'
+assert_eq "$(stage_headers "$out")" 'env fetch duke external pooled_data pooled_seg pooled_features pooled ' 'default stages'
+assert_contains "$out" 'left out (on request only, with --only): mricore warmup campaign targets extcheck'
 assert_not_contains "$out" 'BLOCKED (nothing was started)'   # the MRI-CORE stage of the campaign is not selected
 assert_not_contains "$out" '@campaign.'
+out=$(bash "$PIPE" plan --only campaign); assert_contains "$out" 'the full Oncotype campaigns were decided against'
+for s in mricore warmup campaign targets extcheck; do
+  expect_fail_msg 'the full Oncotype campaigns were decided against' bash "$PIPE" submit --only "$s"
+done
+expect_fail_msg 'was decided against' bash "$P/configs/campaign/submit.sh" A01
+expect_fail_msg 'was decided against' bash "$P/configs/targets/submit.sh" T01
+assert_eq "$(nsub)" 0 'the Oncotype campaigns start nothing without ONCOTYPE_V2=1'
+export ONCOTYPE_V2=1     # the wiring of the full campaigns is still tested
 out=$(bash "$PIPE" plan --only "$ALL")
 assert_not_contains "$out" 'left out (on request only'
 assert_eq "$(stage_headers "$out")" 'env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features pooled extcheck ' 'stage order'
@@ -99,9 +107,9 @@ expect_fail_msg "unknown stage 'train'" bash "$PIPE" plan --only train
 expect_fail_msg "unknown dataset 'ispy1'" bash "$PIPE" plan --datasets ispy1
 expect_fail_msg 'COMPUTE_INTERNET must be 0 or 1' env COMPUTE_INTERNET=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --from campaign)
-assert_eq "$(stage_headers "$out")" 'campaign targets external pooled_data pooled_seg pooled_features pooled ' '--from campaign names it'
+assert_eq "$(stage_headers "$out")" 'campaign external pooled_data pooled_seg pooled_features pooled ' '--from campaign names it'
 out=$(bash "$PIPE" plan --from duke)
-assert_eq "$(stage_headers "$out")" 'duke warmup targets external pooled_data pooled_seg pooled_features pooled ' '--from duke'
+assert_eq "$(stage_headers "$out")" 'duke external pooled_data pooled_seg pooled_features pooled ' '--from duke'
 expect_fail_msg 'POOLED_DUKE_FULL must be 0 or 1' env POOLED_DUKE_FULL=2 bash "$PIPE" plan
 out=$(bash "$PIPE" plan --only env,extcheck)
 assert_eq "$(stage_headers "$out")" 'env extcheck ' '--only'
@@ -152,6 +160,9 @@ assert_contains "$(cat "$snap")" "[clinical_features_file]=\"$(native "$(realpat
 assert_eq "$(sort -u "$FAKE_SBATCH_LOG.env")" 'SYNAPSE=unset' 'no token in any job environment'
 assert_eq "$(nsub)" 30 'jobs: duke 4, MRI-CORE 2, warm-up 1, campaign 7, targets 3, external 10, checks 2, summary 1'
 assert_contains "$out" 'mama_mia: SKIPPED'
+ledger=$P/runs/pooled/ledger.tsv
+grep -Pq "\toncotype\tB01_models\t$(job_of campaign.train.B01_models)\t1\t4.50\t" "$ledger" || die "B01 (3 rows) not in the GPU ledger: $(cat "$ledger")"
+grep -Pq "\toncotype\tT01_tabular_clinical\t$t01\t1\t" "$ledger" || die 'T01 not in the GPU ledger'
 pass 'submit: every stage wired by Slurm dependencies; links, generated configs and snapshot paths are absolute'
 
 # --------------------------------------------------------------------------------------------- resume
@@ -199,6 +210,27 @@ assert_contains "$(cat "$cfg")" 'VALIDATE_GRID[external_cohort_file]='
 assert_eq "$(dep_of "$(job_of final.summarize)")" "afterany:$ext2" 'final summary after the new check'
 expect_fail_msg "must name exactly one run file" bash "$PIPE" plan --only extcheck --runs B
 pass '--runs: another training checked against the finished cohorts, then summarized; ambiguous run names fail'
+
+# --------------------------------------------------------------------------------------------- the two appendix runs
+TWO=$P/configs/oncotype_two/submit.sh; unset ONCOTYPE_V2; before=$(nsub); mv "$ledger" "$TMP/ledger.full"
+mv "$P/data/duke/nifti/_conversion" "$TMP/_conversion"; mkdir "$P/data/duke/nifti/_conversion"
+expect_fail_msg 'no converter sidecars' bash "$TWO"
+assert_contains "$(bash "$TWO" --dry-run)" 'a submit would be BLOCKED'
+touch "$P/data/duke/nifti/_conversion/1.2.3.json"
+assert_not_contains "$(bash "$TWO" --dry-run)" 'BLOCKED'
+mkdir -p "$(dirname "$ledger")"; printf 't\ttrain\tx\t9\t1\t329\topen\t0\n' > "$ledger"
+expect_fail_msg 'GPU budget' bash "$TWO"; rm "$ledger"
+assert_eq "$(nsub)" "$before" 'nothing submitted while blocked'
+out=$(bash "$TWO"); assert_eq "$(($(nsub) - before))" 4 'two trainings, two validations'
+for r in B01_models:1.5 A01_tabular_clinical:0.2; do
+  id=$(awk -F'\t' -v n="${r%%:*}" '$2 == "oncotype" && $3 == n {print $4 " " $5 " " $6}' "$ledger"); read -r id g h <<< "$id"
+  assert_eq "$g $h" "1 ${r##*:}" "${r%%:*} in the GPU ledger"
+  job=$(cat "$FAKE_SBATCH_LOG.job$id"); assert_contains "$job" 'campaign_v2/slurm'; assert_contains "$job" '--array=0-0'
+done
+assert_contains "$(bash "$TWO")" 'already submitted'; assert_eq "$(($(nsub) - before))" 4 'not submitted twice'
+rm -r "$P/data/duke/nifti/_conversion"; mv "$TMP/_conversion" "$P/data/duke/nifti/_conversion"; mv "$TMP/ledger.full" "$ledger"
+export ONCOTYPE_V2=1
+pass 'the two appendix runs: need the new Duke conversion, one row each, in the GPU ledger, once'
 
 # --------------------------------------------------------------------------------------------- status (read-only)
 echo "$(job_of campaign.train.C02_2d_mricore_roi_crop) FAILED" > "$FAKE_SACCT_STATES"

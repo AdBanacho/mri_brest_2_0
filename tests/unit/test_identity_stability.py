@@ -10,6 +10,7 @@ to make a change pass: a different id means finished trainings would be redone.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -34,3 +35,20 @@ def test_shipped_ids_are_unchanged(config: str) -> None:
         assert cfg["target"] == "oncotype" and cfg["split_scheme"] == "per_run"
         got[f"{config}#{i}"] = [schema.train_id(cfg, FPS), schema.eval_id(cfg)]
     assert got == expected
+
+
+@pytest.mark.parametrize("name, wanted", [("B01_models", {"mri_model": "densenet121", "fusion_alpha": 0.5}),
+                                          ("A01_tabular_clinical", {"feature_model": "xgboost", "fusion_alpha": 0.5})])
+def test_the_two_appendix_runs_are_rows_of_the_campaign(name: str, wanted: dict) -> None:
+    """configs/oncotype_two runs one row of the campaign file: same ids, same folders, so both could share results."""
+    def rows(folder: str) -> list[dict]:
+        out = []
+        for argv in local_dry_run("validate", ROOT / "configs" / folder / f"{name}.conf"):
+            _, _, tail = split_argv(argv)
+            out.append(schema.resolve("validate", vars(schema.build_parser("validate").parse_args(tail))))
+        return out
+    two, campaign = rows("oncotype_two"), rows("campaign")
+    assert len(two) == 1 and {k: two[0][k] for k in wanted} == wanted
+    same = [c for c in campaign if all(c[k] == v for k, v in wanted.items())]
+    assert len(same) == 1 and two[0] == same[0]
+    assert "campaign_v2" in Path(two[0]["validation_root"]).parts

@@ -24,9 +24,15 @@ shell history. Never write it into a file; `unset SYNAPSE` when the download is 
 **Pooled study (pCR paper, virtual biopsy):** follow `docs/pooled-runbook.md`. It has the inputs to supply, the order,
 the gates and the open decisions. The sections below hold the details of each stage.
 
-**On request only:** `mricore`, `campaign` and `extcheck` belong to the Oncotype screening campaign v2, which is not to be
-run (user, 2026-12-24). `plan` and `submit` leave them out and say so. They run only when `--only` lists them or `--from`
-names that very stage. The pooled stages fetch their own MRI-CORE inputs and do not need `mricore`.
+**On request only:** `mricore`, `warmup`, `campaign`, `targets` and `extcheck` belong to the full Oncotype campaigns, which
+are not to be run (user, 2026-12-24). `plan` and `submit` leave them out and say so. They run only when `--only` lists them
+(or `--from` names that very stage) **and** `ONCOTYPE_V2=1` is set; `configs/campaign/submit.sh` and
+`configs/targets/submit.sh` ask for the same switch, and book their GPU hours in the ledger of the 400 GPU-h limit.
+The pooled stages fetch their own MRI-CORE inputs and do not need `mricore`.
+
+**The two Oncotype runs of the paper's appendix** (B1: DenseNet-121 + clinical, A1: XGBoost clinical; about 1.7 GPU-h by
+estimate) have their own script: `bash configs/oncotype_two/submit.sh [--dry-run]`. It needs the new Duke conversion, writes
+to `runs/campaign_v2`, and never touches the first campaign.
 
 | Stage | What | Where | After | Skipped when |
 |---|---|---|---|---|

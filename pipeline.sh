@@ -31,8 +31,8 @@
 #   pooled    the pooled pCR + receptor study (P7, configs/pooled/submit.sh): gate runs and primary runs; each run waits
 #             while a gate or the analysis plan is open (WAITING/BLOCKED with the reason; re-run submit afterwards)
 #   extcheck  validate --external_cohort_file for the --runs trainings, then a final summarize (external table)
-# On request only: mricore, campaign, extcheck (Oncotype screening v2, not to be run: user, 2026-12-24). They run only
-# when --only lists them or --from names that stage; every other call leaves them out and says so.
+# On request only: mricore, warmup, campaign, targets, extcheck (the Oncotype campaigns, not to be run: user, 2026-12-24).
+# They need --only (or --from that stage) and ONCOTYPE_V2=1; every other call leaves them out and says so.
 # A stage is skipped when its outputs exist; a job recorded in $STATE_DIR/jobs.tsv that is still in squeue is
 # reused as the dependency instead of being submitted again. --force ignores the outputs (never a queued job).
 #
@@ -66,13 +66,13 @@ SYNAPSE_TOKEN=${SYNAPSE:-}
 unset SYNAPSE STAGE FROM_STAGE DATASET
 
 STAGES=(env fetch duke mricore warmup campaign targets external pooled_data pooled_seg pooled_features pooled extcheck)
-ON_REQUEST=(mricore campaign extcheck)   # Oncotype screening v2 and what only it needs: never started by default
+ON_REQUEST=(mricore warmup campaign targets extcheck)   # Oncotype campaigns and what only they need: only by name, with ONCOTYPE_V2=1
 KNOWN_DATASETS=(duke ispy2 tcga_breast mama_mia)
 MRI_FOUNDATION_GIT=https://github.com/mazurowski-lab/mri_foundation.git                  # docs/slurm.md
 SAM_URL=https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth             # mri_foundation README
 MRICORE_DRIVE='https://drive.google.com/file/d/1nPkTI3H0vsujlzwY8jxjKwAbOCTJv4yW/view'  # mri_foundation README
 
-usage() { sed -n '2,52p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,55p' "$ROOT/pipeline.sh" | sed 's/^# \{0,1\}//'; }
 
 # ------------------------------------------------------------------------------------------------ arguments
 command=${1:-}
@@ -337,6 +337,12 @@ fetch_sam() { # file: SAM ViT-B (URL from the mri_foundation README), size-check
 }
 BLOCKERS=()
 preflight() {
+  local s; local -a off=()
+  for s in "${ON_REQUEST[@]}"; do ! selected "$s" || off+=("$s"); done
+  if ((${#off[@]})) && [[ ${ONCOTYPE_V2:-0} != 1 ]]; then
+    BLOCKERS+=("${off[*]}: the full Oncotype campaigns were decided against (user, 2026-12-24).
+    The two runs of the appendix: bash configs/oncotype_two/submit.sh. If the decision changed: ONCOTYPE_V2=1 bash pipeline.sh ...")
+  fi
   selected mricore && mricore_todo || return 0
   [[ -n "$(mricore_checkpoint)" ]] && return 0
   BLOCKERS+=("MRI-CORE checkpoint missing: $MRI_FOUNDATION_REPO/pretrained_weights/mri_foundation.pth (435,830,190 bytes).
