@@ -9,6 +9,7 @@ fake of ``tests/fakes.py``; the real model is exercised in ``test_segmentation_t
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
 import nibabel as nib
@@ -220,6 +221,45 @@ def test_slice_cache_holds_the_lesion_slices_scaled_to_unit_range(dataset):
     status = pd.read_csv(dataset["items_dir"] / "cache_status.csv")
     assert set(status["status"]) == {"cached"}
     assert pooled.cache_item(item, dataset["items_dir"] / "cache")["status"] == "reused"
+
+
+@pytest.mark.parametrize("damage", ["empty", "truncated", "middle"])
+def test_a_damaged_slice_cache_file_is_built_again(dataset, tmp_path, damage):
+    item = pooled.read_items(dataset["items_dir"]).iloc[0].to_dict()
+    assert pooled.cache_item(item, tmp_path)["status"] == "cached"
+    path, good = pooled.cache_path(tmp_path, item), pooled.load_cached(tmp_path, item)
+    raw = bytearray(path.read_bytes())
+    if damage == "middle":                                  # a scratch block of zeros inside the pixel data
+        with zipfile.ZipFile(path) as archive:
+            info = archive.getinfo("planes.npy")
+        start = info.header_offset + 60 + info.compress_size // 2
+        raw[start:start + 64] = bytes(64)
+    path.write_bytes({"empty": b"", "truncated": bytes(raw[:len(raw) // 2]), "middle": bytes(raw)}[damage])
+    assert pooled.cache_item(item, tmp_path)["status"] == "cached"
+    again = pooled.load_cached(tmp_path, item)
+    assert all(np.array_equal(good[k], again[k]) for k in good)
+
+
+def test_the_slice_cache_follows_a_changed_image(dataset, tmp_path):
+    """The same UID with other pixels (a repeated conversion) must not give the old slices."""
+    from mribreast.prepare.segmentation.pipeline import series_path
+
+    item = pooled.read_items(dataset["items_dir"]).iloc[0].to_dict()
+    root = tmp_path / "images"
+    for uid in str(item["series_uids"]).split("|"):
+        source = Path(series_path(item["image_root"], uid))
+        target = root / source.relative_to(item["image_root"])
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(source.read_bytes())
+    item["image_root"] = str(root)
+    cache = tmp_path / "cache"
+    assert [pooled.cache_item(item, cache)["status"] for _ in range(2)] == ["cached", "reused"]
+    before = pooled.load_cached(cache, item)["planes"]
+    path = Path(series_path(root, str(item["series_uids"]).split("|")[1]))
+    image = nib.load(str(path))
+    nib.save(nib.Nifti1Image(np.asanyarray(image.dataobj)[:, ::-1].copy(), image.affine), str(path))
+    assert pooled.cache_item(item, cache)["status"] == "cached"
+    assert not np.array_equal(before, pooled.load_cached(cache, item)["planes"])
 
 
 # ------------------------------------------------------------------------------------------------ evaluation

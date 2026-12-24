@@ -30,6 +30,8 @@ import json
 import math
 import os
 import re
+import zipfile
+import zlib
 from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -39,7 +41,7 @@ import numpy as np
 import pandas as pd
 
 ITEMS_VERSION = "pooled-seg-items-v1"
-CACHE_VERSION = "pooled-seg-cache-v1"
+CACHE_VERSION = "pooled-seg-cache-v2"      # v2: the key follows the content of the images
 SEG_COLLECTIONS = ("DUKE", "ISPY1", "ISPY2", "NACT")
 PLANE_AXIS = {"axial": 2, "sagittal": 0, "coronal": 1}    # through-plane axis after reorientation to LPS
 INPUT_SPEC = "post_minus_pre:1"                            # applied to series (pre, early)
@@ -434,15 +436,27 @@ def safe_name(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]", "_", str(text))
 
 
+CACHED_ARRAYS = ("planes", "masks", "slices", "crop", "box2d", "plane_shape")
+
+
 def cache_path(cache_dir: str | os.PathLike, item: Mapping[str, Any]) -> Path:
     return Path(cache_dir) / f"{safe_name(item['collection'])}__{safe_name(item['study_id'])}.npz"
 
 
+#: what reading a damaged ``.npz`` can raise
+DAMAGED = (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile, zlib.error)
+
+
 def _cache_key(item: Mapping[str, Any]) -> str:
+    from mribreast.imaging.cache import source_fingerprint
+    from mribreast.prepare.segmentation.pipeline import parse_input, series_path
+
+    uids = str(item["series_uids"]).split("|")
+    images = [source_fingerprint(series_path(item["image_root"], uids[k])) for k in sorted({0, parse_input(INPUT_SPEC)[1]})]
     fields = {k: str(item[k]) for k in ("patient_id", "study_id", "image_root", "pre_series", "early_series",
                                         "mask_path", "bbox_lo", "bbox_hi", "slice_axis", "lesion_voxels")}
     stat = Path(str(item["mask_path"])).stat()
-    payload = {"version": CACHE_VERSION, "item": fields, "mask": [stat.st_size, int(stat.st_mtime)],
+    payload = {"version": CACHE_VERSION, "item": fields, "mask": [stat.st_size, int(stat.st_mtime)], "images": images,
                "crop": [CROP_FACTOR, MIN_CROP], "clip": list(CLIP_PERCENTILES), "input": INPUT_SPEC}
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -469,9 +483,10 @@ def cache_item(item: Mapping[str, Any], cache_dir: str | os.PathLike) -> dict[st
         try:
             with np.load(target) as data:
                 if str(data["key"]) == key:
-                    return {"study_id": item["study_id"], "status": "reused", "n_slices": int(len(data["slices"]))}
-        except (OSError, ValueError, KeyError):
-            pass
+                    arrays = {k: data[k] for k in CACHED_ARRAYS}      # reads (and checks) every byte before the GPU job does
+                    return {"study_id": item["study_id"], "status": "reused", "n_slices": int(len(arrays["slices"]))}
+        except DAMAGED:
+            pass          # written again below
     import nibabel as nib
 
     uids = str(item["series_uids"]).split("|")
@@ -530,7 +545,7 @@ def build_cache(items: pd.DataFrame, cache_dir: str | os.PathLike, *, workers: i
 
 def load_cached(cache_dir: str | os.PathLike, item: Mapping[str, Any]) -> dict[str, np.ndarray]:
     with np.load(cache_path(cache_dir, item)) as data:
-        return {k: data[k] for k in ("planes", "masks", "slices", "crop", "box2d", "plane_shape")}
+        return {k: data[k] for k in CACHED_ARRAYS}
 
 
 # =========================================================================== command: pooled-seg-items

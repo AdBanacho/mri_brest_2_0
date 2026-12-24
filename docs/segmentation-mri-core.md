@@ -290,7 +290,7 @@ decision for every study, so RAM grew with the cohort: ~90 GB at 257 studies (C0
   file size/mtime match. A job killed at its time limit resumes, and a larger cohort embeds only new studies.
 * Memory requests: C02/C03 back to base.conf's 48G (like C01); `run_mricore_embed.slurm` 32G -> 16G (estimated peak
   ~6 GB: torch/CUDA host + one study; from code and synthetic measurements, no Helios MaxRSS).
-* `segment_mri_core.slurm`, stages `segment` and `predict`: **32G**. The zero-shot Duke job 27552666 (257 studies, 32G
+* `segment_mri_core.slurm`: `segment` **32G**, `predict` **64G** (about 2.5 times more studies, not measured). The zero-shot Duke job 27552666 (257 studies, 32G
   requested) peaked at MaxRSS 17,275,840K (16.5 GiB), so the earlier 16G, an estimate of ~6 GB with headroom, was too
   small. Our arrays do not explain the peak: ~1 GB for its largest study (512x512x208), and a local run with a fake
   segmenter showed no growth over 40 studies. The rest is on the torch/CUDA/driver side or page cache that Slurm counts

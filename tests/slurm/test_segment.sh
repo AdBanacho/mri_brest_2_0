@@ -148,7 +148,7 @@ pass 'STAGE=eval: one GPU job with the nnU-Net predictions passed through'
 mkdir -p "$SEGR/train/final"; touch "$SEGR/train/final/segmenter_state_dict.pt"
 out=$(STAGE=predict TCGA_MASK_MANIFEST="$TMP/tcga.csv" bash "$SEG" --config "$SEGCONF" --mri-foundation "$REPO" -- --device cuda:0)
 pred=$(sed -n 's/^pooled-seg predict: Slurm ID //p' <<< "$out")
-assert_contains "$(cat "$FAKE_SBATCH_LOG.job$pred")" '--mem=32G'
+assert_contains "$(cat "$FAKE_SBATCH_LOG.job$pred")" '--mem=64G'
 mapfile -t job_args < <(awk 'found {print} /segment_mri_core\.slurm$/ {found = 1; print}' "$FAKE_SBATCH_LOG.job$pred")
 reset_py
 TCGA_MASK_MANIFEST="$TMP/tcga.csv" bash "${job_args[@]}" > "$TMP/pred.out" 2>&1 || die "predict job failed: $(cat "$TMP/pred.out")"
