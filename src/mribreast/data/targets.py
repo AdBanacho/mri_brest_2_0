@@ -83,14 +83,20 @@ def normalise_header(text: Any) -> str:
 
 
 _CODE = re.compile(r"(?<![\w.])(-?\d+)\s*=")
+_CODE_LAST = re.compile(r"^(.+?)\s*=\s*(\d+)$")
 
 
 def parse_coding(text: Any) -> dict[int, str]:
     """``{0 = neg,\\n1 = pos}`` -> ``{0: 'neg', 1: 'pos'}``; ``1=low 2=intermediate 3=high`` works too.
 
     The label of a code runs to the next ``<int> =``; commas inside a label are kept. No codes -> ``{}``.
+    The scanner columns are written the other way round (``GE MEDICAL SYSTEMS=0, SIEMENS=1``; also ``1.5=0,3=1``): read
+    so when every comma-separated part ends in a code and the codes count up from 0.
     """
     text = normalise_header(text).replace("{", " ").replace("}", " ")
+    last = [_CODE_LAST.match(part.strip()) for part in text.split(",")]
+    if len(last) > 1 and all(last) and [int(m[2]) for m in last] == list(range(len(last))):
+        return {int(m[2]): m[1] for m in last}
     matches = list(_CODE.finditer(text))
     out: dict[int, str] = {}
     for i, match in enumerate(matches):

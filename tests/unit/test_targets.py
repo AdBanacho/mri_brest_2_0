@@ -129,6 +129,34 @@ def test_parse_coding():
     assert T.parse_coding(None) == {}
 
 
+def test_parse_coding_with_the_code_after_the_text():
+    """The scanner columns of the real Duke workbook are written ``text=code`` (header strings copied from it)."""
+    assert T.parse_coding("GE MEDICAL SYSTEMS=0, MPTronic software=1, SIEMENS=2") == {
+        0: "GE MEDICAL SYSTEMS", 1: "MPTronic software", 2: "SIEMENS"}
+    assert T.parse_coding("1.494=0,1.5=1,2.8936=2,3=3") == {0: "1.494", 1: "1.5", 2: "2.8936", 3: "3"}
+    thickness = T.parse_coding("0.9=0,0.95=1,1=2,1.04=3,1.06=4,1.1=5")
+    assert thickness[2] == "1" and thickness[0] == "0.9" and len(thickness) == 6
+
+
+def test_scanner_columns_of_the_workbook_are_decoded(tables):
+    from mribreast.reporting.pooled_cohort import load_characteristics
+
+    info, raw = tables
+    path, patients = info["clinical_features_file"], info["patients"].set_index("patient_id")
+    names = [T.normalise_header(v) for v in raw.iloc[1]]
+    ids = raw.iloc[3:, 0].astype(str)
+    field = dict(zip(ids, raw.iloc[3:, names.index("Field Strength (Tesla)")].astype(int)))
+    thick = dict(zip(ids, raw.iloc[3:, names.index("Slice Thickness")].astype(int)))
+    table, _ = load_characteristics({"clinical_features_file": str(path)})
+    code = patients["manufacturer_code"]
+    assert table["manufacturer"].to_dict() == code.map({0: "GE", 1: "Other", 2: "Siemens"}).to_dict()
+    # 1.494 T and 2.8936 T are the measured values of nominal 1.5 T and 3 T magnets
+    assert table["field_strength"].to_dict() == {p: (1.5, 1.5, 3.0, 3.0)[c] for p, c in field.items()}
+    assert table["slice_thickness_mm"].to_dict() == {p: (0.9, 0.95, 1.0)[c] for p, c in thick.items()}
+    ge, _ = T.target_labels(path, T.get_target("scanner_ge"), raw=raw)
+    assert ge.set_index("patient_id")["label"].to_dict() == (code == 0).astype(float).to_dict()
+
+
 def test_external_labels():
     frame = pd.DataFrame({"er": [1, 0, np.nan], "grade": [3, 1, 2], "subtype": ["luminal_a", "triple_negative", None],
                           "age": [55, 40, np.nan], "manufacturer": ["GE MEDICAL SYSTEMS", "SIEMENS", None],

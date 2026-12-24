@@ -135,6 +135,8 @@ def load_characteristics(config: Mapping[str, Any], cohort: pd.DataFrame | None 
         if column not in ("manufacturer", "plane"):
             out[column] = pd.to_numeric(out[column], errors="coerce")
     out["manufacturer"] = out["manufacturer"].map(vendor)
+    for nominal in (1.5, 3.0):          # headers also give the measured value (1.494, 2.8936 T)
+        out["field_strength"] = out["field_strength"].mask((out["field_strength"] - nominal).abs() < 0.2, nominal)
     out["subtype"] = subtype_of(out["hr"], out["her2"])
     out.index.name = "patient_id"
     return out, notes

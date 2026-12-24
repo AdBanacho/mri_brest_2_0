@@ -68,7 +68,9 @@ DENSITY_LEGEND = ("BI‐RADS density categories           (a. Almost entirely fa
 _CLINICAL_LAYOUT = {
     "A": ("Patient Information", "Patient ID", None),
     "B": ("MRI Technical Information", "Days to MRI (From the Date of Diagnosis)", None),
-    "C": (None, "Manufacturer", "{0 = GE MEDICAL SYSTEMS,\n1 = MPTronic software,\n2 = SIEMENS}"),
+    "C": (None, "Manufacturer", "GE MEDICAL SYSTEMS=0, MPTronic software=1, SIEMENS=2"),
+    "F": (None, "Field Strength (Tesla)", "1.494=0,1.5=1,2.8936=2,3=3"),
+    "N": (None, "Slice Thickness ", "0.9=0,0.95=1,1=2,1.04=3,1.06=4,1.1=5"),
     "T": ("Demographics", "Date of Birth (Days)", "(Taking date of diagnosis as day 0)"),
     "U": (None, "Menopause (at diagnosis)", "{0 = pre,\n1 = post,\n2 = N/A}"),
     "V": (None, "Race and Ethnicity", "{0 = N/A\n1 = white,\n2 = black,\n3 = asian,\n4 = native,\n5 = hispanic}"),
