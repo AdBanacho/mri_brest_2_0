@@ -166,6 +166,14 @@ def test_batches_cover_the_list_and_skip_converted(duke, monkeypatch):
     assert sorted(client.asked) == [f"1.{i}" for i in range(8) if i != 4]
 
 
+def test_rerun_of_a_fully_converted_batch(duke, monkeypatch):
+    monkeypatch.setattr(d2n, "is_verified", lambda root, uid: True)
+    client = _Client()
+    code, frame = _get(duke, client, num_shards=4)
+    assert code == 0 and client.asked == []
+    assert frame["status"].tolist() == ["skipped_converted"] * 2
+
+
 def test_download_retries_then_reports(duke):
     assert _get(duke, _Client(failures=2), num_shards=8)[0] == 0
     code, frame = _get(duke, _Client(failures=3), shard=1, num_shards=8)

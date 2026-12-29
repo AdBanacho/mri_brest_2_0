@@ -742,7 +742,9 @@ def download(dataset: str, external_root: str | os.PathLike, *, shard: int = 0, 
     dest = root / "download"
     if dry_run:
         return 0, mine
-    missing = mine if dataset == "mama_mia" else mine[[not nbia.is_complete(dest / u) for u in mine["series_uid"]]]
+    # a boolean array, not a list: an empty list (batch fully converted) would select no columns instead of no rows
+    missing = mine if dataset == "mama_mia" else \
+        mine[np.array([not nbia.is_complete(dest / u) for u in mine["series_uid"]], dtype=bool)]
     need_bytes = float(pd.to_numeric(missing["bytes"], errors="coerce").fillna(0).sum()) * (1 + NIFTI_SHARE)
     images = pd.to_numeric(missing["image_count"], errors="coerce").fillna(1).sum()
     require_space(dest, need_bytes, int(images) + FILES_PER_SERIES * len(missing), log=log, state=storage)
