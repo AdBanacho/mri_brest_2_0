@@ -100,8 +100,8 @@ a median of 135 s (ISPY2), 210 s (Duke), 376 s (ISPY1) and 420 s (NACT) after th
 3. **Lesion-centred crops on the native grid** from the mask (§3), resampled to an isotropic 1 mm grid inside the
    crop, so plane differences matter less.
 4. **Intensity**: per study, percentile scaling on the pre-contrast phase; enhancement maps (post − pre)/pre as
-   additional channels. Exception (user, 2026-12-30): the MRI-CORE embeddings (R1, R1-mt) scale each phase with its own
-   percentiles, because enhancing lesions saturated; reported in both papers (Methods, ESM S8). No ComBat or other harmonisation fitted on held-out collections.
+   additional channels. Exception (user, 2026-12-30): the MRI-CORE embeddings (R1, R1-mt) scale each slice from its
+   minimum to its maximum, because enhancing lesions saturated with percentiles; reported in both papers (Methods, ESM S8). No ComBat or other harmonisation fitted on held-out collections.
 5. **Balanced sampling**: training batches draw DUKE, ISPY2 and ISPY1+NACT in equal proportion (weights recorded; NACT merged
    with ISPY1: user, 2026-12-23).
 6. **Confound documentation**: a collection classifier on the image representation (expected AUC ≈ 1) and every

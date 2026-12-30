@@ -491,9 +491,9 @@ def add_parser(sub) -> None:
     p.add_argument("--mask_manifest", default=None, help="--roi mask: pooled-seg-unify mask_manifest.csv")
     p.add_argument("--phase_rule", choices=("time", "index"), default="time",
                    help="--roi mask: time = primary selection of the records; index = phases 0-1-2 (sensitivity)")
-    p.add_argument("--intensity", choices=("pre_contrast", "per_volume"), default="per_volume",
-                   help="--roi mask: percentiles that scale the phases: of each phase itself (study setting, user 2026-12-30) or "
-                        "of the pre-contrast phase (saturates enhancing lesions)")
+    p.add_argument("--intensity", choices=("per_slice", "per_volume", "pre_contrast"), default="per_slice",
+                   help="--roi mask: what scales the phases to [0, 1]: min-max of each slice (study setting, user 2026-12-30), "
+                        "percentiles of each phase, or of the pre-contrast phase (both saturate enhancing lesions)")
     p.add_argument("--shard", default=None, metavar="I/N",
                    help="--roi mask: compute only every N-th study into the cache (Slurm array); a run without --shard "
                         "assembles the table and computes what is missing")

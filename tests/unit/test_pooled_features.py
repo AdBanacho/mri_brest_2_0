@@ -205,7 +205,22 @@ def test_pooled_embeddings_pool_the_mask_per_phase(cohort, fake_encoder):
     manifest = json.loads((cohort / "feat/mricore_pooled_provenance.json").read_text())
     assert manifest["counts"]["DUKE:ok"] == 1 and manifest["settings"]["intensity"] == "pre_contrast"
     assert _embed(cohort) == 0                                      # the study setting is the default
-    assert json.loads((cohort / "feat/mricore_pooled_provenance.json").read_text())["settings"]["intensity"] == "per_volume"
+    assert json.loads((cohort / "feat/mricore_pooled_provenance.json").read_text())["settings"]["intensity"] == "per_slice"
+
+
+def test_per_slice_scaling_is_the_min_max_of_each_slice(cohort, fake_encoder):
+    """The lesion is the brightest part of the early slice: 1 without clipping; pre and enhancement stay below it."""
+    assert _embed(cohort) == 0
+    frame = load_pooled_mricore(cohort / "feat/mricore_pooled.csv").set_index("patient_id")
+    audit = pd.read_csv(cohort / "feat/mricore_pooled_audit.csv").set_index("study_id")
+    assert audit.loc["study-Breast_MRI_001", "early_clipped_fraction"] == 0.0
+    uid = "Breast_MRI_001"
+    mask = np.asarray(nib.load(str(cohort / f"masks/study-{uid}.nii.gz")).dataobj) > 0
+    for phase, series in (("pre", "pre"), ("early", "p1"), ("late", "p2")):
+        volume = nib.load(str(cohort / f"nifti/{uid}.{series}.nii.gz")).get_fdata()
+        expected = [((volume[:, :, k][mask[:, :, k]] - volume[:, :, k].min()) / np.ptp(volume[:, :, k])).mean()
+                    for k in np.flatnonzero(mask.any(axis=(0, 1)))]
+        assert frame.loc[uid, f"mricore_{phase}_000"] == pytest.approx(np.mean(expected), abs=0.06)
 
 
 def test_segmenter_training_sets_are_recorded_and_reach_the_cohort_notes(cohort, fake_encoder):

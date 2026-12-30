@@ -157,11 +157,26 @@ The plan is still a draft, but these changes followed a result or a look at the 
   0.861 on 229 cases (not met), so the gate failed. New rule: only the first condition decides; the nnU-Net comparison
   is reported. Reason: the expert masks are expert-corrected nnU-Net outputs and nnU-Net was trained on these patients,
   so it is not an independent comparator. No outcome model had been trained when the rule was changed.
-* **2026-12-30, input scaling of the MRI-CORE embeddings (R1, R1-mt; user).** Original setting: every phase is scaled to
-  [0, 1] with the 0.5 and 99.5 percentiles of the pre-contrast volume and clipped. Finding: in a test on three Duke
-  studies, 9 %, 99 % and 70 % of the lesion voxels of the early phase were above that range and lost their contrast. New
-  setting: every phase is scaled with its own percentiles. The brightness difference between the phases is then no
-  longer in the pre, early and late inputs; the enhancement map (0-300 %) keeps it. The choice was made on images only,
-  before any embedding model was trained and without looking at a label. R2 is not affected.
-  *For the papers:* Methods (image preprocessing of R1 and R1-mt) states the scaling; ESM S8 states the change, its
-  reason and the three values.
+* **2026-12-30, input scaling of the MRI-CORE embeddings (R1, R1-mt; user).** The setting was changed twice on the same
+  day, on images and masks only, before any embedding model was trained and without looking at a label.
+  Original: every phase scaled with the 0.5 and 99.5 percentiles of the pre-contrast volume and clipped. In a test on
+  three Duke studies 9 %, 99 % and 70 % of the lesion voxels of the early phase saturated. Second setting: every phase
+  with its own percentiles; 3 %, 28 % and 45 % still saturated. Six scalings were then compared on 120 studies (24 drawn
+  at random per collection, seed 20261230; early phase, lesion slices used by the encoder):
+
+  | Scaling | Mean share of lesion voxels saturated | Studies with more than 25 % |
+  |---|---|---|
+  | pre-contrast volume, 99.5th percentile (original) | 83 % | 96 % |
+  | own volume, 99.5th percentile (second setting) | 45 % | 60 % |
+  | own volume, 99.9th percentile | 19 % | 33 % |
+  | own volume, 99.99th percentile | 2 % | 0 % |
+  | each slice, 99.5th percentile | 29 % | 48 % |
+  | **each slice, minimum to maximum (final)** | **0 %** | **0 %** |
+
+  Final setting: minimum to maximum of each slice, for the pre, early and late inputs. Reason: nothing saturates, it is
+  what MRI-CORE's own data code does, and it has no threshold to choose. Limits: brightness is not comparable between
+  slices or phases, and one very bright spot darkens its slice; the enhancement map (0-300 %) keeps the scale between
+  the phases. With the second setting the share differed between collections (25 % TCGA to 63 % NACT). R2 is not
+  affected.
+  *For the papers:* Methods (image preprocessing of R1 and R1-mt) states the final scaling; ESM S8 states both changes,
+  the reason and this table.

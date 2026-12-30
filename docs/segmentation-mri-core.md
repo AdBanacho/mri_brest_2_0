@@ -366,6 +366,14 @@ image_root, qc_flag`. Expert masks win over predictions for the same study; dupl
 
 The manifest mixes `source=manual` and `predicted`, so the pooled runs read it with `mask_kind=mixed`.
 
+**Review of the predicted Duke masks (2026-12-30).** 30 masks drawn at random were viewed (one slice each, not by a
+radiologist), three of them again on five slices with the annotation box. All three stay in the study (user). Two are
+noted as doubtful: Breast_MRI_563 (mask follows widespread enhancement, 125 mm long and 59 ml, but the record says T1)
+and Breast_MRI_727 (mask covers only the enhancing rim of the lesion, not its centre). Against the clinical workbook, the
+side agrees in 449 of 457 patients with a recorded side; 7 of the other 8 have cancer in both breasts and the mask is on
+the side the workbook names as annotated, which leaves Breast_MRI_088 (recorded left, mask right). Of the T1 patients, 44 of 346 have a mask longer than 50 mm. Both
+papers report the review, that it was not done by a radiologist, and these numbers (segmentation limits, ESM S4).
+
 Open limits: (1) no command converts the TCGA `.les` lesion files into a mask manifest (their convention is unverified,
 TC-D-TCGA-07); (2) TCGA lesion masks enter only through `--tcga_mask_manifest`, so without one no TCGA study has a mask; (3) the Duke world-coordinate
 mapping is tested on synthetic grids only; (4) gate G-S is not evaluated yet; (5) runtimes and memory of the Slurm
@@ -399,12 +407,13 @@ For each study with a mask:
    the whole slice, as in the box mode.
 2. **Slices.** The slices of the acquisition plane (axial: axis 2; sagittal: axis 0) that contain the lesion, at most 16
    (`--max_slices`), evenly spaced. Sagittal slices are turned so that the head is at the top.
-3. **Intensity.** Each phase is scaled to [0, 1] with its own [0.5, 99.5] percentiles and clipped (`--intensity
-   per_volume`, the default since 2026-12-30; user). `--intensity pre_contrast` uses the percentiles of the pre-contrast
-   volume for all phases, the former default: it saturated 9 %, 99 % and 70 % of the lesion voxels of three Duke studies
-   in the early phase. The enhancement map is `(early - pre) / max(pre, 0.05 x p99.5(pre))` with the fixed window 0-300 %
-   and keeps the scale between the phases. The audit column `early_clipped_fraction` gives the share of lesion voxels
-   above the range. Both papers report the setting and the change (analysis plan, *Amendments*).
+3. **Intensity.** Each slice of the pre, early and late phase is scaled from its minimum to its maximum (`--intensity
+   per_slice`, the default since 2026-12-30; user), as MRI-CORE's own dataset code does. Nothing is clipped, but brightness
+   is not comparable between slices. `--intensity per_volume` uses the [0.5, 99.5] percentiles of each phase and
+   `pre_contrast`, the original default, those of the pre-contrast volume. On 120 studies they saturated 45 % and 83 % of
+   the lesion voxels on average. The enhancement map is `(early - pre) / max(pre, 0.05 x p99.5(pre))` with the fixed
+   window 0-300 % and keeps the scale between the phases. The audit column `early_clipped_fraction` gives the share of
+   lesion voxels above the range. Both papers report the setting and the changes (analysis plan, *Amendments*).
 4. **Pooling.** Frozen encoder, 768-d patch tokens after the final norm (`--layer blocks`). Tokens are averaged with the
    share of lesion pixels they cover as weight, then slices are averaged with equal weight.
 

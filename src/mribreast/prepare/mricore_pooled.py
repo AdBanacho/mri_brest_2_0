@@ -27,7 +27,7 @@ from mribreast.prepare import mricore_embed as me
 from mribreast.prepare import pooled_studies as ps
 
 CACHE_VERSION = "mricore-pooled-v1"
-INTENSITIES = ("pre_contrast", "per_volume")
+INTENSITIES = ("per_slice", "per_volume", "pre_contrast")
 SCALE_PERCENTILES = (0.5, 99.5)
 ENHANCEMENT_WINDOW = (0.0, 3.0)      # 0-300 % enhancement -> [0, 1], the same for every study
 BOX_ONLY = {"phase": 1, "subtract_phase": None, "pool": "roi", "roi_margin": 0.1, "annotation_boxes_file": None}
@@ -72,8 +72,14 @@ def pooled_embedding(volumes: ps.StudyVolumes, axis: int, *, encoder: Any, layer
             value = ps.enhancement(plane_image(images["pre"], axis, index, flip),
                                    plane_image(images["early"], axis, index, flip), high, clip=ENHANCEMENT_WINDOW)
             return (value - ENHANCEMENT_WINDOW[0]) / (ENHANCEMENT_WINDOW[1] - ENHANCEMENT_WINDOW[0])
-        lo, hi = ranges[phase]
-        return np.clip((plane_image(images[phase], axis, index, flip) - lo) / (hi - lo), 0.0, 1.0)
+        image = plane_image(images[phase], axis, index, flip)
+        if intensity == "per_slice":     # min-max of the slice, as MRI-CORE's own dataset code: nothing is clipped
+            lo, hi = float(image.min()), float(image.max())
+            if not (np.isfinite(lo) and np.isfinite(hi) and hi > lo):
+                raise ValueError(f"{phase} slice {index} has no usable intensity range ({lo:g}, {hi:g})")
+        else:
+            lo, hi = ranges[phase]
+        return np.clip((image - lo) / (hi - lo), 0.0, 1.0)
 
     ranges = dict.fromkeys(ps.SERIES_PHASES, (low, high))
     if intensity == "per_volume":
@@ -100,7 +106,7 @@ def pooled_embedding(volumes: ps.StudyVolumes, axis: int, *, encoder: Any, layer
     n_lesion = int(mask.any(axis=tuple(a for a in range(3) if a != axis)).sum())
     info = {"slice_axis": axis, "n_lesion_slices": n_lesion, "n_slices": len(slices), "lesion_voxels": int(mask.sum()),
             # share of lesion voxels above the upper end of the early image's range (clipped to 1 for the encoder)
-            "early_clipped_fraction": round(float((images["early"][mask] > ranges["early"][1]).mean()), 4)}
+            "early_clipped_fraction": 0.0 if intensity == "per_slice" else round(float((images["early"][mask] > ranges["early"][1]).mean()), 4)}
     return vector, info
 
 
