@@ -3346,8 +3346,8 @@ window.WORKFLOW = {
     },
     {
      "key": "--intensity",
-     "default": "pre-contrast percentiles",
-     "note": "open decision 3: early_clipped_fraction must be checked on real data"
+     "default": "per_volume",
+     "note": "each phase by its own percentiles (user, 2026-12-30); reported in both papers"
     }
    ],
    "libraries": [
@@ -3381,7 +3381,7 @@ window.WORKFLOW = {
    "example": "PLACEHOLDER: PLACEHOLDER-P001, mricore_000=PLACEHOLDER ...",
    "uncertain": [
     "Not run on Helios or on real images yet (docs/acceptance.md §4s).",
-    "PyRadiomics has not been built on Helios. Strongly enhancing lesions may be clipped in the MRI-CORE input."
+    "MRI-CORE inputs are scaled per phase, so enhancing lesions do not saturate; the enhancement map keeps the scale between phases."
    ]
   },
   {

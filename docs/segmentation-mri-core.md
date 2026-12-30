@@ -399,12 +399,12 @@ For each study with a mask:
    the whole slice, as in the box mode.
 2. **Slices.** The slices of the acquisition plane (axial: axis 2; sagittal: axis 0) that contain the lesion, at most 16
    (`--max_slices`), evenly spaced. Sagittal slices are turned so that the head is at the top.
-3. **Intensity.** Each phase is scaled to [0, 1] with the [0.5, 99.5] percentiles of the **pre-contrast** volume (design
-   section 2.3) and clipped. The enhancement map is `(early - pre) / max(pre, 0.05 x p99.5(pre))` with the fixed window
-   0-300 %. Strong enhancement above the pre-contrast range is therefore clipped in the early and late inputs; the audit
-   column `early_clipped_fraction` gives the share of lesion voxels affected. `--intensity per_volume` scales each phase
-   with its own percentiles, as the box mode does. Look at that column on the first real run before fixing the choice
-   in the analysis plan.
+3. **Intensity.** Each phase is scaled to [0, 1] with its own [0.5, 99.5] percentiles and clipped (`--intensity
+   per_volume`, the default since 2026-12-30; user). `--intensity pre_contrast` uses the percentiles of the pre-contrast
+   volume for all phases, the former default: it saturated 9 %, 99 % and 70 % of the lesion voxels of three Duke studies
+   in the early phase. The enhancement map is `(early - pre) / max(pre, 0.05 x p99.5(pre))` with the fixed window 0-300 %
+   and keeps the scale between the phases. The audit column `early_clipped_fraction` gives the share of lesion voxels
+   above the range. Both papers report the setting and the change (analysis plan, *Amendments*).
 4. **Pooling.** Frozen encoder, 768-d patch tokens after the final norm (`--layer blocks`). Tokens are averaged with the
    share of lesion pixels they cover as weight, then slices are averaged with equal weight.
 

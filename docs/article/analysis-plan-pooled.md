@@ -149,10 +149,19 @@ multiplicity correction of this plan.
 
 ## Amendments
 
-The plan is still a draft, but this change followed a result, so it is recorded here and reported in both papers:
+The plan is still a draft, but these changes followed a result or a look at the images, so they are recorded here.
+**Both papers report every entry of this list.**
 
 * **2026-12-30, gate G-S (user).** Original rule: the fine-tuned segmenter's median Dice on held-out Duke is ≥ 0.75
   **and** ≥ the nnU-Net median on the same cases − 0.05. Result: 0.830 on 261 cases (met); 0.839 against a limit of
   0.861 on 229 cases (not met), so the gate failed. New rule: only the first condition decides; the nnU-Net comparison
   is reported. Reason: the expert masks are expert-corrected nnU-Net outputs and nnU-Net was trained on these patients,
   so it is not an independent comparator. No outcome model had been trained when the rule was changed.
+* **2026-12-30, input scaling of the MRI-CORE embeddings (R1, R1-mt; user).** Original setting: every phase is scaled to
+  [0, 1] with the 0.5 and 99.5 percentiles of the pre-contrast volume and clipped. Finding: in a test on three Duke
+  studies, 9 %, 99 % and 70 % of the lesion voxels of the early phase were above that range and lost their contrast. New
+  setting: every phase is scaled with its own percentiles. The brightness difference between the phases is then no
+  longer in the pre, early and late inputs; the enhancement map (0-300 %) keeps it. The choice was made on images only,
+  before any embedding model was trained and without looking at a label. R2 is not affected.
+  *For the papers:* Methods (image preprocessing of R1 and R1-mt) states the scaling; ESM S8 states the change, its
+  reason and the three values.

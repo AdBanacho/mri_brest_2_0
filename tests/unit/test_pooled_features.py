@@ -181,7 +181,7 @@ def test_mask_roi_slices_and_orientation():
 
 
 def test_pooled_embeddings_pool_the_mask_per_phase(cohort, fake_encoder):
-    assert _embed(cohort) == 0
+    assert _embed(cohort, "--intensity", "pre_contrast") == 0
     frame = load_pooled_mricore(cohort / "feat/mricore_pooled.csv")
     assert frame["study_id"].tolist() == ["study-Breast_MRI_001", "study-ISPY1_1001"]
     assert list(frame.columns[:3]) == ["patient_id", "study_id", "collection"] and frame.shape[1] == 3 + 4 * 256
@@ -204,6 +204,8 @@ def test_pooled_embeddings_pool_the_mask_per_phase(cohort, fake_encoder):
     assert audit.loc["study-Breast_MRI_001", "early_clipped_fraction"] == 1.0
     manifest = json.loads((cohort / "feat/mricore_pooled_provenance.json").read_text())
     assert manifest["counts"]["DUKE:ok"] == 1 and manifest["settings"]["intensity"] == "pre_contrast"
+    assert _embed(cohort) == 0                                      # the study setting is the default
+    assert json.loads((cohort / "feat/mricore_pooled_provenance.json").read_text())["settings"]["intensity"] == "per_volume"
 
 
 def test_segmenter_training_sets_are_recorded_and_reach_the_cohort_notes(cohort, fake_encoder):
@@ -233,7 +235,7 @@ def test_embeddings_early_equals_late_and_resume(cohort, fake_encoder):
     mask = cohort / "masks/study-ISPY1_1001.nii.gz"                 # a new mask recomputes that study only
     os.utime(mask, ns=(os.stat(mask).st_atime_ns, os.stat(mask).st_mtime_ns + 10**9))
     assert _embed(cohort) == 0 and fake_encoder.calls == 10
-    assert _embed(cohort, "--intensity", "per_volume") == 0 and fake_encoder.calls == 17      # other settings key
+    assert _embed(cohort, "--intensity", "pre_contrast") == 0 and fake_encoder.calls == 17      # other settings key
 
 
 def test_embedding_options_and_limit(cohort, fake_encoder):

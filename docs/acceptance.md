@@ -489,8 +489,8 @@ Open limits:
 
 * Not verified: real PyRadiomics (whether it accepts the parameter file, and its build on Helios), pooled extraction
   with real MRI-CORE weights, real images, Slurm resources and run times.
-* MRI-CORE inputs are scaled with the pre-contrast percentiles and clipped, so strongly enhancing lesions can
-  saturate (`early_clipped_fraction` in the audit). Confirm this choice before the analysis plan is fixed.
+* MRI-CORE inputs are scaled per phase since 2026-12-30 (user): with the pre-contrast percentiles, 9 %, 99 % and 70 % of
+  the lesion voxels of three Duke studies saturated in the early phase. Both papers report this.
 * TCGA studies get no features until their lesion masks are supplied (`TCGA_MASK_MANIFEST`).
 * Nothing here stops training on predicted Duke masks before gate G-S passes.
 * R1-juno is not implemented. It was dropped from the plan on 2026-12-23.

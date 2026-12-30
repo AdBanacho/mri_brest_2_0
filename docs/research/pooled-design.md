@@ -100,7 +100,8 @@ a median of 135 s (ISPY2), 210 s (Duke), 376 s (ISPY1) and 420 s (NACT) after th
 3. **Lesion-centred crops on the native grid** from the mask (§3), resampled to an isotropic 1 mm grid inside the
    crop, so plane differences matter less.
 4. **Intensity**: per study, percentile scaling on the pre-contrast phase; enhancement maps (post − pre)/pre as
-   additional channels. No ComBat or other harmonisation fitted on held-out collections.
+   additional channels. Exception (user, 2026-12-30): the MRI-CORE embeddings (R1, R1-mt) scale each phase with its own
+   percentiles, because enhancing lesions saturated; reported in both papers (Methods, ESM S8). No ComBat or other harmonisation fitted on held-out collections.
 5. **Balanced sampling**: training batches draw DUKE, ISPY2 and ISPY1+NACT in equal proportion (weights recorded; NACT merged
    with ISPY1: user, 2026-12-23).
 6. **Confound documentation**: a collection classifier on the image representation (expected AUC ≈ 1) and every
@@ -292,7 +293,7 @@ Radiology: Imaging Cancer, Insights into Imaging, Breast Cancer Research), so on
 | ESM S5 | Site probe: collection-classifier AUC on the representations; results by vendor and field strength | bias / generalisability |
 | ESM S6 | Sensitivity analyses: strict ypT0, index-based phases, box crops (Duke), I-SPY2 arm added to the baseline, seed spread | robustness |
 | ESM S7 | Datasets: source, licence, n, selection (update of Table S5) | data availability |
-| ESM S8 | Model and training details: architecture, inputs, augmentations, optimiser, schedule, early stopping, software and hardware | CLAIM model + training |
+| ESM S8 | Model and training details: architecture, inputs, augmentations, optimiser, schedule, early stopping, software and hardware; input scaling of the MRI-CORE embeddings and why it was changed (analysis plan, *Amendments*) | CLAIM model + training |
 | Checklists | CLAIM 2024 and TRIPOD+AI filled with section/page pointers (`paper_report.md` drafts the evidence column) | submission |
 
 ### Paper B: virtual biopsy (receptors and subtype)

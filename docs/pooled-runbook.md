@@ -200,7 +200,7 @@ The first job also compiles PyRadiomics (built on the x86_64 login node, not yet
 bash pipeline.sh submit --only pooled_features
 ```
 
-Look at `early_clipped_fraction` in `mricore/mricore_pooled_audit.csv` (decision 3 in §6), and at the number of failed
+`early_clipped_fraction` in `mricore/mricore_pooled_audit.csv` should be small (decision 3 in §6). Look at the number of failed
 studies in `status`.
 
 ### Step 5. One gate run to measure GPU time
@@ -361,7 +361,7 @@ After that, every change is a dated entry under *Amendments* in the plan.
 |---|---|---|---|---|
 | 1 | **Late phase after the early one** (**decided 2026-12-23: yes**) | the late phase is chosen only among phases after the early phase | without it, a study with a late first post-contrast phase would use one phase as both early and late. The rule was added during implementation | done: in the plan (`docs/imaging.md` §9b) |
 | 2 | **Balanced batches: `balanced_group`** (**decided 2026-12-23: yes**) | DUKE, ISPY2 and ISPY1+NACT in equal parts | the design says "collections". With `balanced_collection`, the 64 NACT patients would repeat several times per epoch | done: in the plan |
-| 3 | **Intensity clipping for the MRI-CORE embeddings** | each phase is scaled with the pre-contrast percentiles and clipped to [0, 1] | strongly enhancing lesions can saturate in the early and late inputs of R1 and R1-mt. The alternative is `--intensity per_volume`, which removes the enhancement scale between phases. R2 is not affected: it clips at 4 | look at `early_clipped_fraction` on the first real run, then decide (`docs/segmentation-mri-core.md` §10) |
+| 3 | **Intensity clipping for the MRI-CORE embeddings** (**decided 2026-12-30: each phase by its own percentiles**) | `--intensity per_volume` | with the pre-contrast percentiles 9 %, 99 % and 70 % of the lesion voxels of three Duke studies saturated in the early phase. The enhancement map keeps the scale between the phases. R2 is not affected: it clips at 4 | decided by the user; say it in both papers |
 | 4 | **Which runs to keep within 400 GPU-h** | P7b is built. Planned: gates, primary, secondary and optional tier, 268.9 GPU-h, plus 7.5 for crop warm-ups, 70 for segmentation and embeddings, 1.7 for the Oncotype appendix and 40 in reserve = 388.1 (estimates). Deferred: index phases (O08, O09: approved, first to run), the other initialisation, R2-seg, R3, internal pCR CV, four more outer seeds | analyses that stay undone must leave the plan, or q values stay provisional | measure G01, enter the hours, look at `--list`, then remove what does not fit from the plan before fixing it |
 | 5 | **Five outer seeds or ensemble members** | O25 and O26 repeat the whole procedure with four more seeds (246 GPU-h, estimate): deferred, they do not fit. Every evaluation already gives the spread of its five ensemble members | the plan (§4, "Both", item 6) asks for outer seeds. Members vary initialisation, sampling and augmentation, but not the inner split | members do not replace outer seeds (`configs/pooled/README.md`). If you drop O25/O26, change the plan text |
 | 6 | **Rule for G-R3** | five folds finished, loss finite and falling, mean AUC > 0.5 | the design only says "trains stably" | the rule is a proposal: accept it, change it, or drop R3 |
@@ -379,4 +379,6 @@ Also correct or confirm in the plan text:
 * G-HR is tested on the better of the G01/G02 runs, with one head and one seed, inside DUKE and UCSF only.
 * The rule of gate G-S was changed after its result was seen (2026-12-30, nnU-Net comparison no longer decides): say so
   and give both numbers (analysis plan, *Amendments*).
+* The input scaling of the MRI-CORE embeddings was changed after a test on three studies (2026-12-30): state it in Methods
+  and ESM S8 of both papers (analysis plan, *Amendments*).
 * If no TCGA masks can be made, the TCGA analysis must leave the plan. If they can, name the chosen `.les` convention.
