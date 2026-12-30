@@ -19,8 +19,11 @@ Outputs (``--out_dir``): ``runs/<method>/<collection>[_axis<k>]/`` (the pipeline
 ``segmentation_qc.csv``), ``dice_per_case.csv``, ``esm_s4_segmentation.csv`` (ESM S4: Dice by method, held-out
 collection and lesion size), ``gate_g_s.json`` and ``evaluation_manifest.json``.
 
-Gate G-S: median Dice of ``mri_core_finetuned`` on the held-out Duke masks >= 0.75, **and** >= the nnU-Net median on
-the same Duke cases - 0.05. ``incomplete`` when a number is missing.
+Gate G-S: median Dice of ``mri_core_finetuned`` on the held-out Duke masks >= 0.75; ``incomplete`` when it is missing.
+The comparison with nnU-Net (>= its median on the same Duke cases - 0.05) is reported and does not decide. It decided
+until 2026-12-30: the user changed the rule after the result was seen (``fail`` under the old rule), because the expert
+masks are corrected nnU-Net outputs. ``original_rule_status`` keeps the answer of the old rule. ``pooled-seg-gate``
+applies the rule to an existing ``dice_per_case.csv``.
 """
 
 from __future__ import annotations
@@ -37,9 +40,10 @@ import pandas as pd
 
 from mribreast.prepare.segmentation import pooled
 
-EVAL_VERSION = "pooled-seg-eval-v1"
+EVAL_VERSION = "pooled-seg-eval-v2"   # v2: gate G-S no longer decided by the nnU-Net comparison
 GATE_MIN_MEDIAN = 0.75
 GATE_NNUNET_MARGIN = 0.05
+GATE_RULE = "2026-12-30: held-out Duke median Dice only; nnU-Net comparison reported"
 GATE_COLLECTION = "DUKE"
 FINETUNED = "mri_core_finetuned"
 NNUNET = "nnunet"
@@ -235,26 +239,50 @@ def gate_g_s(cases: pd.DataFrame, *, min_median: float = GATE_MIN_MEDIAN, margin
     checks: list[dict[str, Any]] = []
     median = float(tuned.median()) if len(tuned) else None
     checks.append({"check": f"median Dice {FINETUNED} on held-out {collection} >= {min_median}",
-                   "value": median, "threshold": min_median,
+                   "value": median, "threshold": min_median, "decides": True,
                    "passed": None if median is None else bool(median >= min_median)})
     paired = sorted(set(tuned.index) & set(nnunet.index))
     if paired:
         ours, theirs = float(tuned[paired].median()), float(nnunet[paired].median())
         checks.append({"check": f"median Dice {FINETUNED} >= nnU-Net - {margin} (paired {collection} cases)",
                        "value": ours, "threshold": theirs - margin, "nnunet_median": theirs, "n_paired": len(paired),
+                       "decides": False,
                        "passed": bool(ours >= theirs - margin)})
     else:
         checks.append({"check": f"median Dice {FINETUNED} >= nnU-Net - {margin} (paired {collection} cases)",
-                       "value": None, "threshold": None, "n_paired": 0, "passed": None})
-    outcomes = [c["passed"] for c in checks]
-    status = "fail" if False in outcomes else ("incomplete" if None in outcomes else "pass")
+                       "value": None, "threshold": None, "n_paired": 0, "decides": False, "passed": None})
+
+    def verdict(outcomes: list[bool | None]) -> str:
+        return "fail" if False in outcomes else ("incomplete" if None in outcomes else "pass")
+
     zero = {m: (float(d.median()) if len(d := dice_of(m)) else None) for m in ZERO_SHOT.values()}
-    return {"gate": "G-S", "status": status, "collection": collection, "n_heldout_cases": int(len(tuned)),
+    return {"gate": "G-S", "status": verdict([c["passed"] for c in checks if c["decides"]]),
+            "rule": GATE_RULE, "original_rule_status": verdict([c["passed"] for c in checks]), "collection": collection, "n_heldout_cases": int(len(tuned)),
             "checks": checks, "zero_shot_median": zero,
             "s1_needed_by_design": None if zero.get("mri_core_zero_shot") is None
             else bool(zero["mri_core_zero_shot"] < min_median),
-            "note": "nnU-Net (MAMA-MIA) was trained on the MAMA-MIA training cases, i.e. on these patients: "
-                    "an optimistic comparator"}
+            "note": "nnU-Net (MAMA-MIA) was trained on the MAMA-MIA training cases, i.e. on these patients, and the "
+                    "expert masks are corrected nnU-Net outputs: an optimistic comparator, reported only"}
+
+
+def regate(evaluation_dir: str | Path) -> dict[str, Any]:
+    """Apply the current gate rule to an existing ``dice_per_case.csv``; a replaced gate file with another content is
+    kept as ``gate_g_s.superseded-<n>.json``."""
+    from mribreast.artifacts.core import write_json_atomic, write_text_atomic
+
+    out = Path(evaluation_dir)
+    gate = gate_g_s(pd.read_csv(out / "dice_per_case.csv", dtype={"study_id": str, "patient_id": str}))
+    path = out / "gate_g_s.json"
+    if path.is_file():
+        previous = path.read_text(encoding="utf-8")
+        if json.loads(previous) == json.loads(json.dumps(gate)):
+            return gate
+        n = 1
+        while (kept := out / f"gate_g_s.superseded-{n}.json").exists():
+            n += 1
+        write_text_atomic(kept, previous)
+    write_json_atomic(path, gate)
+    return gate
 
 
 # =========================================================================== command: pooled-seg-eval
@@ -338,8 +366,16 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 1 if any(r["n_errors"] for r in payload["runs"]) else 0
 
 
+def _cmd_gate(args: argparse.Namespace) -> int:
+    print(json.dumps(regate(args.evaluation_dir), sort_keys=True))
+    return 0
+
+
 def add_parser(sub) -> None:
-    """Subcommand ``pooled-seg-eval`` (registered in ``mribreast.prepare.cli``)."""
+    """Subcommands ``pooled-seg-eval`` and ``pooled-seg-gate`` (registered in ``mribreast.prepare.cli``)."""
+    g = sub.add_parser("pooled-seg-gate", help="apply the gate G-S rule to an existing dice_per_case.csv")
+    g.add_argument("--evaluation_dir", required=True)
+    g.set_defaults(func=_cmd_gate)
     p = sub.add_parser("pooled-seg-eval", help="S0/S1/S2: Dice per held-out collection and lesion size, gate G-S",
                        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--items_dir", required=True)
@@ -370,4 +406,4 @@ def add_parser(sub) -> None:
 
 __all__ = ["CASE_COLUMNS", "FINETUNED", "GATE_MIN_MEDIAN", "GATE_NNUNET_MARGIN", "MethodSpec", "NNUNET",
            "SUMMARY_COLUMNS", "collect_cases", "eval_groups", "gate_g_s", "method_specs", "nnunet_cases",
-           "run_methods", "summarize_cases", "add_parser"]
+           "regate", "run_methods", "summarize_cases", "add_parser"]

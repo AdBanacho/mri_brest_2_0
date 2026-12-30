@@ -3286,13 +3286,7 @@ window.WORKFLOW = {
      "description": "pass | incomplete | fail"
     }
    ],
-   "parameters": [
-    {
-     "key": "POOLED_ACCEPT_GS_INCOMPLETE",
-     "default": "0",
-     "note": "1 accepts a missing nnU-Net comparison (must be reported); a fail always blocks"
-    }
-   ],
+   "parameters": [],
    "libraries": [],
    "source": [
     {
@@ -3306,8 +3300,8 @@ window.WORKFLOW = {
     }
    ],
    "details": [
-    "Passes when the median Dice on held-out Duke is at least 0.75 and at least the nnU-Net result minus 0.05 on the same cases.",
-    "incomplete = the nnU-Net masks are missing. The nnU-Net was trained on these patients, so it is an optimistic comparator."
+    "Passes when the median Dice on held-out Duke is at least 0.75. Result on 2026-12-30: 0.830.",
+    "The comparison with nnU-Net (0.839 against 0.911 minus 0.05) is reported only: the user changed the rule on 2026-12-30 after it had failed, because the expert masks are corrected nnU-Net outputs."
    ],
    "example": "PLACEHOLDER: status = PLACEHOLDER",
    "uncertain": [

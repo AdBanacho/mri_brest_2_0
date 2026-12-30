@@ -10,7 +10,7 @@ cp -r "$ROOT/configs/campaign" "$ROOT/configs/pooled" "$P/configs/"
 cp "$ROOT/src/mribreast/config/fields.tsv" "$P/src/mribreast/config/"
 cp "$ROOT/docs/article/analysis-plan-pooled.md" "$TMP/shipped-plan.md"
 sed -i "s#$HELIOS_SCRATCH#$SCR#g" "$P"/configs/campaign/* "$P"/configs/pooled/*
-unset POOLED_LEDGER POOLED_HOURS_FILE POOLED_VIA_SUBMIT POOLED_FINAL POOLED_ACCEPT_GS_INCOMPLETE POOLED_GATE_DECISION MEDICALNET_WEIGHTS EXTERNAL_ROOT MAMA_ROOT POOLED_ROOT \
+unset POOLED_LEDGER POOLED_HOURS_FILE POOLED_VIA_SUBMIT POOLED_FINAL POOLED_GATE_DECISION MEDICALNET_WEIGHTS EXTERNAL_ROOT MAMA_ROOT POOLED_ROOT \
   POOLED_SEG_ROOT POOLED_FEATURES_ROOT MRI_FOUNDATION_REPO stage dry_run || true
 SUBMIT=$P/configs/pooled/submit.sh PLAN=$P/docs/article/analysis-plan-pooled.md DEC=$P/runs/pooled/gates/decision.json
 nsub() { local n; n=$(grep -c '^--parsable$' "$FAKE_SBATCH_LOG.all" 2>/dev/null) || true; echo "${n:-0}"; }
@@ -43,8 +43,8 @@ export POOLED_WARMUP=0      # crop warm-ups have their own section below
 cp "$TMP/shipped-plan.md" "$PLAN"
 assert_contains "$(submit)" 'WAITING: gate G-S not evaluated'
 gs fail;       assert_contains "$(submit)" "BLOCKED: gate G-S is 'fail'"
-assert_contains "$(POOLED_ACCEPT_GS_INCOMPLETE=1 bash "$SUBMIT")" "BLOCKED: gate G-S is 'fail'"
 gs incomplete; assert_contains "$(submit)" 'BLOCKED: gate G-S is incomplete'
+assert_contains "$(POOLED_ACCEPT_GS_INCOMPLETE=1 bash "$SUBMIT")" 'BLOCKED: gate G-S is incomplete'   # the former switch is gone
 gs pass;       assert_contains "$(submit G01)" 'WAITING: completeness of images not checked'
 nothing 'closed gates or missing inputs'
 pass 'gate G-S and missing inputs stop every run, the gate runs included'

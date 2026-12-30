@@ -118,7 +118,8 @@ def write_preview(study: Mapping[str, Any], mask_path: str | Path, out: Path, *,
     lo, hi = clip_range(volume, pooled.CLIP_PERCENTILES)
     png, _ = write_mask_preview(clipped_slice(volume, slice_axis, best, lo, hi),
                                 extract_slice(mask.astype(np.uint8), slice_axis, best, channel_first=False),
-                                out.with_suffix(".preview"), metadata={"slice_index": best, "slice_axis": slice_axis})
+                                # a suffix for write_mask_preview to replace: with_suffix() here would cut study ids
+                                out.with_name(out.name + ".preview"), metadata={"slice_index": best, "slice_axis": slice_axis})
     return png.name
 
 

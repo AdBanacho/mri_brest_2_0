@@ -51,9 +51,7 @@ pooled_segmentation_open() { # gate G-S
   case $s in
     pass) ;;
     '') echo "WAITING: gate G-S not evaluated ($POOLED_SEG_ROOT/evaluation/gate_g_s.json; stage pooled_seg)" ;;
-    incomplete)   # no nnU-Net comparison. Off by default; it never accepts a failed Dice check
-      [[ ${POOLED_ACCEPT_GS_INCOMPLETE:-0} == 1 ]] ||
-        echo 'BLOCKED: gate G-S is incomplete (no nnU-Net comparison): supply NNUNET_MANIFESTS and repeat the evaluation, or decide to accept it with POOLED_ACCEPT_GS_INCOMPLETE=1 and report that' ;;
+    incomplete) echo 'BLOCKED: gate G-S is incomplete (no Dice of the fine-tuned model on held-out Duke): repeat the evaluation' ;;
     *) echo "BLOCKED: gate G-S is '$s'" ;;
   esac
 }

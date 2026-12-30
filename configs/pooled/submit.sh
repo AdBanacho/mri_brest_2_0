@@ -14,7 +14,6 @@
 # Options: --skip=NAME[,NAME]  leave these runs out
 #          --force             train again although the run is finished, or its inputs changed since it finished
 # Environment: POOLED_FINAL=1  allow the final model on TCGA (F01): the last step, after every other choice is final
-#   POOLED_ACCEPT_GS_INCOMPLETE=1  gate G-S without its nnU-Net comparison counts as passed (never a failed one)
 #   POOLED_WARMUP=gpu|cpu|0  crop warm-up as a GPU job (default) | as a CPU job on ACCOUNT / PARTITION (a CPU grant) | none
 #   MEDICALNET_WEIGHTS=FILE  GATES_PYTHON=python3 (gates.py: standard library only)
 #

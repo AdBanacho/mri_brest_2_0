@@ -467,7 +467,8 @@ Open limits:
 * Nothing has run on Helios or on any real image.
 * Not verified: the Duke world-coordinate mapping on real data, the TCGA `.les` lesion convention, training
   convergence, runtimes and memory (the Slurm resources are estimates).
-* Gate G-S has not been evaluated. Without nnU-Net predictions it reports `incomplete`.
+* Gate G-S was evaluated on 2026-12-30: median Dice 0.830 on held-out Duke. The original rule failed on its nnU-Net
+  comparison; the user then made that comparison report-only (analysis plan, *Amendments*).
 * The MAMA-MIA nnU-Net was trained on MAMA-MIA cases, so as a comparator it is in-sample and optimistic.
 * P5 still needs a `mask_kind` choice that accepts mixed expert and predicted masks in one manifest.
 

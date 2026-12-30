@@ -320,14 +320,43 @@ def test_gate_g_s_logic():
     nn_better = [("nnunet", "DUKE", f"s{i}", d) for i, d in enumerate((0.88, 0.90, 0.92))]
     assert evaluate.gate_g_s(_cases(tuned + nn_good))["status"] == "pass"          # 0.80 >= 0.75, >= 0.84 - 0.05
     result = evaluate.gate_g_s(_cases(tuned + nn_better))                          # 0.80 < 0.90 - 0.05
-    assert result["status"] == "fail" and result["checks"][1]["passed"] is False
+    assert result["status"] == "pass" and result["checks"][1]["passed"] is False   # reported, does not decide
+    assert result["original_rule_status"] == "fail" and [c["decides"] for c in result["checks"]] == [True, False]
     low = [("mri_core_finetuned", "DUKE", f"s{i}", d) for i, d in enumerate((0.6, 0.7, 0.74))]
     assert evaluate.gate_g_s(_cases(low + nn_good))["status"] == "fail"
-    assert evaluate.gate_g_s(_cases(tuned))["status"] == "incomplete"              # no nnU-Net
+    alone = evaluate.gate_g_s(_cases(tuned))                                        # no nnU-Net
+    assert alone["status"] == "pass" and alone["original_rule_status"] == "incomplete"
+    assert evaluate.gate_g_s(_cases(nn_good))["status"] == "incomplete"            # our model not evaluated
     other = [("mri_core_finetuned", "ISPY2", f"s{i}", 0.9) for i in range(3)]
     assert evaluate.gate_g_s(_cases(other + nn_good))["checks"][0]["passed"] is None   # Duke only
     zero = [("mri_core_zero_shot", "DUKE", "s0", 0.5)]
     assert evaluate.gate_g_s(_cases(tuned + nn_good + zero))["s1_needed_by_design"] is True
+
+
+def test_regate_keeps_the_replaced_gate_file(tmp_path):
+    tuned = [("mri_core_finetuned", "DUKE", f"s{i}", d) for i, d in enumerate((0.70, 0.80, 0.90))]
+    better = [("nnunet", "DUKE", f"s{i}", d) for i, d in enumerate((0.88, 0.90, 0.92))]
+    _cases(tuned + better).assign(patient_id="p").to_csv(tmp_path / "dice_per_case.csv", index=False)
+    (tmp_path / "gate_g_s.json").write_text('{"status": "fail"}')
+    assert evaluate.regate(tmp_path)["status"] == "pass"
+    evaluate.regate(tmp_path)                                                      # unchanged: nothing more is kept
+    assert json.loads((tmp_path / "gate_g_s.json").read_text())["original_rule_status"] == "fail"
+    assert [p.name for p in tmp_path.glob("*superseded*")] == ["gate_g_s.superseded-1.json"]
+    assert json.loads((tmp_path / "gate_g_s.superseded-1.json").read_text()) == {"status": "fail"}
+
+
+def test_previews_of_dotted_study_ids_get_their_own_files(tmp_path, monkeypatch):
+    import nibabel as nib
+
+    volume = np.random.default_rng(0).random((8, 8, 4)).astype(np.float32)
+    mask = np.zeros((8, 8, 4), np.uint8)
+    mask[2:4, 2:4, 1] = 1
+    nib.save(nib.Nifti1Image(mask, np.eye(4)), tmp_path / "m.nii.gz")
+    monkeypatch.setattr("mribreast.prepare.segmentation.pipeline.load_input_volume", lambda *a, **k: (volume, None, None))
+    names = [predict.write_preview({"series_uids": "a|b", "image_root": "."}, tmp_path / "m.nii.gz",
+                                   tmp_path / "qc" / f"1.3.6.1.{i}") for i in (111, 222)]
+    assert names == ["1.3.6.1.111.png", "1.3.6.1.222.png"]
+    assert all((tmp_path / "qc" / n).is_file() for n in names)
 
 
 def test_summary_by_lesion_size():

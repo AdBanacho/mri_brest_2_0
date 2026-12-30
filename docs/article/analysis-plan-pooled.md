@@ -149,4 +149,10 @@ multiplicity correction of this plan.
 
 ## Amendments
 
-(none yet)
+The plan is still a draft, but this change followed a result, so it is recorded here and reported in both papers:
+
+* **2026-12-30, gate G-S (user).** Original rule: the fine-tuned segmenter's median Dice on held-out Duke is ≥ 0.75
+  **and** ≥ the nnU-Net median on the same cases − 0.05. Result: 0.830 on 261 cases (met); 0.839 against a limit of
+  0.861 on 229 cases (not met), so the gate failed. New rule: only the first condition decides; the nnU-Net comparison
+  is reported. Reason: the expert masks are expert-corrected nnU-Net outputs and nnU-Net was trained on these patients,
+  so it is not an independent comparator. No outcome model had been trained when the rule was changed.

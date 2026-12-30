@@ -346,8 +346,10 @@ MAMA-MIA automatic segmentations; `--nnunet_duke_masks_root` maps the DUKE ones 
 weights. The MAMA-MIA nnU-Net was trained on MAMA-MIA cases, so it is an in-sample (optimistic) comparator.
 
 **Gate G-S** (`gate_g_s.json`): `pass` when the fine-tuned model's median Dice on held-out Duke (fold `loco-DUKE`) is
->= 0.75 and >= the nnU-Net median on the same Duke studies - 0.05; `fail` otherwise; `incomplete` when a part is
-missing (no nnU-Net predictions -> only the first criterion is reported). The final model is never evaluated (it saw
+>= 0.75, `fail` below, `incomplete` when it is missing. The comparison with nnU-Net (>= its median on the same Duke
+studies - 0.05) is reported and does not decide (user, 2026-12-30, after the original rule had failed);
+`original_rule_status` keeps the answer of the original rule. `pooled-seg-gate --evaluation_dir DIR` applies the rule to
+existing Dice values and keeps the replaced file. The final model is never evaluated (it saw
 every collection).
 
 **S3 masks.** The `final` model on every Duke study of the phase records whose patient has no expert mask (631 non-NAC

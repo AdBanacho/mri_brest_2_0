@@ -29,7 +29,7 @@ bash pipeline.sh status    # done / queued / failed, gates, state of the plan
 | MRI-CORE checkpoint `mri_foundation.pth` (435,830,190 bytes; Google Drive, link in the `mri_foundation` README) | `<project>/../mri_foundation/pretrained_weights/` (or set `MRI_FOUNDATION_REPO`) | segmentation, embeddings, R3 | `pooled_seg` says BLOCKED, so nothing after it can start. The repository and the SAM weights are fetched for you |
 | MedicalNet ResNet18 `resnet_18_23dataset.pth` (source and licence note: `configs/pooled/README.md`) | `$S/weights/medicalnet/` (or set `MEDICALNET_WEIGHTS`) | G02, and R2 if G-init chooses it | G02 waits, and so does everything after G-init |
 | Synapse token (free account, scopes *view* and *download*) | the environment of the login shell only (§2) | MAMA-MIA images and masks | `pooled_data` starts nothing |
-| nnU-Net predictions for the Duke cases (MAMA-MIA automatic masks, 49.7 MB for all collections) | step 3 fetches them | second half of gate G-S | G-S is `incomplete` and blocks |
+| nnU-Net predictions for the Duke cases (MAMA-MIA automatic masks, 49.7 MB for all collections) | step 3 fetches them | nnU-Net comparison reported next to gate G-S | the comparison is missing from ESM S4; the gate does not need it |
 | TCGA lesion masks as a mask manifest | `TCGA_MASK_MANIFEST` | the TCGA test (F runs) | every TCGA patient is dropped and the F evaluation fails. Made from the TCIA `.les` files in step 3; you have to choose the coordinate convention after looking at overlays |
 | CPU account and partition | `ACCOUNT`, `PARTITION` | download, conversion and radiomics jobs | `pooled_data`, `external` and radiomics say `BLOCKED` and download nothing. Partition `plgrid` accepts only `*-cpu` accounts |
 
@@ -320,7 +320,7 @@ rsync -a runs/pooled $B/runs/                                    # ledger, gate 
 
 | Gate | Passes when | If it passes | If not |
 |---|---|---|---|
-| **G-S** segmentation | median Dice on held-out Duke ≥ 0.75, and ≥ nnU-Net − 0.05 on the same cases | go to step 4 | `incomplete`: nnU-Net masks are missing. Set `NNUNET_DUKE_MASKS` and repeat only the evaluation: `STAGE=eval bash segment_mri_core.slurm`. Or decide to accept it with `POOLED_ACCEPT_GS_INCOMPLETE=1` on every `submit`, and report that. `fail`: always blocks. Look at `dice_per_case.csv`, the mapping audit and the training loss. The nnU-Net was trained on these patients, so it is an optimistic comparator |
+| **G-S** segmentation | median Dice on held-out Duke ≥ 0.75 (the nnU-Net comparison is reported and does not decide; user, 2026-12-30) | go to step 4 | `incomplete`: no Dice of the fine-tuned model on held-out Duke; repeat only the evaluation: `STAGE=eval bash segment_mri_core.slurm`. `fail`: always blocks. Look at `dice_per_case.csv`, the mapping audit and the training loss |
 | **G-init** backbone | always decides: the higher mean fold AUC for `hr_pos` wins; a difference below 0.01 means DenseNet121 | write the backbone into the plan | `gates.py` prints an error if the two runs are not comparable: fix that cause |
 | **G-HR** positive control | the chosen backbone has mean fold AUC ≥ 0.60 | fix the plan, then the study runs | everything else is BLOCKED. Debug data, masks and training. Do not look at pCR or TN |
 | **G-R3** (deferred tier) | five folds finished, training loss falls, mean AUC > 0.5 | R3 runs may start | R3 stays out; report that |
@@ -377,5 +377,6 @@ Also correct or confirm in the plan text:
   The penalty of the logistic regressions does use inner cross-validation.
 * ER and PR are not recorded in I-SPY2, so they have no test and no fold there, and no pooled estimate (in the plan).
 * G-HR is tested on the better of the G01/G02 runs, with one head and one seed, inside DUKE and UCSF only.
-* If G-S was accepted as `incomplete`, say so.
+* The rule of gate G-S was changed after its result was seen (2026-12-30, nnU-Net comparison no longer decides): say so
+  and give both numbers (analysis plan, *Amendments*).
 * If no TCGA masks can be made, the TCGA analysis must leave the plan. If they can, name the chosen `.les` convention.

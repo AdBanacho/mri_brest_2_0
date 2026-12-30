@@ -73,7 +73,7 @@ layer of 128, lr 1e-3, batch 32. T0 = HR, HER2, age; AGE = age. Fusion weight fr
 
 | Gate | Runs | Rule |
 |---|---|---|
-| G-S | stage `pooled_seg` | `gate_g_s.json` must say `pass`. `incomplete` (no nnU-Net comparison) blocks unless `POOLED_ACCEPT_GS_INCOMPLETE=1`; `fail` always blocks |
+| G-S | stage `pooled_seg` | `gate_g_s.json` must say `pass`. `incomplete` (no Dice on held-out Duke) and `fail` block. The nnU-Net comparison is reported and does not decide (user, 2026-12-30) |
 | G-init | G01, G02 | hr_pos, 5-fold CV inside DUKE + UCSF-sagittal. Higher mean fold AUC wins; difference < 0.01 -> DenseNet121 |
 | G-HR | the winner of G01/G02 | mean fold AUC >= 0.60 |
 | G-R3 | G03 (deferred tier) | five folds finished, training loss finite and falling, mean AUC > 0.5. The design only says "trains stably": this rule is a proposal |

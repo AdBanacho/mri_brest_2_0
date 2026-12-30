@@ -116,7 +116,7 @@ All collections must use one kind of lesion location. MAMA-MIA gives expert mask
 | Step | What | Data | Output | Gate |
 |---|---|---|---|---|
 | S0 zero-shot | existing `segment-mri-core` (MRI-CORE encoder + SAM decoder, `num_cls=3`, box prompt) and plain SAM ViT-B as a baseline | Duke 291 with expert masks, prompts from the Duke boxes (tcia convention) | Dice vs expert mask, per lesion size | reported; S1 needed if median Dice < 0.75 |
-| S1 fine-tune | MRI-CORE encoder with adapters (blocks 0, 1, 10, 11) + SAM prompt encoder and decoder, trained with box prompts derived from expert masks (jittered ±10 %, random margin), Dice+CE, 2D slices through the lesion | MAMA-MIA expert masks; **leave-collection-out** for evaluation (train on 3, test on the 4th); a final model on all collections | Dice per held-out collection; final `state_dict` loaded with `--weights state_dict` | median Dice ≥ 0.75 on the held-out Duke masks, and ≥ the MAMA-MIA nnU-Net baseline − 0.05 |
+| S1 fine-tune | MRI-CORE encoder with adapters (blocks 0, 1, 10, 11) + SAM prompt encoder and decoder, trained with box prompts derived from expert masks (jittered ±10 %, random margin), Dice+CE, 2D slices through the lesion | MAMA-MIA expert masks; **leave-collection-out** for evaluation (train on 3, test on the 4th); a final model on all collections | Dice per held-out collection; final `state_dict` loaded with `--weights state_dict` | median Dice ≥ 0.75 on the held-out Duke masks (the second condition, ≥ the MAMA-MIA nnU-Net baseline − 0.05, is reported only: §8) |
 | S2 baseline | MAMA-MIA nnU-Net weights (`syn61247992`, 1.18 GB) | same held-out masks | Dice | comparison only |
 | S3 apply | the S1 final model prompted with the Duke boxes | 631 Duke non-NAC patients | masks + `mask_manifest.csv` (`mask_kind=predicted`, `mask_provenance=frozen_external`) | visual QC sheet of 30 random cases; flags: empty mask, mask outside box > 10 %, volume outliers |
 
@@ -372,6 +372,10 @@ per stratum and true/false class, so cases are not cherry-picked).
 ## 8. Gates (pre-specified)
 
 * **G-S**: segmentation quality (§3) before any mask-based run on Duke non-NAC patients.
+  **Changed by the user on 2026-12-30, after the result was seen:** only the median Dice ≥ 0.75 decides; the comparison
+  with nnU-Net is reported. Result: 0.830 on 261 held-out Duke cases (passes); 0.839 against 0.911 − 0.05 = 0.861 on the
+  229 cases with an nnU-Net mask (the original rule failed). Reason: the expert masks are corrected nnU-Net outputs, so
+  nnU-Net is not an independent comparator. Both papers have to say this.
 * **G-HR**: R2 `hr_pos` in internal patient-grouped CV within the training collections (never a held-out fold) must
   reach AUC ≥ 0.60 (positive control). If not, the pipeline
   is debugged before any pCR or TN result is looked at.
